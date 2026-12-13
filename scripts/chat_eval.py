@@ -15,7 +15,7 @@ from scripts.train_lora import _dtype_kwargs
 from scripts.validate_dataset import load_config
 
 DEFAULT_TEST_PROMPTS = [
-    "Hey Nova, tum kaun ho aur kya kar sakte ho?",
+    "Hey Reet, tum kaun ho aur kya kar sakte ho?",
     "Kya tumhe chalane ke liye internet chahiye?",
     "Aaj ka live petrol price kya hai Delhi mein?",
     "Phone mein fast chalne ke liye AI model ko chhota kaise banate hain?",
@@ -123,7 +123,7 @@ def run_interactive(model_path: str, system_prompt: str, max_new_tokens: int) ->
         if not user_input or user_input.lower() in {"exit", "quit"}:
             break
         reply = generate_reply(model, tokenizer, system_prompt, user_input, max_new_tokens)
-        print(f"Nova: {reply}\n")
+        print(f"Reet: {reply}\n")
 
 
 def main() -> int:
