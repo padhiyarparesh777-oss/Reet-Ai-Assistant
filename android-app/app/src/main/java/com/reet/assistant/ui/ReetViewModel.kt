@@ -21,6 +21,7 @@ import com.reet.assistant.voice.WakeWordService
 import com.reet.assistant.widget.ReetWidgetProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.reet.assistant.data.AiProviderMode
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.AttachedDocument
 import com.reet.assistant.data.AttachedImage
@@ -40,6 +41,7 @@ import com.reet.assistant.data.TaskItem
 import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
 import com.reet.assistant.engine.GeminiTurnResult
+import com.reet.assistant.engine.PollinationsFreeClient
 import com.reet.assistant.engine.VoiceHelper
 import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.InstagramPlugin
@@ -88,6 +90,7 @@ data class ReetUiState(
     val statusBanner: String? = null,
     val geminiApiKey: String = "",
     val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
+    val aiProvider: AiProviderMode = AiProviderMode.AUTO,
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
     val enablePhonePlugin: Boolean = true,
     val enableInstagramPlugin: Boolean = true,
@@ -120,6 +123,23 @@ data class ReetUiState(
 ) {
     val isGeminiReady: Boolean
         get() = geminiApiKey.isNotBlank()
+
+    val usingFreeCloudNow: Boolean
+        get() = aiProvider == AiProviderMode.FREE_CLOUD ||
+            (aiProvider == AiProviderMode.AUTO && geminiApiKey.isBlank())
+
+    val isAiReady: Boolean
+        get() = usingFreeCloudNow || isGeminiReady
+
+    val activeProviderLabel: String
+        get() = if (usingFreeCloudNow) {
+            "Free AI (GPT-6 Luna)"
+        } else {
+            AppPreferences.GEMINI_MODEL_CHOICES
+                .firstOrNull { it.id == geminiModel }
+                ?.label
+                ?: geminiModel
+        }
 
     val isFirebaseConfigured: Boolean
         get() = firebaseProjectId.isNotBlank() && firebaseAppId.isNotBlank() && firebaseApiKey.isNotBlank()
@@ -220,6 +240,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 expenseStats = expenseStats,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
+                aiProvider = AiProviderMode.fromPref(prefs.aiProvider),
                 systemPrompt = prefs.systemPrompt,
                 enablePhonePlugin = prefs.enablePhonePlugin,
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
@@ -608,9 +629,22 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        val attachedDoc = _uiState.value.attachedDoc
-        val attachedImg = _uiState.value.attachedImage
-        if ((text.isEmpty() && attachedDoc == null && attachedImg == null) || _uiState.value.isGenerating) {
+        val state = _uiState.value
+        val attachedDoc = state.attachedDoc
+        val attachedImg = state.attachedImage
+        if ((text.isEmpty() && attachedDoc == null && attachedImg == null) || state.isGenerating) {
+            return
+        }
+        if (!state.usingFreeCloudNow && state.geminiApiKey.isBlank()) {
+            _uiState.update {
+                it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
+            }
+            return
+        }
+        if (state.usingFreeCloudNow && attachedImg != null) {
+            _uiState.update {
+                it.copy(statusBanner = "Photo Vision needs a Gemini API Key. Remove the photo or add a free Gemini key in Settings.")
+            }
             return
         }
 
@@ -705,9 +739,16 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         addUserMessageToDb: Boolean,
     ) {
         val stateSnapshot = _uiState.value
-        if (stateSnapshot.geminiApiKey.isBlank()) {
+        val useFreeCloud = stateSnapshot.usingFreeCloudNow
+        if (!useFreeCloud && stateSnapshot.geminiApiKey.isBlank()) {
             _uiState.update {
-                it.copy(statusBanner = "Add your Gemini API key in Settings to start.")
+                it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
+            }
+            return
+        }
+        if (useFreeCloud && attachedImage != null) {
+            _uiState.update {
+                it.copy(statusBanner = "Photo Vision needs a Gemini API Key. Remove the photo or add a free Gemini key in Settings.")
             }
             return
         }
@@ -800,29 +841,41 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             )
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
             val titlePrompt = if (isFirstMessage && !isTemp && addUserMessageToDb) displayUserText else null
+            val modelLabel = if (useFreeCloud) "Free AI" else stateSnapshot.geminiModel
 
             try {
-                val turnResult = CloudHybridClient.generateWithPlugins(
-                    context = getApplication(),
-                    prefs = prefs,
-                    apiKey = stateSnapshot.geminiApiKey,
-                    modelName = stateSnapshot.geminiModel,
-                    systemPrompt = stateSnapshot.systemPrompt,
-                    history = historyBeforeSend,
-                    memoryContext = memoryContext,
-                    userMessage = modelUserText,
-                    attachedImage = attachedImage,
-                    activeTools = activeTools,
-                    enableWebSearch = stateSnapshot.enableWebSearch,
-                    onPartialText = makeStreamCallback(assistantMsgId),
-                )
+                val turnResult = if (useFreeCloud) {
+                    PollinationsFreeClient.generateStreamingChat(
+                        systemPrompt = stateSnapshot.systemPrompt,
+                        history = historyBeforeSend,
+                        memoryContext = memoryContext,
+                        userMessage = modelUserText,
+                        onPartialText = makeStreamCallback(assistantMsgId),
+                    )
+                } else {
+                    CloudHybridClient.generateWithPlugins(
+                        context = getApplication(),
+                        prefs = prefs,
+                        apiKey = stateSnapshot.geminiApiKey,
+                        modelName = stateSnapshot.geminiModel,
+                        systemPrompt = stateSnapshot.systemPrompt,
+                        history = historyBeforeSend,
+                        memoryContext = memoryContext,
+                        userMessage = modelUserText,
+                        attachedImage = attachedImage,
+                        activeTools = activeTools,
+                        enableWebSearch = stateSnapshot.enableWebSearch,
+                        onPartialText = makeStreamCallback(assistantMsgId),
+                    )
+                }
                 handleTurnResult(
                     sessionId = sessionId,
                     assistantMsgId = assistantMsgId,
                     startedAt = startedAt,
-                    geminiModel = stateSnapshot.geminiModel,
+                    geminiModel = modelLabel,
                     firstTurnTitlePrompt = titlePrompt,
                     result = turnResult,
+                    allowSmartTitle = !useFreeCloud,
                 )
             } catch (_: CancellationException) {
                 val currentPartial = _uiState.value.messages
@@ -832,7 +885,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     .ifBlank { "(Stopped)" }
                 finishAssistantMessage(sessionId, assistantMsgId, currentPartial, "Stopped", emptyList())
             } catch (e: Exception) {
-                val errText = "Gemini error: ${e.message ?: "Request failed"}"
+                val errText = if (useFreeCloud) {
+                    e.message ?: "Free AI request failed"
+                } else {
+                    "Gemini error: ${e.message ?: "Request failed"}"
+                }
                 finishAssistantMessage(sessionId, assistantMsgId, errText, "Error", emptyList())
             }
         }
@@ -894,6 +951,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         geminiModel: String,
         firstTurnTitlePrompt: String?,
         result: GeminiTurnResult,
+        allowSmartTitle: Boolean = true,
     ) {
         when (result) {
             is GeminiTurnResult.FinalText -> {
@@ -912,7 +970,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     meta = "%.1fs • %s%s".format(sec, geminiModel, toolsSuffix),
                     citations = result.citations,
                 )
-                if (firstTurnTitlePrompt != null && sessionId > 0L) {
+                if (firstTurnTitlePrompt != null && sessionId > 0L && allowSmartTitle) {
                     val apiKey = _uiState.value.geminiApiKey
                     viewModelScope.launch {
                         val smartTitle = CloudHybridClient.generateSmartTitle(apiKey, firstTurnTitlePrompt, result.text)
@@ -1433,6 +1491,16 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     },
                 )
             }
+        }
+    }
+
+    fun setAiProvider(mode: AiProviderMode) {
+        prefs.aiProvider = mode.prefValue
+        _uiState.update {
+            it.copy(
+                aiProvider = mode,
+                statusBanner = "AI Mode: ${mode.label}",
+            )
         }
     }
 

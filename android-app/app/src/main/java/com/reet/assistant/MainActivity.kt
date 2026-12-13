@@ -256,6 +256,7 @@ class MainActivity : FragmentActivity() {
                     },
                     onRateMessage = viewModel::rateMessage,
                     onApplyPersona = viewModel::applyPersonaPreset,
+                    onSelectAiProvider = viewModel::setAiProvider,
                     onSelectThemeMode = viewModel::setThemeMode,
                     onToggleWakeWord = { enabled ->
                         if (enabled && !viewModel.hasAudioPermission()) {

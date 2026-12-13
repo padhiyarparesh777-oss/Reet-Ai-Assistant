@@ -112,6 +112,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.reet.assistant.data.AiProviderMode
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
@@ -184,6 +185,7 @@ fun ReetAppScreen(
     onRestoreFullBackup: () -> Unit,
     onRateMessage: (Long, Int, String?) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
+    onSelectAiProvider: (AiProviderMode) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
@@ -401,6 +403,7 @@ fun ReetAppScreen(
                             onSelectSubTab = { settingsSubTab = it },
                             onActivateGeminiKey = onActivateGeminiKey,
                             onApplyPersona = onApplyPersona,
+                            onSelectAiProvider = onSelectAiProvider,
                             onSelectThemeMode = onSelectThemeMode,
                             onToggleWakeWord = onToggleWakeWord,
                             onSaveWakeWordConfig = onSaveWakeWordConfig,
@@ -510,6 +513,7 @@ private fun GlassTopHeader(
                         when {
                             state.isTemporaryChat -> MaterialTheme.colorScheme.secondary
                             state.wakeWordEnabled && state.wakeWordServiceRunning -> Color(0xFF10B981)
+                            state.usingFreeCloudNow -> Color(0xFF0EA5E9)
                             state.isGeminiReady -> MaterialTheme.colorScheme.primary
                             else -> Color(0xFFF59E0B)
                         }
@@ -814,7 +818,7 @@ private fun ChatView(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                    if (!state.isGeminiReady) {
+                    if (!state.isAiReady) {
                         WaterDropButton(
                             onClick = onOpenSetupInSettings,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
@@ -830,7 +834,7 @@ private fun ChatView(
                 }
             }
         } else {
-            if (!state.isGeminiReady) {
+            if (!state.isAiReady) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1364,6 +1368,7 @@ private fun SettingsHubView(
     onSelectSubTab: (Int) -> Unit,
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
+    onSelectAiProvider: (AiProviderMode) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
@@ -1429,6 +1434,7 @@ private fun SettingsHubView(
                 state = state,
                 onActivateGeminiKey = onActivateGeminiKey,
                 onApplyPersona = onApplyPersona,
+                onSelectAiProvider = onSelectAiProvider,
                 onSelectThemeMode = onSelectThemeMode,
                 onToggleWakeWord = onToggleWakeWord,
                 onSaveWakeWordConfig = onSaveWakeWordConfig,
@@ -1480,6 +1486,7 @@ private fun GeneralSettingsSection(
     state: ReetUiState,
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
+    onSelectAiProvider: (AiProviderMode) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
@@ -1536,6 +1543,49 @@ private fun GeneralSettingsSection(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+            }
+        }
+
+        Text(
+            text = "AI Mode",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (provider in AiProviderMode.entries) {
+                val active = state.aiProvider == provider
+                WaterDropButton(
+                    onClick = { onSelectAiProvider(provider) },
+                    accent = active,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = provider.label,
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        LiquidGlassSurface(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Active: ${state.activeProviderLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Free AI bina API key ke turant chalta hai (1 reply / 45s per IP). Fast chat, Photo Vision, Web Search & Phone/IG Plugins ke liye niche free Gemini key add karein.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

@@ -13,6 +13,21 @@ data class GeminiModelOption(
     val label: String,
 )
 
+enum class AiProviderMode(
+    val prefValue: String,
+    val label: String,
+) {
+    AUTO("auto", "Auto (Free / Gemini)"),
+    FREE_CLOUD("free_cloud", "Free AI (No Key)"),
+    GEMINI("gemini", "Gemini Key"),
+    ;
+
+    companion object {
+        fun fromPref(raw: String?): AiProviderMode =
+            entries.firstOrNull { it.prefValue == raw } ?: AUTO
+    }
+}
+
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -108,8 +123,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getLong(KEY_LAST_CLOUD_SYNC_AT, 0L)
         set(value) = prefs.edit().putLong(KEY_LAST_CLOUD_SYNC_AT, value).apply()
 
+    var aiProvider: String
+        get() = prefs.getString(KEY_AI_PROVIDER, AiProviderMode.AUTO.prefValue)
+            ?: AiProviderMode.AUTO.prefValue
+        set(value) = prefs.edit().putString(KEY_AI_PROVIDER, value).apply()
+
     companion object {
         private const val PREFS_NAME = "reet_ai_prefs"
+        private const val KEY_AI_PROVIDER = "ai_provider"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
