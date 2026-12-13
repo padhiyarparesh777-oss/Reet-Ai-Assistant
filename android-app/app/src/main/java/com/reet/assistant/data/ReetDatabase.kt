@@ -1,0 +1,252 @@
+package com.reet.assistant.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+data class ChatSession(
+    val id: Long,
+    val title: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+data class ChatMessage(
+    val id: Long,
+    val sessionId: Long,
+    val role: String,
+    val content: String,
+    val feedback: Int = 0, // 0 = neutral, 1 = liked, -1 = disliked
+    val correctedReply: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+data class MemoryItem(
+    val id: Long,
+    val fact: String,
+    val keywords: String,
+    val source: String,
+    val createdAt: Long,
+)
+
+class ReetDatabase(context: Context) :
+    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                feedback INTEGER NOT NULL DEFAULT 0,
+                corrected_reply TEXT,
+                created_at INTEGER NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fact TEXT NOT NULL,
+                keywords TEXT NOT NULL,
+                source TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    fun createSession(title: String = "New Chat"): Long {
+        val now = System.currentTimeMillis()
+        val values = ContentValues().apply {
+            put("title", title)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        return writableDatabase.insert("sessions", null, values)
+    }
+
+    fun listSessions(): List<ChatSession> {
+        val result = mutableListOf<ChatSession>()
+        readableDatabase.rawQuery(
+            "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ChatSession(
+                        id = cursor.getLong(0),
+                        title = cursor.getString(1),
+                        createdAt = cursor.getLong(2),
+                        updatedAt = cursor.getLong(3),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun updateSessionTitle(sessionId: Long, title: String) {
+        val values = ContentValues().apply {
+            put("title", title.take(48))
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("sessions", values, "id = ?", arrayOf(sessionId.toString()))
+    }
+
+    fun deleteSession(sessionId: Long) {
+        writableDatabase.delete("sessions", "id = ?", arrayOf(sessionId.toString()))
+    }
+
+    fun addMessage(sessionId: Long, role: String, content: String): Long {
+        val now = System.currentTimeMillis()
+        val values = ContentValues().apply {
+            put("session_id", sessionId)
+            put("role", role)
+            put("content", content)
+            put("feedback", 0)
+            put("created_at", now)
+        }
+        val id = writableDatabase.insert("messages", null, values)
+        val sessionValues = ContentValues().apply { put("updated_at", now) }
+        writableDatabase.update("sessions", sessionValues, "id = ?", arrayOf(sessionId.toString()))
+        return id
+    }
+
+    fun updateMessageContent(messageId: Long, content: String) {
+        val values = ContentValues().apply { put("content", content) }
+        writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString()))
+    }
+
+    fun setMessageFeedback(messageId: Long, feedback: Int, correctedReply: String? = null) {
+        val values = ContentValues().apply {
+            put("feedback", feedback)
+            if (correctedReply != null) {
+                put("corrected_reply", correctedReply)
+            }
+        }
+        writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString()))
+    }
+
+    fun getMessages(sessionId: Long): List<ChatMessage> {
+        val result = mutableListOf<ChatMessage>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, session_id, role, content, feedback, corrected_reply, created_at
+            FROM messages WHERE session_id = ? ORDER BY id ASC
+            """.trimIndent(),
+            arrayOf(sessionId.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ChatMessage(
+                        id = cursor.getLong(0),
+                        sessionId = cursor.getLong(1),
+                        role = cursor.getString(2),
+                        content = cursor.getString(3),
+                        feedback = cursor.getInt(4),
+                        correctedReply = cursor.getString(5),
+                        createdAt = cursor.getLong(6),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun saveMemory(fact: String, keywords: String, source: String = "auto"): Boolean {
+        val normalized = fact.trim()
+        if (normalized.isEmpty()) return false
+
+        val existing = listMemories()
+        if (existing.any { it.fact.equals(normalized, ignoreCase = true) }) {
+            return false
+        }
+
+        val values = ContentValues().apply {
+            put("fact", normalized)
+            put("keywords", keywords)
+            put("source", source)
+            put("created_at", System.currentTimeMillis())
+        }
+        writableDatabase.insert("memories", null, values)
+        return true
+    }
+
+    fun listMemories(): List<MemoryItem> {
+        val result = mutableListOf<MemoryItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, fact, keywords, source, created_at FROM memories ORDER BY id DESC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    MemoryItem(
+                        id = cursor.getLong(0),
+                        fact = cursor.getString(1),
+                        keywords = cursor.getString(2),
+                        source = cursor.getString(3),
+                        createdAt = cursor.getLong(4),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun deleteMemory(memoryId: Long) {
+        writableDatabase.delete("memories", "id = ?", arrayOf(memoryId.toString()))
+    }
+
+    fun getTrainingPairs(): List<Pair<String, String>> {
+        val sessions = listSessions()
+        val pairs = mutableListOf<Pair<String, String>>()
+        for (session in sessions) {
+            val msgs = getMessages(session.id)
+            var lastUser: String? = null
+            for (msg in msgs) {
+                if (msg.role == "user") {
+                    lastUser = msg.content.trim()
+                } else if (msg.role == "assistant" && !lastUser.isNullOrBlank()) {
+                    val idealReply = when {
+                        !msg.correctedReply.isNullOrBlank() -> msg.correctedReply.trim()
+                        msg.feedback == 1 && msg.content.isNotBlank() -> msg.content.trim()
+                        else -> null
+                    }
+                    if (!idealReply.isNullOrBlank()) {
+                        pairs.add(lastUser to idealReply)
+                    }
+                    lastUser = null
+                }
+            }
+        }
+        return pairs
+    }
+
+    companion object {
+        private const val DB_NAME = "reet_assistant.db"
+        private const val DB_VERSION = 1
+    }
+}

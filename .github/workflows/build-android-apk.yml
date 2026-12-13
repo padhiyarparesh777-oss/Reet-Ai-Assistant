@@ -1,0 +1,71 @@
+name: Build Reet AI Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/build-android-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned llama.cpp for Android JNI
+        run: |
+          mkdir -p android-app/third_party/llama.cpp
+          cd android-app/third_party/llama.cpp
+          git init
+          git remote add origin https://github.com/ggml-org/llama.cpp.git
+          git fetch --depth 1 origin e68935ee8bf472222daf5508688dc2f6d059138f
+          git checkout FETCH_HEAD
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK, NDK, and CMake
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          log-accepted-android-sdk-licenses: false
+          packages: platform-tools cmake;3.31.6 ndk;29.0.13113456
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Run Android unit tests and build APK
+        run: |
+          cd android-app
+          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk Reet-AI-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reet-AI-APK
+          path: android-app/Reet-AI-debug.apk
+
+      - name: Publish APK to latest-apk release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk android-app/Reet-AI-debug.apk --clobber
+          else
+            gh release create latest-apk android-app/Reet-AI-debug.apk \
+              --title "Reet AI Android App (Latest Build)" \
+              --notes "Automatically built APK with offline llama.cpp GGUF inference, SQLite Memory Bank, and JSONL export."
+          fi

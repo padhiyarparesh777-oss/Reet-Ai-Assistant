@@ -89,8 +89,11 @@ Create or clone this repository on GitHub (`padhiyarparesh777-oss/Reet-Ai-Assist
    - Builds `llama.cpp`, converts to `F16`, and quantizes to `outputs/gguf/reet-ai-assistant-Q4_K_M.gguf`
    - Smoke-tests the final `.gguf` and downloads it.
 
-### 4. Test on Your Phone Before Building Your App
+### 4. Install Reet AI Android App & Load `.gguf`
 
-Once you download `reet-ai-assistant-Q4_K_M.gguf` to your phone:
-- Test it immediately in any local Android GGUF runner (such as PocketPal AI or ChatterUI) or Termux `llama.cpp` to verify speed and answer quality.
-- When you're happy with your model, build your own **Kotlin (Jetpack Compose)** or **Flutter** app wrapping `llama.cpp` (or MediaPipe/LiteRT) to bundle/load the `.gguf` file offline.
+The `android-app/` folder contains the native **Reet AI** Android app (Jetpack Compose + `llama.cpp` offline engine + SQLite Memory Bank + JSONL feedback exporter):
+
+1. Download the automatically built APK from [GitHub Releases (`latest-apk`)](https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant/releases/tag/latest-apk).
+2. Install `Reet-AI-debug.apk` on your Android phone (Android 13+).
+3. Open **Reet AI** → tap **Select `.gguf`** and pick `reet-ai-assistant-Q4_K_M.gguf` from your Downloads folder.
+4. Chat offline! Reet automatically extracts & recalls personal facts into its local SQLite **Memory Bank**, and lets you export `👍` / corrected replies as `.jsonl` for future Colab retraining.

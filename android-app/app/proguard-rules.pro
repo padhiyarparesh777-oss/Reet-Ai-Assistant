@@ -1,0 +1,2 @@
+-keep class com.arm.aichat.** { *; }
+-keepclassmembers class com.arm.aichat.** { *; }
