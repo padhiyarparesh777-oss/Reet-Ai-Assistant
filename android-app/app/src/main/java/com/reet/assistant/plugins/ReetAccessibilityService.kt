@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
@@ -38,6 +39,9 @@ class ReetAccessibilityService : AccessibilityService() {
         @Volatile
         private var instance: ReetAccessibilityService? = null
 
+        @Volatile
+        private var lastIndexedCoords: List<Pair<Float, Float>> = emptyList()
+
         fun isEnabled(): Boolean = instance != null
 
         fun openAccessibilitySettings(context: Context): String {
@@ -64,22 +68,52 @@ class ReetAccessibilityService : AccessibilityService() {
             return if (ok) "Performed device action: $action." else "System declined action: $action."
         }
 
-        fun readCurrentScreen(maxItems: Int = 35): String {
+        fun readCurrentScreen(maxItems: Int = 45): String {
             val svc = instance ?: return "Accessibility Assistant is OFF. Enable 'Reet AI' in Plugins -> Screen Control first."
             val root = svc.rootInActiveWindow ?: return "No readable active window found right now."
             return try {
                 val pkg = root.packageName?.toString().orEmpty()
-                val collected = linkedSetOf<String>()
-                collectVisibleText(root, collected, maxItems, depth = 0)
-                if (collected.isEmpty()) {
-                    "Active app: $pkg (no visible text labels detected)."
+                val items = mutableListOf<IndexedNode>()
+                collectIndexedNodes(root, items, maxItems, depth = 0)
+                lastIndexedCoords = items.map { it.centerX to it.centerY }
+                if (items.isEmpty()) {
+                    "Active app: $pkg (no visible UI elements detected)."
                 } else {
-                    "Active app: $pkg\nScreen items:\n" + collected.joinToString("\n") { "• $it" }
+                    val lines = items.mapIndexed { idx, item ->
+                        "[$idx] (${item.roleTag}) \"${item.label}\" @(${item.centerX.toInt()},${item.centerY.toInt()})"
+                    }
+                    "Active app: $pkg\nScreen elements:\n" + lines.joinToString("\n")
                 }
             } finally {
                 @Suppress("DEPRECATION")
                 root.recycle()
             }
+        }
+
+        fun tapNodeByIndex(index: Int): String {
+            val svc = instance ?: return "Accessibility Assistant is OFF. Enable 'Reet AI' in Plugins -> Screen Control first."
+            val coords = lastIndexedCoords.getOrNull(index)
+                ?: return "No UI element found at index [$index]. Run screen_read first."
+            return tapCoordinates(coords.first, coords.second)
+        }
+
+        fun swipeGesture(
+            x1: Float,
+            y1: Float,
+            x2: Float,
+            y2: Float,
+            durationMs: Long = 280L,
+        ): String {
+            val svc = instance ?: return "Accessibility Assistant is OFF. Enable 'Reet AI' in Plugins -> Screen Control first."
+            val ok = dispatchSwipe(
+                svc = svc,
+                x1 = x1.coerceAtLeast(1f),
+                y1 = y1.coerceAtLeast(1f),
+                x2 = x2.coerceAtLeast(1f),
+                y2 = y2.coerceAtLeast(1f),
+                durationMs = durationMs.coerceIn(60L, 2000L),
+            )
+            return if (ok) "Swiped (${x1.toInt()},${y1.toInt()}) -> (${x2.toInt()},${y2.toInt()})." else "Swipe gesture failed."
         }
 
         fun clickByText(labelQuery: String): String {
@@ -166,34 +200,62 @@ class ReetAccessibilityService : AccessibilityService() {
             y1: Float,
             x2: Float,
             y2: Float,
+            durationMs: Long = 280L,
         ): Boolean {
             val path = Path().apply {
                 moveTo(x1, y1)
                 lineTo(x2, y2)
             }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             return svc.dispatchGesture(gesture, null, null)
         }
 
-        private fun collectVisibleText(
+        private data class IndexedNode(
+            val roleTag: String,
+            val label: String,
+            val centerX: Float,
+            val centerY: Float,
+        )
+
+        private fun collectIndexedNodes(
             node: AccessibilityNodeInfo,
-            out: MutableSet<String>,
+            out: MutableList<IndexedNode>,
             maxItems: Int,
             depth: Int,
         ) {
-            if (depth > 14 || out.size >= maxItems) return
-            val label = sequenceOf(node.text?.toString(), node.contentDescription?.toString())
+            if (depth > 16 || out.size >= maxItems) return
+            val label = sequenceOf(
+                node.text?.toString(),
+                node.contentDescription?.toString(),
+                node.hintText?.toString(),
+            )
                 .mapNotNull { it?.trim() }
                 .firstOrNull { it.isNotEmpty() }
-            if (label != null) {
-                val tag = if (node.isClickable) " [button]" else ""
-                out.add("${label.take(100)}$tag")
+            if (label != null || node.isEditable || node.isClickable) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (!rect.isEmpty && (label != null || node.isEditable)) {
+                    val role = when {
+                        node.isEditable -> "input"
+                        node.isClickable -> "button"
+                        node.isScrollable -> "list"
+                        else -> "text"
+                    }
+                    out.add(
+                        IndexedNode(
+                            roleTag = role,
+                            label = (label ?: "(empty input)").replace("\"", "'").take(80),
+                            centerX = rect.exactCenterX(),
+                            centerY = rect.exactCenterY(),
+                        )
+                    )
+                }
             }
             for (i in 0 until node.childCount) {
                 if (out.size >= maxItems) break
                 val child = node.getChild(i) ?: continue
-                collectVisibleText(child, out, maxItems, depth + 1)
+                collectIndexedNodes(child, out, maxItems, depth + 1)
             }
         }
 

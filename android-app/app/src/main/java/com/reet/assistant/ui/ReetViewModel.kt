@@ -35,6 +35,7 @@ import com.reet.assistant.data.DocumentProcessor
 import com.reet.assistant.data.ExpenseItem
 import com.reet.assistant.data.ExpenseStats
 import com.reet.assistant.data.HabitItem
+import com.reet.assistant.data.McpServerRecord
 import com.reet.assistant.data.MemoryEngine
 import com.reet.assistant.data.MemoryEntry
 import com.reet.assistant.data.MemoryItem
@@ -54,10 +55,14 @@ import com.reet.assistant.plugins.CompanionCheckInScheduler
 import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.InstagramPlugin
 import com.reet.assistant.plugins.LocalSkillRouter
+import com.reet.assistant.plugins.McpClientManager
+import com.reet.assistant.plugins.McpConfigBuilder
+import com.reet.assistant.plugins.McpServerBus
 import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PhoneControlPlugin
 import com.reet.assistant.plugins.PluginRegistry
 import com.reet.assistant.plugins.ReetAccessibilityService
+import com.reet.assistant.plugins.ReetMcpServerService
 import com.reet.assistant.plugins.ReminderScheduler
 import com.reet.assistant.plugins.ShizukuBridgePlugin
 import com.reet.assistant.plugins.ShizukuStatus
@@ -94,6 +99,13 @@ data class ReetUiState(
     val tasks: List<TaskItem> = emptyList(),
     val habits: List<HabitItem> = emptyList(),
     val customSkills: List<CustomSkillItem> = emptyList(),
+    val mcpServers: List<McpServerRecord> = emptyList(),
+    val mcpServerEnabled: Boolean = false,
+    val mcpServerRunning: Boolean = false,
+    val mcpEndpointUrl: String = "",
+    val mcpServerPort: Int = AppPreferences.DEFAULT_MCP_PORT,
+    val mcpAllowLan: Boolean = false,
+    val mcpBearerToken: String = "",
     val expenses: List<ExpenseItem> = emptyList(),
     val expenseStats: ExpenseStats = ExpenseStats(),
     val weeklySpendPoints: List<DailySpendPoint> = emptyList(),
@@ -257,6 +269,24 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 handleWakeEvent(event)
             }
         }
+        viewModelScope.launch {
+            McpServerBus.isRunning.collect { running ->
+                _uiState.update { it.copy(mcpServerRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            McpServerBus.endpointUrl.collect { url ->
+                _uiState.update { it.copy(mcpEndpointUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            McpServerBus.statusNote.collect { note ->
+                if (note.startsWith("MCP server error")) {
+                    _uiState.update { it.copy(statusBanner = note, mcpServerEnabled = false) }
+                    prefs.mcpServerEnabled = false
+                }
+            }
+        }
     }
 
     private suspend fun loadInitialData() = withContext(Dispatchers.IO) {
@@ -271,6 +301,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val tasks = db.listTasks(includeDone = true)
         val habits = db.listHabits()
         val customSkills = db.listCustomSkills()
+        val mcpServers = db.listMcpServers()
         val expenses = db.listExpenses()
         val expenseStats = db.getExpenseStats()
         val weeklySpendPoints = db.getLast7DaysExpenses()
@@ -293,6 +324,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 tasks = tasks,
                 habits = habits,
                 customSkills = customSkills,
+                mcpServers = mcpServers,
+                mcpServerEnabled = prefs.mcpServerEnabled,
+                mcpServerPort = prefs.mcpServerPort,
+                mcpAllowLan = prefs.mcpAllowLan,
+                mcpBearerToken = prefs.mcpBearerToken,
                 expenses = expenses,
                 expenseStats = expenseStats,
                 weeklySpendPoints = weeklySpendPoints,
@@ -344,6 +380,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
         initialDataLoaded = true
         CompanionCheckInScheduler.rescheduleAll(getApplication(), prefs)
+        if (prefs.mcpServerEnabled && !McpServerBus.isRunning.value) {
+            runCatching { ReetMcpServerService.start(getApplication()) }
+        }
         pendingCompanionGreeting?.let { greeting ->
             pendingCompanionGreeting = null
             viewModelScope.launch {
@@ -942,7 +981,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val activeTools = PluginRegistry.activeTools(
+            val activeTools = PluginRegistry.activeToolsWithRemoteMcp(
+                context = getApplication(),
                 enablePhone = stateSnapshot.enablePhonePlugin,
                 enableInstagram = stateSnapshot.enableInstagramPlugin,
                 enableProductivity = stateSnapshot.enableProductivityPlugin,
@@ -1059,7 +1099,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
         generationJob = viewModelScope.launch {
             _uiState.update { it.copy(pendingAction = null, isGenerating = true) }
-            val activeTools = PluginRegistry.activeTools(
+            val activeTools = PluginRegistry.activeToolsWithRemoteMcp(
+                context = getApplication(),
                 enablePhone = stateSnapshot.enablePhonePlugin,
                 enableInstagram = stateSnapshot.enableInstagramPlugin,
                 enableProductivity = stateSnapshot.enableProductivityPlugin,
@@ -1286,6 +1327,117 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 db.listCustomSkills()
             }
             _uiState.update { it.copy(customSkills = skills) }
+        }
+    }
+
+    fun setMcpServerEnabled(enabled: Boolean, portText: String, allowLan: Boolean) {
+        val port = portText.trim().toIntOrNull()?.coerceIn(1024, 65535) ?: prefs.mcpServerPort
+        prefs.mcpServerPort = port
+        prefs.mcpAllowLan = allowLan
+        prefs.mcpServerEnabled = enabled
+        val ctx = getApplication<Application>()
+        if (enabled) {
+            if (McpServerBus.isRunning.value) {
+                ReetMcpServerService.stop(ctx)
+            }
+            ReetMcpServerService.start(ctx)
+        } else {
+            ReetMcpServerService.stop(ctx)
+        }
+        _uiState.update {
+            it.copy(
+                mcpServerEnabled = enabled,
+                mcpServerPort = port,
+                mcpAllowLan = allowLan,
+                statusBanner = if (enabled) "Reet MCP Server started on port $port!" else "Reet MCP Server stopped.",
+            )
+        }
+    }
+
+    fun regenerateMcpToken() {
+        val next = prefs.regenerateMcpBearerToken()
+        val wasRunning = _uiState.value.mcpServerEnabled
+        _uiState.update {
+            it.copy(
+                mcpBearerToken = next,
+                statusBanner = "New MCP Bearer token generated!",
+            )
+        }
+        if (wasRunning) {
+            val ctx = getApplication<Application>()
+            ReetMcpServerService.stop(ctx)
+            ReetMcpServerService.start(ctx)
+        }
+    }
+
+    fun buildMcpClientConfigJson(): String {
+        val state = _uiState.value
+        val url = state.mcpEndpointUrl.ifBlank { "http://127.0.0.1:${state.mcpServerPort}/mcp" }
+        return McpConfigBuilder.buildClientConfigJson(url, state.mcpBearerToken)
+    }
+
+    fun addMcpServer(name: String, serverUrl: String, authToken: String) {
+        val cleanName = name.trim().ifBlank { "MCP Server" }
+        val cleanUrl = serverUrl.trim()
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+            _uiState.update { it.copy(statusBanner = "MCP Server URL http:// ya https:// se shuru hona chahiye.") }
+            return
+        }
+        viewModelScope.launch {
+            val (newId, servers) = withContext(Dispatchers.IO) {
+                val id = db.addMcpServer(cleanName, cleanUrl, authToken)
+                id to db.listMcpServers()
+            }
+            _uiState.update {
+                it.copy(
+                    mcpServers = servers,
+                    statusBanner = "Connecting & syncing MCP tools from $cleanName...",
+                )
+            }
+            syncMcpServer(newId)
+        }
+    }
+
+    fun syncMcpServer(serverId: Long) {
+        viewModelScope.launch {
+            val target = _uiState.value.mcpServers.firstOrNull { it.id == serverId } ?: return@launch
+            try {
+                val res = McpClientManager.syncServerTools(target)
+                val servers = withContext(Dispatchers.IO) {
+                    db.updateMcpServerTools(serverId, res.toolsJson)
+                    db.listMcpServers()
+                }
+                _uiState.update {
+                    it.copy(
+                        mcpServers = servers,
+                        statusBanner = "Synced ${res.toolCount} MCP tools from ${target.name} (${res.serverTitle})!",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(statusBanner = "MCP sync failed (${target.name}): ${e.message ?: "Unreachable"}")
+                }
+            }
+        }
+    }
+
+    fun toggleMcpServer(serverId: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            val servers = withContext(Dispatchers.IO) {
+                db.toggleMcpServer(serverId, enabled)
+                db.listMcpServers()
+            }
+            _uiState.update { it.copy(mcpServers = servers) }
+        }
+    }
+
+    fun deleteMcpServer(serverId: Long) {
+        viewModelScope.launch {
+            val servers = withContext(Dispatchers.IO) {
+                db.deleteMcpServer(serverId)
+                db.listMcpServers()
+            }
+            _uiState.update { it.copy(mcpServers = servers) }
         }
     }
 

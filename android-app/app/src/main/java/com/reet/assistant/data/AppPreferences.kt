@@ -1,6 +1,7 @@
 package com.reet.assistant.data
 
 import android.content.Context
+import java.security.SecureRandom
 
 data class PersonaPreset(
     val id: String,
@@ -185,6 +186,34 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ENABLE_UTILITIES_PLUGIN, true)
         set(value) = prefs.edit().putBoolean(KEY_ENABLE_UTILITIES_PLUGIN, value).apply()
 
+    var mcpServerEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MCP_SERVER_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_MCP_SERVER_ENABLED, value).apply()
+
+    var mcpServerPort: Int
+        get() = prefs.getInt(KEY_MCP_SERVER_PORT, DEFAULT_MCP_PORT).coerceIn(1024, 65535)
+        set(value) = prefs.edit().putInt(KEY_MCP_SERVER_PORT, value.coerceIn(1024, 65535)).apply()
+
+    var mcpAllowLan: Boolean
+        get() = prefs.getBoolean(KEY_MCP_ALLOW_LAN, false)
+        set(value) = prefs.edit().putBoolean(KEY_MCP_ALLOW_LAN, value).apply()
+
+    var mcpBearerToken: String
+        get() {
+            val existing = prefs.getString(KEY_MCP_BEARER_TOKEN, "").orEmpty().trim()
+            if (existing.isNotEmpty()) return existing
+            return regenerateMcpBearerToken()
+        }
+        set(value) = prefs.edit().putString(KEY_MCP_BEARER_TOKEN, value.trim()).apply()
+
+    fun regenerateMcpBearerToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val token = "reet_" + bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString(KEY_MCP_BEARER_TOKEN, token).apply()
+        return token
+    }
+
     fun resolveSystemPrompt(): String =
         resolvePersonaPrompt(systemPrompt, companionNickname)
 
@@ -203,6 +232,10 @@ class AppPreferences(context: Context) {
         private const val KEY_DEFAULT_CITY = "default_city"
         private const val KEY_ENABLE_SCREEN_CONTROL_PLUGIN = "enable_screen_control_plugin"
         private const val KEY_ENABLE_UTILITIES_PLUGIN = "enable_utilities_plugin"
+        private const val KEY_MCP_SERVER_ENABLED = "mcp_server_enabled"
+        private const val KEY_MCP_SERVER_PORT = "mcp_server_port"
+        private const val KEY_MCP_ALLOW_LAN = "mcp_allow_lan"
+        private const val KEY_MCP_BEARER_TOKEN = "mcp_bearer_token"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
@@ -240,6 +273,7 @@ class AppPreferences(context: Context) {
         const val DEFAULT_CHECKIN_SLOT_2 = "15:00"
         const val DEFAULT_CHECKIN_SLOT_3 = "21:30"
         const val DEFAULT_CITY_FALLBACK = "Delhi"
+        const val DEFAULT_MCP_PORT = 8765
         const val SHIZUKU_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"
         const val DEFAULT_SYSTEM_PROMPT =
             "You are Reet, a helpful, concise, and friendly personal AI assistant on Android. Match the user's language (English or Hinglish), use remembered personal facts naturally, and call available phone, web search, or Instagram plugins when helpful."

@@ -87,6 +87,17 @@ data class CustomSkillItem(
     val createdAt: Long,
 )
 
+data class McpServerRecord(
+    val id: Long,
+    val name: String,
+    val serverUrl: String,
+    val authToken: String,
+    val enabled: Boolean,
+    val toolsJson: String,
+    val lastSyncedAt: Long,
+    val createdAt: Long,
+)
+
 object HabitStreakLogic {
     fun dayKey(millis: Long): String {
         val cal = Calendar.getInstance().apply { timeInMillis = millis }
@@ -247,6 +258,20 @@ class ReetDatabase(context: Context) :
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS mcp_servers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                server_url TEXT NOT NULL,
+                auth_token TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                tools_json TEXT NOT NULL DEFAULT '[]',
+                last_synced_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -254,7 +279,7 @@ class ReetDatabase(context: Context) :
             db.execSQL("ALTER TABLE sessions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE messages ADD COLUMN response_meta TEXT")
         }
-        if (oldVersion < 5) {
+        if (oldVersion < 6) {
             createProductivityTables(db)
         }
     }
@@ -906,8 +931,64 @@ class ReetDatabase(context: Context) :
         writableDatabase.delete("custom_skills", "id = ?", arrayOf(skillId.toString()))
     }
 
+    fun listMcpServers(): List<McpServerRecord> {
+        val result = mutableListOf<McpServerRecord>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, server_url, auth_token, enabled, tools_json, last_synced_at, created_at FROM mcp_servers ORDER BY id DESC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    McpServerRecord(
+                        id = cursor.getLong(0),
+                        name = cursor.getString(1),
+                        serverUrl = cursor.getString(2),
+                        authToken = cursor.getString(3).orEmpty(),
+                        enabled = cursor.getInt(4) == 1,
+                        toolsJson = cursor.getString(5).orEmpty().ifBlank { "[]" },
+                        lastSyncedAt = cursor.getLong(6),
+                        createdAt = cursor.getLong(7),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun addMcpServer(name: String, serverUrl: String, authToken: String): Long {
+        val values = ContentValues().apply {
+            put("name", name.trim())
+            put("server_url", serverUrl.trim())
+            put("auth_token", authToken.trim())
+            put("enabled", 1)
+            put("tools_json", "[]")
+            put("last_synced_at", 0L)
+            put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("mcp_servers", null, values)
+    }
+
+    fun updateMcpServerTools(serverId: Long, toolsJson: String, syncedAt: Long = System.currentTimeMillis()) {
+        val values = ContentValues().apply {
+            put("tools_json", toolsJson)
+            put("last_synced_at", syncedAt)
+        }
+        writableDatabase.update("mcp_servers", values, "id = ?", arrayOf(serverId.toString()))
+    }
+
+    fun toggleMcpServer(serverId: Long, enabled: Boolean) {
+        val values = ContentValues().apply {
+            put("enabled", if (enabled) 1 else 0)
+        }
+        writableDatabase.update("mcp_servers", values, "id = ?", arrayOf(serverId.toString()))
+    }
+
+    fun deleteMcpServer(serverId: Long) {
+        writableDatabase.delete("mcp_servers", "id = ?", arrayOf(serverId.toString()))
+    }
+
     companion object {
         private const val DB_NAME = "reet_assistant.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
     }
 }

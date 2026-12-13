@@ -156,6 +156,10 @@ object LocalSkillRouter {
         }
         CLICK_TEXT.matchEntire(text)?.let { m ->
             val target = m.groupValues[1].trim()
+            val idxMatch = Regex("""^#(\d+)$""").matchEntire(target)
+            if (idxMatch != null) {
+                return LocalSkillMatch("screen_tap_node", mapOf("index" to idxMatch.groupValues[1]))
+            }
             if (target.length in 1..40) {
                 return LocalSkillMatch("screen_click_text", mapOf("label" to target))
             }

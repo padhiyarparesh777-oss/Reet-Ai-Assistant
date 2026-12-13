@@ -126,6 +126,7 @@ import com.reet.assistant.data.TaskItem
 import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.CompanionMessageBank
+import com.reet.assistant.plugins.McpRemoteToolMapper
 import com.reet.assistant.plugins.ReminderScheduler
 import com.reet.assistant.plugins.ShizukuStatus
 import kotlinx.coroutines.flow.SharedFlow
@@ -179,6 +180,13 @@ fun ReetAppScreen(
     onRequestShizukuPermission: () -> Unit,
     onAddCustomSkill: (String, String, String) -> Unit,
     onDeleteCustomSkill: (Long) -> Unit,
+    onToggleMcpServer: (Boolean, String, Boolean) -> Unit,
+    onRegenerateMcpToken: () -> Unit,
+    onCopyMcpClientConfig: () -> String,
+    onAddMcpServer: (String, String, String) -> Unit,
+    onSyncMcpServer: (Long) -> Unit,
+    onToggleRemoteMcpServer: (Long, Boolean) -> Unit,
+    onDeleteMcpServer: (Long) -> Unit,
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
@@ -456,6 +464,13 @@ fun ReetAppScreen(
                             onRequestShizukuPermission = onRequestShizukuPermission,
                             onAddCustomSkill = onAddCustomSkill,
                             onDeleteCustomSkill = onDeleteCustomSkill,
+                            onToggleMcpServer = onToggleMcpServer,
+                            onRegenerateMcpToken = onRegenerateMcpToken,
+                            onCopyMcpClientConfig = onCopyMcpClientConfig,
+                            onAddMcpServer = onAddMcpServer,
+                            onSyncMcpServer = onSyncMcpServer,
+                            onToggleRemoteMcpServer = onToggleRemoteMcpServer,
+                            onDeleteMcpServer = onDeleteMcpServer,
                             onAddTask = onAddTask,
                             onToggleTaskDone = onToggleTaskDone,
                             onDeleteTask = onDeleteTask,
@@ -1494,6 +1509,13 @@ private fun SettingsHubView(
     onRequestShizukuPermission: () -> Unit,
     onAddCustomSkill: (String, String, String) -> Unit,
     onDeleteCustomSkill: (Long) -> Unit,
+    onToggleMcpServer: (Boolean, String, Boolean) -> Unit,
+    onRegenerateMcpToken: () -> Unit,
+    onCopyMcpClientConfig: () -> String,
+    onAddMcpServer: (String, String, String) -> Unit,
+    onSyncMcpServer: (Long) -> Unit,
+    onToggleRemoteMcpServer: (Long, Boolean) -> Unit,
+    onDeleteMcpServer: (Long) -> Unit,
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
@@ -1588,6 +1610,13 @@ private fun SettingsHubView(
                 onRequestShizukuPermission = onRequestShizukuPermission,
                 onAddCustomSkill = onAddCustomSkill,
                 onDeleteCustomSkill = onDeleteCustomSkill,
+                onToggleMcpServer = onToggleMcpServer,
+                onRegenerateMcpToken = onRegenerateMcpToken,
+                onCopyMcpClientConfig = onCopyMcpClientConfig,
+                onAddMcpServer = onAddMcpServer,
+                onSyncMcpServer = onSyncMcpServer,
+                onToggleRemoteMcpServer = onToggleRemoteMcpServer,
+                onDeleteMcpServer = onDeleteMcpServer,
             )
 
             3 -> MemorySection(
@@ -2713,7 +2742,15 @@ private fun PluginsSection(
     onRequestShizukuPermission: () -> Unit,
     onAddCustomSkill: (String, String, String) -> Unit,
     onDeleteCustomSkill: (Long) -> Unit,
+    onToggleMcpServer: (Boolean, String, Boolean) -> Unit,
+    onRegenerateMcpToken: () -> Unit,
+    onCopyMcpClientConfig: () -> String,
+    onAddMcpServer: (String, String, String) -> Unit,
+    onSyncMcpServer: (Long) -> Unit,
+    onToggleRemoteMcpServer: (Long, Boolean) -> Unit,
+    onDeleteMcpServer: (Long) -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
     var enablePhone by remember(state.enablePhonePlugin) { mutableStateOf(state.enablePhonePlugin) }
     var enableIg by remember(state.enableInstagramPlugin) { mutableStateOf(state.enableInstagramPlugin) }
     var enableSearch by remember(state.enableWebSearch) { mutableStateOf(state.enableWebSearch) }
@@ -2726,6 +2763,11 @@ private fun PluginsSection(
     var skillTrigger by remember { mutableStateOf("") }
     var skillType by remember { mutableStateOf("open_app") }
     var skillTarget by remember { mutableStateOf("") }
+    var mcpPortText by remember(state.mcpServerPort) { mutableStateOf(state.mcpServerPort.toString()) }
+    var mcpAllowLan by remember(state.mcpAllowLan) { mutableStateOf(state.mcpAllowLan) }
+    var remoteMcpName by remember { mutableStateOf("") }
+    var remoteMcpUrl by remember { mutableStateOf("") }
+    var remoteMcpToken by remember { mutableStateOf("") }
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -2735,6 +2777,157 @@ private fun PluginsSection(
             .padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Reet Built-in MCP Server", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (state.mcpServerRunning) {
+                                "Running: ${state.mcpEndpointUrl}"
+                            } else {
+                                "Expose Reet phone & screen tools via Streamable HTTP (/mcp) so Claude, Cursor, AntiGem & scripts can control your phone."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.mcpServerRunning) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.mcpServerEnabled,
+                        onCheckedChange = { enabled -> onToggleMcpServer(enabled, mcpPortText, mcpAllowLan) },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = mcpPortText,
+                        onValueChange = { mcpPortText = it },
+                        label = { Text("Port") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        modifier = Modifier.weight(1.4f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow Wi-Fi LAN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            Text("0.0.0.0 bind", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = mcpAllowLan, onCheckedChange = { mcpAllowLan = it })
+                    }
+                }
+                Text(
+                    text = "Bearer Token: ${state.mcpBearerToken}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WaterDropButton(
+                        onClick = { clipboard.setText(AnnotatedString(onCopyMcpClientConfig())) },
+                        accent = true,
+                        modifier = Modifier.weight(1.3f),
+                    ) {
+                        Text("Copy .mcp.json", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                    WaterDropButton(
+                        onClick = onRegenerateMcpToken,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("New Token", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                Text("Connect Remote MCP Servers (ARC MCP / PC / Termux)", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Reet AI ko bahari Streamable HTTP MCP servers (jaise android-remote-control-mcp ya GitHub/PC MCP) se jodein.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = remoteMcpName,
+                    onValueChange = { remoteMcpName = it },
+                    label = { Text("Server Name (e.g. ARC MCP)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = remoteMcpUrl,
+                    onValueChange = { remoteMcpUrl = it },
+                    label = { Text("MCP URL (e.g. http://127.0.0.1:8080/mcp)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = remoteMcpToken,
+                    onValueChange = { remoteMcpToken = it },
+                    label = { Text("Bearer Token (Optional)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                WaterDropButton(
+                    onClick = {
+                        onAddMcpServer(remoteMcpName, remoteMcpUrl, remoteMcpToken)
+                        remoteMcpName = ""
+                        remoteMcpUrl = ""
+                        remoteMcpToken = ""
+                    },
+                    enabled = remoteMcpUrl.isNotBlank(),
+                    accent = remoteMcpUrl.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Connect & Sync MCP Tools",
+                        color = if (remoteMcpUrl.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                for (srv in state.mcpServers) {
+                    val toolCount = remember(srv.toolsJson) {
+                        McpRemoteToolMapper.parseCachedTools(srv).size
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${srv.name} ($toolCount tools)", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = srv.serverUrl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onSyncMcpServer(srv.id) },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Sync MCP tools", modifier = Modifier.size(16.dp))
+                        }
+                        Switch(
+                            checked = srv.enabled,
+                            onCheckedChange = { onToggleRemoteMcpServer(srv.id, it) },
+                        )
+                        IconButton(
+                            onClick = { onDeleteMcpServer(srv.id) },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Remove MCP server", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

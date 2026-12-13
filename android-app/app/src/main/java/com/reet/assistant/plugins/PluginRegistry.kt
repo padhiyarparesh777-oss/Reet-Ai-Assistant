@@ -2,6 +2,7 @@ package com.reet.assistant.plugins
 
 import android.content.Context
 import com.reet.assistant.data.AppPreferences
+import com.reet.assistant.data.ReetDatabase
 
 data class ToolParamSpec(
     val name: String,
@@ -346,6 +347,35 @@ object PluginRegistry {
             params = listOf(ToolParamSpec("label", "STRING", "Button text or label to tap")),
         ),
         PluginToolSpec(
+            name = "screen_tap_node",
+            category = "screen_control",
+            description = "Tap an element by its [index] number returned from screen_read (token-efficient node tap).",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("index", "INTEGER", "Element index number e.g. 0, 1, 2")),
+        ),
+        PluginToolSpec(
+            name = "screen_tap_xy",
+            category = "screen_control",
+            description = "Tap exact X,Y screen pixel coordinates via Accessibility gesture.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("x", "INTEGER", "X screen pixel"),
+                ToolParamSpec("y", "INTEGER", "Y screen pixel"),
+            ),
+        ),
+        PluginToolSpec(
+            name = "screen_swipe",
+            category = "screen_control",
+            description = "Swipe from (x1, y1) to (x2, y2) on screen via Accessibility gesture.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("x1", "INTEGER", "Start X"),
+                ToolParamSpec("y1", "INTEGER", "Start Y"),
+                ToolParamSpec("x2", "INTEGER", "End X"),
+                ToolParamSpec("y2", "INTEGER", "End Y"),
+            ),
+        ),
+        PluginToolSpec(
             name = "screen_scroll",
             category = "screen_control",
             description = "Scroll the current active screen up or down.",
@@ -440,6 +470,50 @@ object PluginRegistry {
         if (enableProductivity) list.addAll(PRODUCTIVITY_TOOLS)
         if (enableScreenControl) list.addAll(SCREEN_CONTROL_TOOLS)
         if (enableUtilities) list.addAll(UTILITY_TOOLS)
+        return list
+    }
+
+    fun activeToolsWithRemoteMcp(
+        context: Context,
+        enablePhone: Boolean,
+        enableInstagram: Boolean,
+        enableProductivity: Boolean = false,
+        enableScreenControl: Boolean = false,
+        enableUtilities: Boolean = false,
+    ): List<PluginToolSpec> {
+        val list = activeTools(
+            enablePhone = enablePhone,
+            enableInstagram = enableInstagram,
+            enableProductivity = enableProductivity,
+            enableScreenControl = enableScreenControl,
+            enableUtilities = enableUtilities,
+        ).toMutableList()
+
+        val servers = runCatching {
+            val db = ReetDatabase(context)
+            try {
+                db.listMcpServers().filter { it.enabled }
+            } finally {
+                db.close()
+            }
+        }.getOrDefault(emptyList())
+
+        var remoteAdded = 0
+        for (srv in servers) {
+            for (cached in McpRemoteToolMapper.parseCachedTools(srv)) {
+                if (remoteAdded >= 40) break
+                list.add(
+                    PluginToolSpec(
+                        name = cached.qualifiedName,
+                        category = "mcp",
+                        description = cached.description,
+                        requiresConfirmation = false,
+                        params = cached.params,
+                    )
+                )
+                remoteAdded++
+            }
+        }
         return list
     }
 
@@ -606,6 +680,19 @@ object PluginRegistry {
             )
             "screen_read" -> ReetAccessibilityService.readCurrentScreen()
             "screen_click_text" -> ReetAccessibilityService.clickByText(args["label"].orEmpty())
+            "screen_tap_node" -> ReetAccessibilityService.tapNodeByIndex(
+                args["index"]?.toIntOrNull() ?: -1,
+            )
+            "screen_tap_xy" -> ReetAccessibilityService.tapCoordinates(
+                args["x"]?.toFloatOrNull() ?: 0f,
+                args["y"]?.toFloatOrNull() ?: 0f,
+            )
+            "screen_swipe" -> ReetAccessibilityService.swipeGesture(
+                args["x1"]?.toFloatOrNull() ?: 540f,
+                args["y1"]?.toFloatOrNull() ?: 1400f,
+                args["x2"]?.toFloatOrNull() ?: 540f,
+                args["y2"]?.toFloatOrNull() ?: 500f,
+            )
             "screen_scroll" -> ReetAccessibilityService.scrollScreen(args["direction"].orEmpty())
             "screen_type_text" -> ReetAccessibilityService.typeIntoActiveField(args["text"].orEmpty())
             "device_global_action" -> ReetAccessibilityService.performGlobal(args["action"].orEmpty())
@@ -631,7 +718,44 @@ object PluginRegistry {
             "wiki_summary" -> PublicKnowledgePlugin.wikiSummary(args["topic"].orEmpty())
             "calculate_math" -> SafeMathEvaluator.formatResult(args["expression"].orEmpty())
                 ?: "Could not evaluate math expression."
-            else -> "Unknown plugin tool '$toolName'."
+            else -> {
+                if (toolName.startsWith("mcp_")) {
+                    executeRemoteMcpTool(context, toolName, args)
+                } else {
+                    "Unknown plugin tool '$toolName'."
+                }
+            }
         }
+    }
+
+    private suspend fun executeRemoteMcpTool(
+        context: Context,
+        qualifiedToolName: String,
+        args: Map<String, String>,
+    ): String {
+        val db = ReetDatabase(context)
+        val servers = try {
+            db.listMcpServers().filter { it.enabled }
+        } finally {
+            db.close()
+        }
+        for (server in servers) {
+            val match = McpRemoteToolMapper.parseCachedTools(server)
+                .firstOrNull { it.qualifiedName == qualifiedToolName }
+            if (match != null) {
+                val typedArgs = LinkedHashMap<String, Any?>()
+                for ((k, rawVal) in args) {
+                    val pSpec = match.params.firstOrNull { it.name == k }
+                    typedArgs[k] = when (pSpec?.type?.uppercase()) {
+                        "INTEGER" -> rawVal.toLongOrNull() ?: rawVal
+                        "NUMBER" -> rawVal.toDoubleOrNull() ?: rawVal
+                        "BOOLEAN" -> rawVal.equals("true", ignoreCase = true)
+                        else -> rawVal
+                    }
+                }
+                return McpClientManager.callRemoteTool(server, match.originalName, typedArgs)
+            }
+        }
+        return "Remote MCP tool '$qualifiedToolName' not found or server is disabled."
     }
 }
