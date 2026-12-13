@@ -15,12 +15,7 @@ import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.ReetDatabase
 import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
-import com.reet.assistant.engine.ModelDownloader
-import com.reet.assistant.engine.ModelPreset
-import com.reet.assistant.engine.ModelPresets
-import com.reet.assistant.engine.OfflineLlmEngine
 import com.reet.assistant.engine.VoiceHelper
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -30,7 +25,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 data class AttachedDocument(
     val name: String,
@@ -43,27 +37,22 @@ data class ReetUiState(
     val currentSessionId: Long = 0L,
     val messages: List<ChatMessage> = emptyList(),
     val memories: List<MemoryItem> = emptyList(),
-    val modelPath: String = "",
-    val savedModels: List<File> = emptyList(),
-    val isModelLoaded: Boolean = false,
-    val isModelLoading: Boolean = false,
     val isGenerating: Boolean = false,
     val speakingMessageId: Long? = null,
     val attachedDoc: AttachedDocument? = null,
-    val downloadProgress: Float? = null,
-    val downloadLabel: String? = null,
     val statusBanner: String? = null,
-    val useCloudHybrid: Boolean = false,
     val geminiApiKey: String = "",
     val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
     val trainingPairsCount: Int = 0,
-)
+) {
+    val isGeminiReady: Boolean
+        get() = geminiApiKey.isNotBlank()
+}
 
 class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private val db = ReetDatabase(application)
     private val prefs = AppPreferences(application)
-    private val offlineEngine = OfflineLlmEngine(application)
     private val voiceHelper = VoiceHelper(application) { isSpeaking ->
         if (!isSpeaking) {
             _uiState.update { it.copy(speakingMessageId = null) }
@@ -74,15 +63,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<ReetUiState> = _uiState.asStateFlow()
 
     private var generationJob: Job? = null
-    private var downloadJob: Job? = null
 
     init {
         viewModelScope.launch {
             loadInitialData()
-            val savedPath = prefs.modelPath
-            if (savedPath.isNotBlank() && File(savedPath).exists()) {
-                loadOfflineModel(savedPath, showFailureBanner = false)
-            }
         }
     }
 
@@ -96,7 +80,6 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val messages = db.getMessages(activeId)
         val memories = db.listMemories()
         val pairsCount = db.getTrainingPairs().size
-        val savedModels = ModelPresets.listSavedModels(getApplication())
 
         _uiState.update {
             it.copy(
@@ -104,22 +87,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 currentSessionId = activeId,
                 messages = messages,
                 memories = memories,
-                modelPath = prefs.modelPath,
-                savedModels = savedModels,
-                useCloudHybrid = prefs.useCloudHybrid,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
                 systemPrompt = prefs.systemPrompt,
                 trainingPairsCount = pairsCount,
             )
         }
-    }
-
-    private fun buildSystemPromptWithCoreMemories(memories: List<MemoryItem>): String {
-        val entries = memories.map { MemoryEntry(it.id, it.fact, it.keywords, it.createdAt) }
-        val topMemories = MemoryEngine.retrieveRelevant("", entries, limit = 6)
-        val memBlock = MemoryEngine.formatMemoryContext(topMemories)
-        return if (memBlock.isBlank()) prefs.systemPrompt else "${prefs.systemPrompt}\n$memBlock"
     }
 
     fun clearBanner() {
@@ -138,7 +111,6 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     messages = emptyList(),
                 )
             }
-            reloadModelContextIfLoaded()
         }
     }
 
@@ -149,7 +121,6 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(currentSessionId = sessionId, messages = msgs)
             }
-            reloadModelContextIfLoaded()
         }
     }
 
@@ -181,14 +152,6 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             loadInitialData()
-            reloadModelContextIfLoaded()
-        }
-    }
-
-    private suspend fun reloadModelContextIfLoaded() {
-        val path = prefs.modelPath
-        if (_uiState.value.isModelLoaded && path.isNotBlank() && File(path).exists()) {
-            loadOfflineModel(path, showFailureBanner = false)
         }
     }
 
@@ -227,7 +190,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             }
 
         if (fileName.endsWith(".pdf", ignoreCase = true)) {
-            throw IllegalArgumentException("Scanned/binary PDF direct text extraction is not supported yet — attach .txt, .md, .csv, .json, or code files.")
+            throw IllegalArgumentException(
+                "Scanned/binary PDF direct text extraction is not supported yet — attach .txt, .md, .csv, .json, or code files."
+            )
         }
 
         val bytes = resolver.openInputStream(uri)?.use { input ->
@@ -243,157 +208,23 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
         return AttachedDocument(
             name = fileName,
-            excerpt = text.take(2800),
+            excerpt = text.take(4000),
             originalBytes = if (fileSize > 0) fileSize else bytes.size.toLong(),
         )
     }
 
-    fun importModelUri(uri: Uri) {
-        if (_uiState.value.isModelLoading) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isModelLoading = true, statusBanner = "Importing GGUF model...") }
-            try {
-                val file = offlineEngine.importModelFromUri(uri)
-                loadOfflineModel(file.absolutePath, showFailureBanner = true)
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isModelLoading = false,
-                        statusBanner = e.message ?: "Failed to import model.",
-                    )
-                }
-            }
-        }
-    }
-
-    fun downloadPreset(preset: ModelPreset) {
-        val existing = ModelPresets.listSavedModels(getApplication())
-            .firstOrNull { it.name == preset.fileName }
-        if (existing != null) {
-            loadSavedModel(existing)
+    fun activateGeminiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Please paste a valid Gemini API key.") }
             return
         }
-        downloadModelFromUrl(preset.downloadUrl, preset.fileName)
-    }
-
-    fun loadSavedModel(file: File) {
-        if (_uiState.value.isModelLoading || _uiState.value.isGenerating) return
-        viewModelScope.launch {
-            loadOfflineModel(file.absolutePath, showFailureBanner = true)
-        }
-    }
-
-    fun deleteSavedModel(file: File) {
-        if (_uiState.value.isModelLoading || _uiState.value.isGenerating) return
-        viewModelScope.launch {
-            val wasLoaded = file.absolutePath == prefs.modelPath
-            withContext(Dispatchers.IO) {
-                if (wasLoaded) {
-                    offlineEngine.unloadIfLoaded()
-                    prefs.modelPath = ""
-                }
-                file.delete()
-            }
-            val models = withContext(Dispatchers.IO) { ModelPresets.listSavedModels(getApplication()) }
-            _uiState.update {
-                it.copy(
-                    savedModels = models,
-                    modelPath = if (wasLoaded) "" else it.modelPath,
-                    isModelLoaded = if (wasLoaded) false else it.isModelLoaded,
-                    statusBanner = "Deleted ${file.name}.",
-                )
-            }
-        }
-    }
-
-    fun downloadModelFromUrl(url: String, targetFileName: String? = null) {
-        if (_uiState.value.downloadProgress != null) return
-        val resolvedName = targetFileName ?: url.trim()
-            .substringAfterLast('/')
-            .substringBefore('?')
-            .ifBlank { "reet-model.gguf" }
-            .let { if (it.endsWith(".gguf", ignoreCase = true)) it else "$it.gguf" }
-
-        downloadJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    downloadProgress = 0f,
-                    downloadLabel = "Starting download ($resolvedName)...",
-                    statusBanner = null,
-                )
-            }
-            try {
-                val file = ModelDownloader.downloadGguf(
-                    context = getApplication(),
-                    rawUrl = url,
-                    fileName = resolvedName,
-                    onProgress = { downloaded, total ->
-                        val ratio = if (total > 0) downloaded.toFloat() / total.toFloat() else 0f
-                        val mbDone = downloaded / (1024f * 1024f)
-                        val label = if (total > 0) {
-                            val mbTotal = total / (1024f * 1024f)
-                            "Downloading $resolvedName: %.1f / %.1f MB".format(mbDone, mbTotal)
-                        } else {
-                            "Downloading $resolvedName: %.1f MB".format(mbDone)
-                        }
-                        _uiState.update {
-                            it.copy(
-                                downloadProgress = ratio.coerceIn(0f, 1f),
-                                downloadLabel = label,
-                            )
-                        }
-                    },
-                )
-                _uiState.update { it.copy(downloadProgress = null, downloadLabel = null) }
-                loadOfflineModel(file.absolutePath, showFailureBanner = true)
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        downloadProgress = null,
-                        downloadLabel = null,
-                        statusBanner = e.message ?: "Model download failed.",
-                    )
-                }
-            }
-        }
-    }
-
-    fun cancelDownload() {
-        downloadJob?.cancel()
+        prefs.geminiApiKey = clean
         _uiState.update {
-            it.copy(downloadProgress = null, downloadLabel = null, statusBanner = "Download cancelled.")
-        }
-    }
-
-    private suspend fun loadOfflineModel(modelPath: String, showFailureBanner: Boolean) {
-        _uiState.update { it.copy(isModelLoading = true) }
-        try {
-            val memories = withContext(Dispatchers.IO) { db.listMemories() }
-            val sysPrompt = buildSystemPromptWithCoreMemories(memories)
-            offlineEngine.loadWithSystemPrompt(modelPath, sysPrompt)
-            prefs.modelPath = modelPath
-            val savedModels = withContext(Dispatchers.IO) { ModelPresets.listSavedModels(getApplication()) }
-            _uiState.update {
-                it.copy(
-                    modelPath = modelPath,
-                    savedModels = savedModels,
-                    isModelLoaded = true,
-                    isModelLoading = false,
-                    statusBanner = "Reet offline model ready: ${File(modelPath).name}",
-                )
-            }
-        } catch (e: Exception) {
-            _uiState.update {
-                it.copy(
-                    isModelLoaded = false,
-                    isModelLoading = false,
-                    statusBanner = if (showFailureBanner) {
-                        e.message ?: "Failed to load GGUF model."
-                    } else {
-                        null
-                    },
-                )
-            }
+            it.copy(
+                geminiApiKey = clean,
+                statusBanner = "Gemini AI activated! Ask Reet anything.",
+            )
         }
     }
 
@@ -450,12 +281,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         addUserMessageToDb: Boolean,
     ) {
         val stateSnapshot = _uiState.value
-        val useCloud = stateSnapshot.useCloudHybrid && stateSnapshot.geminiApiKey.isNotBlank()
-        if (!useCloud && !offlineEngine.isReady()) {
+        if (stateSnapshot.geminiApiKey.isBlank()) {
             _uiState.update {
-                it.copy(
-                    statusBanner = "Quick Start se Google Gemma 3 1B download karein ya Gemini key lagayein."
-                )
+                it.copy(statusBanner = "Get a free Gemini API key and paste it to activate Reet.")
             }
             return
         }
@@ -485,7 +313,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val allMems = db.listMemories()
                 val entries = allMems.map { MemoryEntry(it.id, it.fact, it.keywords, it.createdAt) }
-                MemoryEngine.retrieveRelevant(modelUserText, entries, limit = 5)
+                MemoryEngine.retrieveRelevant(modelUserText, entries, limit = 6)
             }
 
             val assistantMsgId = withContext(Dispatchers.IO) {
@@ -513,57 +341,27 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
-            val promptForModel = if (memoryContext.isNotBlank()) {
-                "$memoryContext\n$modelUserText"
-            } else {
-                modelUserText
-            }
-
-            if (useCloud) {
-                try {
-                    val reply = CloudHybridClient.generateReply(
-                        apiKey = stateSnapshot.geminiApiKey,
-                        modelName = stateSnapshot.geminiModel,
-                        systemPrompt = stateSnapshot.systemPrompt,
-                        history = historyBeforeSend,
-                        memoryContext = memoryContext,
-                        userMessage = modelUserText,
-                    )
-                    val sec = (System.currentTimeMillis() - startedAt) / 1000.0
-                    finishAssistantMessage(sessionId, assistantMsgId, reply, "%.1fs • Gemini".format(sec))
-                } catch (e: Exception) {
-                    val errText = "Online mode error: ${e.message ?: "Request failed"}"
-                    finishAssistantMessage(sessionId, assistantMsgId, errText, "Gemini Error")
-                }
-            } else {
-                val buffer = StringBuilder()
-                try {
-                    offlineEngine.generateStream(promptForModel, predictLength = 512)
-                        .collect { token ->
-                            buffer.append(token)
-                            val partial = buffer.toString()
-                            _uiState.update { current ->
-                                current.copy(
-                                    messages = current.messages.map { msg ->
-                                        if (msg.id == assistantMsgId) msg.copy(content = partial) else msg
-                                    }
-                                )
-                            }
-                        }
-                    val sec = (System.currentTimeMillis() - startedAt) / 1000.0
-                    val finalContent = buffer.toString().ifBlank { "(No reply generated)" }
-                    finishAssistantMessage(sessionId, assistantMsgId, finalContent, "%.1fs • Offline".format(sec))
-                } catch (_: CancellationException) {
-                    val partial = buffer.toString().ifBlank { "(Stopped)" }
-                    finishAssistantMessage(sessionId, assistantMsgId, partial, "Stopped")
-                } catch (err: Exception) {
-                    val fallback = if (buffer.isEmpty()) {
-                        "Error generating reply: ${err.message ?: "Unknown error"}"
-                    } else {
-                        buffer.toString()
-                    }
-                    finishAssistantMessage(sessionId, assistantMsgId, fallback, "Offline Error")
-                }
+            try {
+                val reply = CloudHybridClient.generateReply(
+                    apiKey = stateSnapshot.geminiApiKey,
+                    modelName = stateSnapshot.geminiModel,
+                    systemPrompt = stateSnapshot.systemPrompt,
+                    history = historyBeforeSend,
+                    memoryContext = memoryContext,
+                    userMessage = modelUserText,
+                )
+                val sec = (System.currentTimeMillis() - startedAt) / 1000.0
+                finishAssistantMessage(
+                    sessionId,
+                    assistantMsgId,
+                    reply,
+                    "%.1fs • ${stateSnapshot.geminiModel}".format(sec),
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                finishAssistantMessage(sessionId, assistantMsgId, "(Stopped)", "Stopped")
+            } catch (e: Exception) {
+                val errText = "Gemini error: ${e.message ?: "Request failed"}"
+                finishAssistantMessage(sessionId, assistantMsgId, errText, "Error")
             }
         }
     }
@@ -659,23 +457,20 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSettings(
         systemPrompt: String,
-        useCloudHybrid: Boolean,
         geminiApiKey: String,
         geminiModel: String,
     ) {
         prefs.systemPrompt = systemPrompt.trim().ifBlank { AppPreferences.DEFAULT_SYSTEM_PROMPT }
-        prefs.useCloudHybrid = useCloudHybrid
         prefs.geminiApiKey = geminiApiKey.trim()
         prefs.geminiModel = geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
 
         _uiState.update {
             it.copy(
                 systemPrompt = prefs.systemPrompt,
-                useCloudHybrid = prefs.useCloudHybrid,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
-                statusBanner = if (useCloudHybrid && prefs.geminiApiKey.isNotBlank()) {
-                    "Settings saved — Gemini Online Mode active!"
+                statusBanner = if (prefs.geminiApiKey.isNotBlank()) {
+                    "Settings saved — ${prefs.geminiModel} ready!"
                 } else {
                     "Settings saved."
                 },
@@ -702,7 +497,6 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         voiceHelper.shutdown()
-        offlineEngine.destroy()
         super.onCleared()
     }
 }

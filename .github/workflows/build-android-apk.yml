@@ -19,26 +19,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Checkout pinned llama.cpp for Android JNI
-        run: |
-          mkdir -p android-app/third_party/llama.cpp
-          cd android-app/third_party/llama.cpp
-          git init
-          git remote add origin https://github.com/ggml-org/llama.cpp.git
-          git fetch --depth 1 origin e68935ee8bf472222daf5508688dc2f6d059138f
-          git checkout FETCH_HEAD
-
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK, NDK, and CMake
+      - name: Setup Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           log-accepted-android-sdk-licenses: false
-          packages: platform-tools cmake;3.31.6 ndk;29.0.13113456
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -67,5 +58,5 @@ jobs:
           else
             gh release create latest-apk android-app/Reet-AI-debug.apk \
               --title "Reet AI Android App (Latest Build)" \
-              --notes "Automatically built APK with offline llama.cpp GGUF inference, SQLite Memory Bank, and JSONL export."
+              --notes "Liquid Glass Reet AI Android APK with Gemini AI, SQLite Memory Bank, Voice, File Q&A, and JSONL Export."
           fi

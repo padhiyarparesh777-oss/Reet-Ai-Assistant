@@ -24,14 +24,6 @@ class MainActivity : ComponentActivity() {
     private val viewModel: ReetViewModel by viewModels()
     private var pendingVoiceCallback: ((String) -> Unit)? = null
 
-    private val pickModelLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importModelUri(uri)
-        }
-    }
-
     private val attachFileLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -80,6 +72,7 @@ class MainActivity : ComponentActivity() {
             ReetTheme {
                 ReetAppScreen(
                     state = uiState,
+                    onActivateGeminiKey = viewModel::activateGeminiKey,
                     onSendMessage = viewModel::sendMessage,
                     onStopGenerating = viewModel::stopGenerating,
                     onRegenerateLast = viewModel::regenerateLastReply,
@@ -124,14 +117,6 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent.createChooser(shareIntent, "Export Chat"))
                         }
                     },
-                    onPickModelFile = {
-                        pickModelLauncher.launch(arrayOf("*/*"))
-                    },
-                    onDownloadPreset = viewModel::downloadPreset,
-                    onLoadSavedModel = viewModel::loadSavedModel,
-                    onDeleteSavedModel = viewModel::deleteSavedModel,
-                    onDownloadModelUrl = viewModel::downloadModelFromUrl,
-                    onCancelDownload = viewModel::cancelDownload,
                     onAddMemory = viewModel::addManualMemory,
                     onDeleteMemory = viewModel::deleteMemory,
                     onRateMessage = viewModel::rateMessage,

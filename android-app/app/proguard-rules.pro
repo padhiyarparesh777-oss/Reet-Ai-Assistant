@@ -1,2 +1,1 @@
--keep class com.arm.aichat.** { *; }
--keepclassmembers class com.arm.aichat.** { *; }
+# Custom ProGuard rules for Reet AI
