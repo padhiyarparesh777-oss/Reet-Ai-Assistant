@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
                     onSendMessage = viewModel::sendMessage,
                     onStopGenerating = viewModel::stopGenerating,
                     onRegenerateLast = viewModel::regenerateLastReply,
+                    onResolvePendingAction = viewModel::resolvePendingAction,
                     onToggleSpeak = viewModel::toggleSpeakMessage,
                     onStartVoiceInput = { callback ->
                         pendingVoiceCallback = callback
@@ -117,6 +118,9 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent.createChooser(shareIntent, "Export Chat"))
                         }
                     },
+                    onRunQuickPhoneAction = viewModel::runQuickPhoneAction,
+                    onSavePluginSettings = viewModel::savePluginSettings,
+                    onTestInstagramConnection = viewModel::testInstagramConnection,
                     onAddMemory = viewModel::addManualMemory,
                     onDeleteMemory = viewModel::deleteMemory,
                     onRateMessage = viewModel::rateMessage,

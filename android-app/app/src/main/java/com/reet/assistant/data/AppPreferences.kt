@@ -28,16 +28,37 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
         set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, value).apply()
 
+    var enablePhonePlugin: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_PHONE_PLUGIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_PHONE_PLUGIN, value).apply()
+
+    var enableInstagramPlugin: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_INSTAGRAM_PLUGIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_INSTAGRAM_PLUGIN, value).apply()
+
+    var instagramAccountId: String
+        get() = prefs.getString(KEY_INSTAGRAM_ACCOUNT_ID, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_INSTAGRAM_ACCOUNT_ID, value).apply()
+
+    var instagramAccessToken: String
+        get() = prefs.getString(KEY_INSTAGRAM_ACCESS_TOKEN, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_INSTAGRAM_ACCESS_TOKEN, value).apply()
+
     companion object {
         private const val PREFS_NAME = "reet_ai_prefs"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_ENABLE_PHONE_PLUGIN = "enable_phone_plugin"
+        private const val KEY_ENABLE_INSTAGRAM_PLUGIN = "enable_instagram_plugin"
+        private const val KEY_INSTAGRAM_ACCOUNT_ID = "instagram_account_id"
+        private const val KEY_INSTAGRAM_ACCESS_TOKEN = "instagram_access_token"
 
         const val GEMINI_API_KEY_URL = "https://aistudio.google.com/apikey"
+        const val META_DEV_URL = "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login"
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are Reet, a helpful, concise, and friendly personal AI assistant. Match the user's language (English or Hinglish), keep answers practical, and use any remembered personal facts naturally."
+            "You are Reet, a helpful, concise, and friendly personal AI assistant on Android. Match the user's language (English or Hinglish), use remembered personal facts naturally, and call available phone or Instagram plugins when the user asks you to perform a device or Instagram action."
 
         val GEMINI_MODEL_CHOICES = listOf(
             GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash (Fast)"),

@@ -15,7 +15,13 @@ import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.ReetDatabase
 import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
+import com.reet.assistant.engine.GeminiTurnResult
 import com.reet.assistant.engine.VoiceHelper
+import com.reet.assistant.plugins.InstagramPlugin
+import com.reet.assistant.plugins.PendingPluginAction
+import com.reet.assistant.plugins.PhoneControlPlugin
+import com.reet.assistant.plugins.PluginRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -25,11 +31,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 data class AttachedDocument(
     val name: String,
     val excerpt: String,
     val originalBytes: Long,
+)
+
+private data class PendingTurnContext(
+    val sessionId: Long,
+    val assistantMsgId: Long,
+    val startedAt: Long,
+    val result: GeminiTurnResult.NeedsConfirmation,
 )
 
 data class ReetUiState(
@@ -40,10 +54,15 @@ data class ReetUiState(
     val isGenerating: Boolean = false,
     val speakingMessageId: Long? = null,
     val attachedDoc: AttachedDocument? = null,
+    val pendingAction: PendingPluginAction? = null,
     val statusBanner: String? = null,
     val geminiApiKey: String = "",
     val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
+    val enablePhonePlugin: Boolean = true,
+    val enableInstagramPlugin: Boolean = true,
+    val instagramAccountId: String = "",
+    val instagramAccessToken: String = "",
     val trainingPairsCount: Int = 0,
 ) {
     val isGeminiReady: Boolean
@@ -63,6 +82,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<ReetUiState> = _uiState.asStateFlow()
 
     private var generationJob: Job? = null
+    private var pendingTurnContext: PendingTurnContext? = null
 
     init {
         viewModelScope.launch {
@@ -90,6 +110,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
                 systemPrompt = prefs.systemPrompt,
+                enablePhonePlugin = prefs.enablePhonePlugin,
+                enableInstagramPlugin = prefs.enableInstagramPlugin,
+                instagramAccountId = prefs.instagramAccountId,
+                instagramAccessToken = prefs.instagramAccessToken,
                 trainingPairsCount = pairsCount,
             )
         }
@@ -101,6 +125,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startNewChat() {
         if (_uiState.value.isGenerating) return
+        pendingTurnContext = null
         viewModelScope.launch {
             val newId = withContext(Dispatchers.IO) { db.createSession("New Chat") }
             val sessions = withContext(Dispatchers.IO) { db.listSessions() }
@@ -109,6 +134,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     sessions = sessions,
                     currentSessionId = newId,
                     messages = emptyList(),
+                    pendingAction = null,
                 )
             }
         }
@@ -116,10 +142,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectSession(sessionId: Long) {
         if (_uiState.value.isGenerating || sessionId == _uiState.value.currentSessionId) return
+        pendingTurnContext = null
         viewModelScope.launch {
             val msgs = withContext(Dispatchers.IO) { db.getMessages(sessionId) }
             _uiState.update {
-                it.copy(currentSessionId = sessionId, messages = msgs)
+                it.copy(currentSessionId = sessionId, messages = msgs, pendingAction = null)
             }
         }
     }
@@ -144,6 +171,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSession(sessionId: Long) {
         if (_uiState.value.isGenerating) return
+        pendingTurnContext = null
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 db.deleteSession(sessionId)
@@ -223,7 +251,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 geminiApiKey = clean,
-                statusBanner = "Gemini AI activated! Ask Reet anything.",
+                statusBanner = "Gemini AI & Plugins activated! Ask Reet anything.",
             )
         }
     }
@@ -336,32 +364,118 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     messages = updatedMessages,
                     memories = refreshedMemories,
                     isGenerating = true,
+                    pendingAction = null,
                     statusBanner = learnedBanner,
                 )
             }
 
+            val activeTools = PluginRegistry.activeTools(
+                enablePhone = stateSnapshot.enablePhonePlugin,
+                enableInstagram = stateSnapshot.enableInstagramPlugin,
+            )
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
+
             try {
-                val reply = CloudHybridClient.generateReply(
+                val turnResult = CloudHybridClient.generateWithPlugins(
+                    context = getApplication(),
+                    prefs = prefs,
                     apiKey = stateSnapshot.geminiApiKey,
                     modelName = stateSnapshot.geminiModel,
                     systemPrompt = stateSnapshot.systemPrompt,
                     history = historyBeforeSend,
                     memoryContext = memoryContext,
                     userMessage = modelUserText,
+                    activeTools = activeTools,
                 )
-                val sec = (System.currentTimeMillis() - startedAt) / 1000.0
-                finishAssistantMessage(
-                    sessionId,
-                    assistantMsgId,
-                    reply,
-                    "%.1fs • ${stateSnapshot.geminiModel}".format(sec),
-                )
-            } catch (_: kotlinx.coroutines.CancellationException) {
+                handleTurnResult(sessionId, assistantMsgId, startedAt, stateSnapshot.geminiModel, turnResult)
+            } catch (_: CancellationException) {
                 finishAssistantMessage(sessionId, assistantMsgId, "(Stopped)", "Stopped")
             } catch (e: Exception) {
                 val errText = "Gemini error: ${e.message ?: "Request failed"}"
                 finishAssistantMessage(sessionId, assistantMsgId, errText, "Error")
+            }
+        }
+    }
+
+    fun resolvePendingAction(approved: Boolean) {
+        val pendingCtx = pendingTurnContext ?: return
+        pendingTurnContext = null
+        val stateSnapshot = _uiState.value
+
+        generationJob = viewModelScope.launch {
+            _uiState.update { it.copy(pendingAction = null, isGenerating = true) }
+            val activeTools = PluginRegistry.activeTools(
+                enablePhone = stateSnapshot.enablePhonePlugin,
+                enableInstagram = stateSnapshot.enableInstagramPlugin,
+            )
+            try {
+                val nextResult = CloudHybridClient.resumeAfterConfirmation(
+                    context = getApplication(),
+                    prefs = prefs,
+                    apiKey = stateSnapshot.geminiApiKey,
+                    modelName = stateSnapshot.geminiModel,
+                    systemPrompt = stateSnapshot.systemPrompt,
+                    savedContents = pendingCtx.result.savedContents,
+                    pendingAction = pendingCtx.result.pendingAction,
+                    approved = approved,
+                    activeTools = activeTools,
+                    toolsUsedSoFar = pendingCtx.result.toolsUsedSoFar,
+                )
+                handleTurnResult(
+                    pendingCtx.sessionId,
+                    pendingCtx.assistantMsgId,
+                    pendingCtx.startedAt,
+                    stateSnapshot.geminiModel,
+                    nextResult,
+                )
+            } catch (_: CancellationException) {
+                finishAssistantMessage(pendingCtx.sessionId, pendingCtx.assistantMsgId, "(Stopped)", "Stopped")
+            } catch (e: Exception) {
+                finishAssistantMessage(
+                    pendingCtx.sessionId,
+                    pendingCtx.assistantMsgId,
+                    "Plugin error: ${e.message ?: "Failed"}",
+                    "Error",
+                )
+            }
+        }
+    }
+
+    private suspend fun handleTurnResult(
+        sessionId: Long,
+        assistantMsgId: Long,
+        startedAt: Long,
+        geminiModel: String,
+        result: GeminiTurnResult,
+    ) {
+        when (result) {
+            is GeminiTurnResult.FinalText -> {
+                val sec = (System.currentTimeMillis() - startedAt) / 1000.0
+                val toolsSuffix = if (result.toolsUsed.isNotEmpty()) {
+                    " • ${result.toolsUsed.distinct().joinToString(", ")}"
+                } else {
+                    ""
+                }
+                finishAssistantMessage(
+                    sessionId = sessionId,
+                    messageId = assistantMsgId,
+                    content = result.text,
+                    meta = "%.1fs • %s%s".format(sec, geminiModel, toolsSuffix),
+                )
+            }
+            is GeminiTurnResult.NeedsConfirmation -> {
+                pendingTurnContext = PendingTurnContext(
+                    sessionId = sessionId,
+                    assistantMsgId = assistantMsgId,
+                    startedAt = startedAt,
+                    result = result,
+                )
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        pendingAction = result.pendingAction,
+                    )
+                }
             }
         }
     }
@@ -378,13 +492,14 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             db.getMessages(sessionId)
         }
         _uiState.update {
-            it.copy(messages = latest, isGenerating = false)
+            it.copy(messages = latest, isGenerating = false, pendingAction = null)
         }
     }
 
     fun stopGenerating() {
         generationJob?.cancel()
-        _uiState.update { it.copy(isGenerating = false) }
+        pendingTurnContext = null
+        _uiState.update { it.copy(isGenerating = false, pendingAction = null) }
     }
 
     fun toggleSpeakMessage(message: ChatMessage) {
@@ -394,6 +509,65 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _uiState.update { it.copy(speakingMessageId = message.id) }
             voiceHelper.speak(message.content)
+        }
+    }
+
+    fun runQuickPhoneAction(actionKey: String) {
+        try {
+            val result = when (actionKey) {
+                "flash_on" -> PhoneControlPlugin.toggleFlashlight(getApplication(), true)
+                "flash_off" -> PhoneControlPlugin.toggleFlashlight(getApplication(), false)
+                "wifi" -> PhoneControlPlugin.openSettingsPanel(getApplication(), "wifi")
+                "instagram" -> PhoneControlPlugin.openApp(getApplication(), "instagram")
+                else -> "Unknown test action"
+            }
+            _uiState.update { it.copy(statusBanner = result) }
+        } catch (e: Exception) {
+            _uiState.update { it.copy(statusBanner = e.message ?: "Action failed.") }
+        }
+    }
+
+    fun savePluginSettings(
+        enablePhone: Boolean,
+        enableInstagram: Boolean,
+        igAccountId: String,
+        igAccessToken: String,
+    ) {
+        prefs.enablePhonePlugin = enablePhone
+        prefs.enableInstagramPlugin = enableInstagram
+        prefs.instagramAccountId = igAccountId.trim()
+        prefs.instagramAccessToken = igAccessToken.trim()
+
+        _uiState.update {
+            it.copy(
+                enablePhonePlugin = prefs.enablePhonePlugin,
+                enableInstagramPlugin = prefs.enableInstagramPlugin,
+                instagramAccountId = prefs.instagramAccountId,
+                instagramAccessToken = prefs.instagramAccessToken,
+                statusBanner = "Plugin settings saved!",
+            )
+        }
+    }
+
+    fun testInstagramConnection() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Testing Instagram Graph API connection...") }
+            try {
+                val raw = InstagramPlugin.getProfile(
+                    prefs.instagramAccountId,
+                    prefs.instagramAccessToken,
+                )
+                val obj = JSONObject(raw)
+                val user = obj.optString("username", "unknown")
+                val followers = obj.optInt("followers_count", 0)
+                _uiState.update {
+                    it.copy(statusBanner = "Connected IG @$user ($followers followers)!")
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(statusBanner = e.message ?: "Instagram connection failed.")
+                }
+            }
         }
     }
 

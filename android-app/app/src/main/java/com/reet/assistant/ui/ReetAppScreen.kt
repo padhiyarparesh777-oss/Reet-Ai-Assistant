@@ -31,10 +31,13 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Psychology
@@ -58,6 +61,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -87,10 +91,10 @@ import com.reet.assistant.data.PersonaPreset
 import kotlinx.coroutines.launch
 
 private val STARTER_PROMPTS = listOf(
-    "Summarize notes" to "Summarize my key points cleanly in 3 bullets:",
-    "Write code" to "Write a clean example for ",
-    "Draft message" to "Write a polite, short message saying ",
-    "Plan my day" to "Create a focused 3-hour study & productivity plan for today.",
+    "Flashlight ON" to "Mere phone ki flashlight ON kar do.",
+    "Open Instagram" to "Instagram app kholo.",
+    "6:30 AM Alarm" to "Subah 6:30 AM ka alarm set kar do.",
+    "IG Stats" to "Mere Instagram profile stats aur latest 3 posts dikhao.",
     "What do you know?" to "Mere baare mein abhi tak aapko kya-kya yaad hai?",
 )
 
@@ -101,6 +105,7 @@ fun ReetAppScreen(
     onSendMessage: (String) -> Unit,
     onStopGenerating: () -> Unit,
     onRegenerateLast: () -> Unit,
+    onResolvePendingAction: (Boolean) -> Unit,
     onToggleSpeak: (ChatMessage) -> Unit,
     onStartVoiceInput: ((String) -> Unit) -> Unit,
     onAttachTextFile: () -> Unit,
@@ -111,6 +116,9 @@ fun ReetAppScreen(
     onRenameSession: (Long, String) -> Unit,
     onDeleteSession: (Long) -> Unit,
     onShareCurrentChat: () -> Unit,
+    onRunQuickPhoneAction: (String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, String, String) -> Unit,
+    onTestInstagramConnection: () -> Unit,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onRateMessage: (Long, Int, String?) -> Unit,
@@ -134,6 +142,7 @@ fun ReetAppScreen(
             Icons.Rounded.Psychology,
             badge = if (state.memories.isNotEmpty()) "${state.memories.size}" else null,
         ),
+        WaterTabItem("plugins", "Plugins", Icons.Rounded.Extension),
         WaterTabItem("settings", "Settings", Icons.Rounded.Tune),
     )
 
@@ -174,7 +183,7 @@ fun ReetAppScreen(
                             onNewChat()
                             selectedTab = 0
                         },
-                        onTapStatus = { selectedTab = 2 },
+                        onTapStatus = { selectedTab = if (state.isGeminiReady) 2 else 3 },
                     )
                 },
                 bottomBar = {
@@ -240,6 +249,7 @@ fun ReetAppScreen(
                             },
                             onStopGenerating = onStopGenerating,
                             onRegenerateLast = onRegenerateLast,
+                            onResolvePendingAction = onResolvePendingAction,
                             onToggleSpeak = onToggleSpeak,
                             onStartVoiceInput = {
                                 onStartVoiceInput { spoken ->
@@ -257,7 +267,13 @@ fun ReetAppScreen(
                             onDeleteMemory = onDeleteMemory,
                             onExportTrainingJsonl = onExportTrainingJsonl,
                         )
-                        2 -> SettingsView(
+                        2 -> PluginsView(
+                            state = state,
+                            onRunQuickPhoneAction = onRunQuickPhoneAction,
+                            onSavePluginSettings = onSavePluginSettings,
+                            onTestInstagramConnection = onTestInstagramConnection,
+                        )
+                        3 -> SettingsView(
                             state = state,
                             onApplyPersona = onApplyPersona,
                             onSaveSettings = onSaveSettings,
@@ -321,8 +337,17 @@ private fun GlassTopHeader(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
+            val sub = if (state.isGeminiReady) {
+                val plugins = buildList {
+                    if (state.enablePhonePlugin) add("Phone")
+                    if (state.enableInstagramPlugin) add("IG")
+                }
+                if (plugins.isNotEmpty()) "${state.geminiModel} • ${plugins.joinToString("+")}" else state.geminiModel
+            } else {
+                "Liquid Glass Assistant"
+            }
             Text(
-                text = if (state.isGeminiReady) state.geminiModel else "Liquid Glass Assistant",
+                text = sub,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -336,7 +361,7 @@ private fun GlassTopHeader(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
         ) {
             Text(
-                text = if (state.isGeminiReady) "Gemini Ready" else "Add Key",
+                text = if (state.isGeminiReady) "Plugins ON" else "Add Key",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = if (state.isGeminiReady) Color.White else MaterialTheme.colorScheme.primary,
@@ -540,6 +565,7 @@ private fun ChatView(
     onSendMessage: (String) -> Unit,
     onStopGenerating: () -> Unit,
     onRegenerateLast: () -> Unit,
+    onResolvePendingAction: (Boolean) -> Unit,
     onToggleSpeak: (ChatMessage) -> Unit,
     onStartVoiceInput: () -> Unit,
     onAttachTextFile: () -> Unit,
@@ -580,7 +606,7 @@ private fun ChatView(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "1 tap mein Google AI Studio se free key banayein aur niche paste karein — Reet turant ready ho jayega.",
+                        text = "1 tap mein Google AI Studio se free key banayein aur niche paste karein — Reet + Phone/IG plugins turant ready ho jayenge.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -647,7 +673,7 @@ private fun ChatView(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Gemini intelligence + Voice + File Q&A + auto-learning Memory Bank — sab ek liquid glass app mein.",
+                        text = "Phone Control + Official Instagram Plugin + Voice + File Q&A + Memory Bank — sab liquid glass UI mein.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -688,7 +714,7 @@ private fun ChatView(
                     ChatBubble(
                         message = msg,
                         isSpeaking = state.speakingMessageId == msg.id,
-                        showRegenerate = isLastAssistant && !state.isGenerating,
+                        showRegenerate = isLastAssistant && !state.isGenerating && state.pendingAction == null,
                         onToggleSpeak = { onToggleSpeak(msg) },
                         onRegenerate = onRegenerateLast,
                         onEditUserMessage = { onInputChange(msg.content) },
@@ -697,6 +723,63 @@ private fun ChatView(
                     )
                 }
                 item { Spacer(Modifier.height(4.dp)) }
+            }
+        }
+
+        state.pendingAction?.let { pending ->
+            LiquidGlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(22.dp),
+                tint = Color(0xFFFEF3C7),
+                alphaTop = 0.94f,
+                alphaBottom = 0.78f,
+                elevation = 10.dp,
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = Color(0xFFB45309),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Confirm Plugin Action",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF78350F),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = pending.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF451A03),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WaterDropButton(
+                            onClick = { onResolvePendingAction(true) },
+                            accent = true,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Approve & Run", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        WaterDropButton(
+                            onClick = { onResolvePendingAction(false) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Cancel", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
 
@@ -783,7 +866,7 @@ private fun ChatView(
                         decorationBox = { inner ->
                             if (input.isEmpty()) {
                                 Text(
-                                    text = "Ask Reet anything...",
+                                    text = "Ask Reet or trigger a plugin...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -808,7 +891,7 @@ private fun ChatView(
                         )
                     }
                 } else {
-                    val canSend = input.isNotBlank() || state.attachedDoc != null
+                    val canSend = (input.isNotBlank() || state.attachedDoc != null) && state.pendingAction == null
                     WaterDropButton(
                         onClick = { onSendMessage(input.trim()) },
                         enabled = canSend,
@@ -966,6 +1049,149 @@ private fun ChatBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PluginsView(
+    state: ReetUiState,
+    onRunQuickPhoneAction: (String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, String, String) -> Unit,
+    onTestInstagramConnection: () -> Unit,
+) {
+    var enablePhone by remember(state.enablePhonePlugin) { mutableStateOf(state.enablePhonePlugin) }
+    var enableIg by remember(state.enableInstagramPlugin) { mutableStateOf(state.enableInstagramPlugin) }
+    var igAccountId by remember(state.instagramAccountId) { mutableStateOf(state.instagramAccountId) }
+    var igToken by remember(state.instagramAccessToken) { mutableStateOf(state.instagramAccessToken) }
+    val uriHandler = LocalUriHandler.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Phone Control Plugin", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Open Apps, Flashlight ON/OFF, Alarm, Timer, Wi-Fi/Settings, Browser, Dialer & SMS compose.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = enablePhone, onCheckedChange = { enablePhone = it })
+                }
+
+                Text(
+                    text = "Quick Test Buttons",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("flash_on") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("Flashlight ON", style = MaterialTheme.typography.labelMedium)
+                    }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("flash_off") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("Flashlight OFF", style = MaterialTheme.typography.labelMedium)
+                    }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("wifi") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("Wi-Fi Panel", style = MaterialTheme.typography.labelMedium)
+                    }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("instagram") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("Open Instagram", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Instagram Official Plugin", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Meta Graph API (Business/Creator account): profile stats, posts, comments, comment replies, & image posts with confirmation.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = enableIg, onCheckedChange = { enableIg = it })
+                }
+
+                WaterDropButton(
+                    onClick = { uriHandler.openUri(AppPreferences.META_DEV_URL) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Meta Instagram API Docs", fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedTextField(
+                    value = igAccountId,
+                    onValueChange = { igAccountId = it },
+                    label = { Text("Instagram Business Account ID") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = igToken,
+                    onValueChange = { igToken = it },
+                    label = { Text("Meta Graph API Access Token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WaterDropButton(
+                        onClick = {
+                            onSavePluginSettings(enablePhone, enableIg, igAccountId, igToken)
+                            onTestInstagramConnection()
+                        },
+                        enabled = igAccountId.isNotBlank() && igToken.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Test IG", fontWeight = FontWeight.SemiBold)
+                    }
+                    WaterDropButton(
+                        onClick = { onSavePluginSettings(enablePhone, enableIg, igAccountId, igToken) },
+                        accent = true,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Save Plugins", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
     }
 }
 
