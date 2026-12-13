@@ -1,5 +1,6 @@
 package com.reet.assistant.ui
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
@@ -48,11 +50,14 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -118,7 +123,9 @@ import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
 import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.TaskItem
+import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.WebCitation
+import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.ReminderScheduler
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -170,8 +177,13 @@ fun ReetAppScreen(
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
+    onAddHabit: (String, Int) -> Unit,
+    onStepHabit: (Long) -> Unit,
+    onDeleteHabit: (Long) -> Unit,
     onAddExpense: (String, String, String) -> Unit,
     onDeleteExpense: (Long) -> Unit,
+    onSaveGeneratedImage: (String, String) -> Unit,
+    onShareGeneratedImage: (String, String) -> Unit,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onSaveFirebaseConfig: (String, String, String, Boolean) -> Unit,
@@ -186,6 +198,10 @@ fun ReetAppScreen(
     onRateMessage: (Long, Int, String?) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectAiProvider: (AiProviderMode) -> Unit,
+    onActivateGroqKey: (String) -> Unit,
+    onSelectGroqModel: (String) -> Unit,
+    onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
+    onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
@@ -395,6 +411,8 @@ fun ReetAppScreen(
                             },
                             onRateMessage = onRateMessage,
                             onRequestCorrection = { correctionTarget = it },
+                            onSaveGeneratedImage = onSaveGeneratedImage,
+                            onShareGeneratedImage = onShareGeneratedImage,
                         )
 
                         1 -> SettingsHubView(
@@ -404,6 +422,10 @@ fun ReetAppScreen(
                             onActivateGeminiKey = onActivateGeminiKey,
                             onApplyPersona = onApplyPersona,
                             onSelectAiProvider = onSelectAiProvider,
+                            onActivateGroqKey = onActivateGroqKey,
+                            onSelectGroqModel = onSelectGroqModel,
+                            onSaveCompanionSettings = onSaveCompanionSettings,
+                            onTestCompanionCheckIn = onTestCompanionCheckIn,
                             onSelectThemeMode = onSelectThemeMode,
                             onToggleWakeWord = onToggleWakeWord,
                             onSaveWakeWordConfig = onSaveWakeWordConfig,
@@ -428,6 +450,9 @@ fun ReetAppScreen(
                             onAddTask = onAddTask,
                             onToggleTaskDone = onToggleTaskDone,
                             onDeleteTask = onDeleteTask,
+                            onAddHabit = onAddHabit,
+                            onStepHabit = onStepHabit,
+                            onDeleteHabit = onDeleteHabit,
                             onAddExpense = onAddExpense,
                             onDeleteExpense = onDeleteExpense,
                             onAddMemory = onAddMemory,
@@ -514,7 +539,7 @@ private fun GlassTopHeader(
                             state.isTemporaryChat -> MaterialTheme.colorScheme.secondary
                             state.wakeWordEnabled && state.wakeWordServiceRunning -> Color(0xFF10B981)
                             state.usingFreeCloudNow -> Color(0xFF0EA5E9)
-                            state.isGeminiReady -> MaterialTheme.colorScheme.primary
+                            state.isGeminiReady || state.isGroqReady -> MaterialTheme.colorScheme.primary
                             else -> Color(0xFFF59E0B)
                         }
                     )
@@ -763,6 +788,8 @@ private fun ChatView(
     onPasteClipboard: () -> Unit,
     onRateMessage: (Long, Int, String?) -> Unit,
     onRequestCorrection: (ChatMessage) -> Unit,
+    onSaveGeneratedImage: (String, String) -> Unit,
+    onShareGeneratedImage: (String, String) -> Unit,
 ) {
     val listState = rememberLazyListState()
     val glass = LocalGlassPalette.current
@@ -878,6 +905,8 @@ private fun ChatView(
                         onEditUserMessage = { onInputChange(msg.content) },
                         onRate = { fb -> onRateMessage(msg.id, fb, null) },
                         onCorrect = { onRequestCorrection(msg) },
+                        onSaveGeneratedImage = onSaveGeneratedImage,
+                        onShareGeneratedImage = onShareGeneratedImage,
                     )
                 }
                 item { Spacer(Modifier.height(4.dp)) }
@@ -1079,6 +1108,19 @@ private fun ChatView(
                         Text("Clipboard", style = MaterialTheme.typography.labelSmall)
                     }
                 }
+                WaterDropButton(
+                    onClick = {
+                        attachTrayOpen = false
+                        onInputChange("/imagine ")
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Brush, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Imagine", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
         }
 
@@ -1203,11 +1245,21 @@ private fun ChatBubble(
     onEditUserMessage: () -> Unit,
     onRate: (Int) -> Unit,
     onCorrect: () -> Unit,
+    onSaveGeneratedImage: (String, String) -> Unit,
+    onShareGeneratedImage: (String, String) -> Unit,
 ) {
     val isUser = message.role == "user"
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val glass = LocalGlassPalette.current
+    val parsedImage = remember(message.content) {
+        if (isUser) null else ImageMessageParser.parse(message.content)
+    }
+    val decodedGeneratedBitmap = remember(parsedImage?.imagePath) {
+        parsedImage?.imagePath?.let { path ->
+            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1234,10 +1286,54 @@ private fun ChatBubble(
                         color = glass.userBubbleText,
                     )
                 } else {
-                    MarkdownMessageText(
-                        markdown = message.content.ifBlank { "..." },
-                        textColor = MaterialTheme.colorScheme.onBackground,
-                    )
+                    if (decodedGeneratedBitmap != null && parsedImage?.imagePath != null) {
+                        Image(
+                            bitmap = decodedGeneratedBitmap.asImageBitmap(),
+                            contentDescription = parsedImage.caption.ifBlank { "Generated image" },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(14.dp)),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WaterDropButton(
+                                onClick = {
+                                    onSaveGeneratedImage(parsedImage.imagePath, parsedImage.caption)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Download, null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Save", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            WaterDropButton(
+                                onClick = {
+                                    onShareGeneratedImage(parsedImage.imagePath, parsedImage.caption)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Share, null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Share", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        if (parsedImage.textWithoutTags.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    val displayMarkdown = parsedImage?.textWithoutTags ?: message.content
+                    if (displayMarkdown.isNotBlank() || decodedGeneratedBitmap == null) {
+                        MarkdownMessageText(
+                            markdown = displayMarkdown.ifBlank { "..." },
+                            textColor = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
                 }
                 if (citations.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
@@ -1369,6 +1465,10 @@ private fun SettingsHubView(
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectAiProvider: (AiProviderMode) -> Unit,
+    onActivateGroqKey: (String) -> Unit,
+    onSelectGroqModel: (String) -> Unit,
+    onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
+    onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
@@ -1384,6 +1484,9 @@ private fun SettingsHubView(
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
+    onAddHabit: (String, Int) -> Unit,
+    onStepHabit: (Long) -> Unit,
+    onDeleteHabit: (Long) -> Unit,
     onAddExpense: (String, String, String) -> Unit,
     onDeleteExpense: (Long) -> Unit,
     onAddMemory: (String) -> Unit,
@@ -1435,6 +1538,11 @@ private fun SettingsHubView(
                 onActivateGeminiKey = onActivateGeminiKey,
                 onApplyPersona = onApplyPersona,
                 onSelectAiProvider = onSelectAiProvider,
+                onActivateGroqKey = onActivateGroqKey,
+                onSelectGroqModel = onSelectGroqModel,
+                onSaveCompanionSettings = onSaveCompanionSettings,
+                onTestCompanionCheckIn = onTestCompanionCheckIn,
+                onRequestNotificationPermission = onRequestNotificationPermission,
                 onSelectThemeMode = onSelectThemeMode,
                 onToggleWakeWord = onToggleWakeWord,
                 onSaveWakeWordConfig = onSaveWakeWordConfig,
@@ -1450,6 +1558,9 @@ private fun SettingsHubView(
                 onAddTask = onAddTask,
                 onToggleTaskDone = onToggleTaskDone,
                 onDeleteTask = onDeleteTask,
+                onAddHabit = onAddHabit,
+                onStepHabit = onStepHabit,
+                onDeleteHabit = onDeleteHabit,
                 onAddExpense = onAddExpense,
                 onDeleteExpense = onDeleteExpense,
             )
@@ -1487,6 +1598,11 @@ private fun GeneralSettingsSection(
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectAiProvider: (AiProviderMode) -> Unit,
+    onActivateGroqKey: (String) -> Unit,
+    onSelectGroqModel: (String) -> Unit,
+    onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
+    onTestCompanionCheckIn: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
@@ -1498,6 +1614,13 @@ private fun GeneralSettingsSection(
     var systemPrompt by remember(state.systemPrompt) { mutableStateOf(state.systemPrompt) }
     var apiKey by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
     var modelName by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
+    var groqKey by remember(state.groqApiKey) { mutableStateOf(state.groqApiKey) }
+    var nickname by remember(state.companionNickname) { mutableStateOf(state.companionNickname) }
+    var checkInEnabled by remember(state.companionCheckInEnabled) { mutableStateOf(state.companionCheckInEnabled) }
+    var slot1 by remember(state.checkInSlot1) { mutableStateOf(state.checkInSlot1) }
+    var slot2 by remember(state.checkInSlot2) { mutableStateOf(state.checkInSlot2) }
+    var slot3 by remember(state.checkInSlot3) { mutableStateOf(state.checkInSlot3) }
+    var slot4 by remember(state.checkInSlot4) { mutableStateOf(state.checkInSlot4) }
     var handsFree by remember(state.handsFreeVoice) { mutableStateOf(state.handsFreeVoice) }
     var voiceRate by remember(state.voiceRate) { mutableFloatStateOf(state.voiceRate) }
     var biometricLock by remember(state.biometricLockEnabled) { mutableStateOf(state.biometricLockEnabled) }
@@ -1582,10 +1705,158 @@ private fun GeneralSettingsSection(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "Free AI bina API key ke turant chalta hai (1 reply / 45s per IP). Fast chat, Photo Vision, Web Search & Phone/IG Plugins ke liye niche free Gemini key add karein.",
+                    text = "Free AI bina API key ke chalta hai (1 reply / 45s per IP). Fast chat ke liye Groq (free key) ya full Vision + Web + Plugins ke liye Gemini key add karein.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Groq Fast AI Setup (Free Key)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "Free key console.groq.com se banayein — instant 0.5s replies bina cooldown ke chalenge.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                WaterDropButton(
+                    onClick = { uriHandler.openUri(AppPreferences.GROQ_API_KEY_URL) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Get Free Groq API Key", fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (option in AppPreferences.GROQ_MODEL_CHOICES) {
+                        val active = state.groqModel == option.id
+                        WaterDropButton(
+                            onClick = { onSelectGroqModel(option.id) },
+                            accent = active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = option.label,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = groqKey,
+                    onValueChange = { groqKey = it },
+                    label = { Text("Groq API Key (gsk_...)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                if (groqKey.isNotBlank() && groqKey.trim() != state.groqApiKey) {
+                    WaterDropButton(
+                        onClick = { onActivateGroqKey(groqKey) },
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Activate Groq Key", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Daily Check-in Notifications", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Roz 3-4 baar Reet baby / baabu / shona bolkar haal-chaal poochegi. Girlfriend chat style ke liye niche 'Girlfriend Care' preset select karein.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = checkInEnabled, onCheckedChange = { checkInEnabled = it })
+                }
+                if (!state.notificationsPermissionGranted) {
+                    WaterDropButton(
+                        onClick = onRequestNotificationPermission,
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Allow Notification Permission", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedTextField(
+                    value = nickname,
+                    onValueChange = { nickname = it },
+                    label = { Text("Your Nickname (e.g. Tittu)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = slot1,
+                        onValueChange = { slot1 = it },
+                        label = { Text("Time 1 (${CompanionMessageBank.formatTimeDisplay(slot1)})") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = slot2,
+                        onValueChange = { slot2 = it },
+                        label = { Text("Time 2 (${CompanionMessageBank.formatTimeDisplay(slot2)})") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = slot3,
+                        onValueChange = { slot3 = it },
+                        label = { Text("Time 3 (${CompanionMessageBank.formatTimeDisplay(slot3)})") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = slot4,
+                        onValueChange = { slot4 = it },
+                        label = { Text("Time 4 (Optional, e.g. 18:30)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WaterDropButton(
+                        onClick = { onSaveCompanionSettings(nickname, checkInEnabled, slot1, slot2, slot3, slot4) },
+                        accent = true,
+                        modifier = Modifier.weight(1.3f),
+                    ) {
+                        Text("Save Check-ins", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    WaterDropButton(
+                        onClick = onTestCompanionCheckIn,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Test Now", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
 
@@ -1782,10 +2053,11 @@ private fun GeneralSettingsSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (preset in AppPreferences.PERSONA_PRESETS) {
-                val active = systemPrompt.trim() == preset.prompt.trim()
+                val resolvedPresetPrompt = AppPreferences.resolvePersonaPrompt(preset.prompt, state.companionNickname)
+                val active = systemPrompt.trim() == resolvedPresetPrompt.trim()
                 WaterDropButton(
                     onClick = {
-                        systemPrompt = preset.prompt
+                        systemPrompt = resolvedPresetPrompt
                         onApplyPersona(preset)
                     },
                     accent = active,
@@ -1908,11 +2180,17 @@ private fun DailyOrganizerSection(
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
+    onAddHabit: (String, Int) -> Unit,
+    onStepHabit: (Long) -> Unit,
+    onDeleteHabit: (Long) -> Unit,
     onAddExpense: (String, String, String) -> Unit,
     onDeleteExpense: (Long) -> Unit,
 ) {
     var taskTitle by remember { mutableStateOf("") }
     var reminderChoice by remember { mutableIntStateOf(0) } // 0=none, 1=15m, 2=1h, 3=Tomorrow 9AM
+
+    var habitTitle by remember { mutableStateOf("") }
+    var habitTarget by remember { mutableIntStateOf(1) }
 
     var expAmount by remember { mutableStateOf("") }
     var expCategory by remember { mutableStateOf("Food") }
@@ -2049,6 +2327,119 @@ private fun DailyOrganizerSection(
             }
         }
 
+        // Daily Habits Tracker Card
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = Color(0xFFF97316),
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Daily Habits (${state.habits.count { it.isCompletedToday }}/${state.habits.size} done)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                OutlinedTextField(
+                    value = habitTitle,
+                    onValueChange = { habitTitle = it },
+                    label = { Text("Add habit (e.g. Workout, Drink Water)...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((target, label) in listOf(1 to "1x / day", 3 to "3x / day", 8 to "8x Water")) {
+                        val active = habitTarget == target
+                        WaterDropButton(
+                            onClick = { habitTarget = target },
+                            accent = active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                WaterDropButton(
+                    onClick = {
+                        onAddHabit(habitTitle, habitTarget)
+                        habitTitle = ""
+                        habitTarget = 1
+                    },
+                    enabled = habitTitle.isNotBlank(),
+                    accent = habitTitle.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Add Habit",
+                        color = if (habitTitle.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (state.habits.isEmpty()) {
+                    Text(
+                        text = "No habits yet — add daily goals & build your streak!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    for (habit in state.habits) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onStepHabit(habit.id) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (habit.isCompletedToday) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = "Progress habit",
+                                tint = if (habit.isCompletedToday) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = habit.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "${habit.todayCount}/${habit.targetCount} today",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (habit.streak > 0) {
+                                Text(
+                                    text = "${habit.streak}d streak",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFF97316),
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            IconButton(
+                                onClick = { onDeleteHabit(habit.id) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete habit", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Expense Tracker Card
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2098,6 +2489,99 @@ private fun DailyOrganizerSection(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                        }
+                    }
+                }
+
+                if (state.weeklySpendPoints.any { it.total > 0.0 }) {
+                    val maxSpend = state.weeklySpendPoints.maxOfOrNull { it.total }?.coerceAtLeast(1.0) ?: 1.0
+                    Text(
+                        text = "Last 7 Days Chart",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        for (point in state.weeklySpendPoints) {
+                            val ratio = (point.total / maxSpend).toFloat().coerceIn(0.06f, 1f)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom,
+                            ) {
+                                if (point.total > 0.0) {
+                                    Text(
+                                        text = "${point.total.toInt()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.65f)
+                                        .height((62f * ratio).dp)
+                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                        .background(
+                                            if (point.total > 0.0) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                            }
+                                        ),
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = point.label.take(3),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.expenseStats.categoryTotals.isNotEmpty() && state.expenseStats.monthTotal > 0.0) {
+                    Text(
+                        text = "Category Breakdown",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    for ((cat, amt) in state.expenseStats.categoryTotals) {
+                        val pct = ((amt / state.expenseStats.monthTotal) * 100.0).toInt().coerceIn(1, 100)
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("$cat ($pct%)", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = String.format(Locale.getDefault(), "%.0f", amt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(pct / 100f)
+                                        .height(7.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
                         }
                     }
                 }

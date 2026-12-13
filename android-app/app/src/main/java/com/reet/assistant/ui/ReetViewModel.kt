@@ -28,10 +28,12 @@ import com.reet.assistant.data.AttachedImage
 import com.reet.assistant.data.BackupManager
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
+import com.reet.assistant.data.DailySpendPoint
 import com.reet.assistant.data.DocumentChunker
 import com.reet.assistant.data.DocumentProcessor
 import com.reet.assistant.data.ExpenseItem
 import com.reet.assistant.data.ExpenseStats
+import com.reet.assistant.data.HabitItem
 import com.reet.assistant.data.MemoryEngine
 import com.reet.assistant.data.MemoryEntry
 import com.reet.assistant.data.MemoryItem
@@ -41,9 +43,14 @@ import com.reet.assistant.data.TaskItem
 import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
 import com.reet.assistant.engine.GeminiTurnResult
+import com.reet.assistant.engine.ImageGenClient
+import com.reet.assistant.engine.ImageMessageParser
+import com.reet.assistant.engine.ImagePromptDetector
 import com.reet.assistant.engine.PollinationsFreeClient
 import com.reet.assistant.engine.VoiceHelper
 import com.reet.assistant.engine.WebCitation
+import com.reet.assistant.plugins.CompanionCheckInScheduler
+import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.InstagramPlugin
 import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PhoneControlPlugin
@@ -80,8 +87,10 @@ data class ReetUiState(
     val citationsByMessage: Map<Long, List<WebCitation>> = emptyMap(),
     val memories: List<MemoryItem> = emptyList(),
     val tasks: List<TaskItem> = emptyList(),
+    val habits: List<HabitItem> = emptyList(),
     val expenses: List<ExpenseItem> = emptyList(),
     val expenseStats: ExpenseStats = ExpenseStats(),
+    val weeklySpendPoints: List<DailySpendPoint> = emptyList(),
     val isGenerating: Boolean = false,
     val speakingMessageId: Long? = null,
     val attachedDoc: AttachedDocument? = null,
@@ -90,8 +99,16 @@ data class ReetUiState(
     val statusBanner: String? = null,
     val geminiApiKey: String = "",
     val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
-    val aiProvider: AiProviderMode = AiProviderMode.AUTO,
+    val groqApiKey: String = "",
+    val groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
+    val aiProvider: AiProviderMode = AppPreferences.DEFAULT_GEMINI_MODEL.let { AiProviderMode.AUTO },
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
+    val companionNickname: String = AppPreferences.DEFAULT_COMPANION_NICKNAME,
+    val companionCheckInEnabled: Boolean = true,
+    val checkInSlot1: String = AppPreferences.DEFAULT_CHECKIN_SLOT_1,
+    val checkInSlot2: String = AppPreferences.DEFAULT_CHECKIN_SLOT_2,
+    val checkInSlot3: String = AppPreferences.DEFAULT_CHECKIN_SLOT_3,
+    val checkInSlot4: String = "",
     val enablePhonePlugin: Boolean = true,
     val enableInstagramPlugin: Boolean = true,
     val enableWebSearch: Boolean = true,
@@ -124,18 +141,39 @@ data class ReetUiState(
     val isGeminiReady: Boolean
         get() = geminiApiKey.isNotBlank()
 
+    val isGroqReady: Boolean
+        get() = groqApiKey.isNotBlank()
+
+    val resolvedProvider: AiProviderMode
+        get() = when (aiProvider) {
+            AiProviderMode.GEMINI -> AiProviderMode.GEMINI
+            AiProviderMode.GROQ -> AiProviderMode.GROQ
+            AiProviderMode.FREE_CLOUD -> AiProviderMode.FREE_CLOUD
+            AiProviderMode.AUTO -> when {
+                geminiApiKey.isNotBlank() -> AiProviderMode.GEMINI
+                groqApiKey.isNotBlank() -> AiProviderMode.GROQ
+                else -> AiProviderMode.FREE_CLOUD
+            }
+        }
+
     val usingFreeCloudNow: Boolean
-        get() = aiProvider == AiProviderMode.FREE_CLOUD ||
-            (aiProvider == AiProviderMode.AUTO && geminiApiKey.isBlank())
+        get() = resolvedProvider == AiProviderMode.FREE_CLOUD
 
     val isAiReady: Boolean
-        get() = usingFreeCloudNow || isGeminiReady
+        get() = when (resolvedProvider) {
+            AiProviderMode.FREE_CLOUD, AiProviderMode.AUTO -> true
+            AiProviderMode.GROQ -> groqApiKey.isNotBlank()
+            AiProviderMode.GEMINI -> geminiApiKey.isNotBlank()
+        }
 
     val activeProviderLabel: String
-        get() = if (usingFreeCloudNow) {
-            "Free AI (GPT-6 Luna)"
-        } else {
-            AppPreferences.GEMINI_MODEL_CHOICES
+        get() = when (resolvedProvider) {
+            AiProviderMode.FREE_CLOUD -> "Free AI (GPT-6 Luna)"
+            AiProviderMode.GROQ -> AppPreferences.GROQ_MODEL_CHOICES
+                .firstOrNull { it.id == groqModel }
+                ?.label
+                ?: groqModel
+            AiProviderMode.GEMINI, AiProviderMode.AUTO -> AppPreferences.GEMINI_MODEL_CHOICES
                 .firstOrNull { it.id == geminiModel }
                 ?.label
                 ?: geminiModel
@@ -180,6 +218,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingTurnContext: PendingTurnContext? = null
     private var tempMessageSeq = -10L
     private var speakNextReplyFromWake = false
+    private var pendingCompanionGreeting: String? = null
+    private var initialDataLoaded = false
 
     init {
         viewModelScope.launch {
@@ -217,8 +257,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val messages = db.getMessages(activeId)
         val memories = db.listMemories()
         val tasks = db.listTasks(includeDone = true)
+        val habits = db.listHabits()
         val expenses = db.listExpenses()
         val expenseStats = db.getExpenseStats()
+        val weeklySpendPoints = db.getLast7DaysExpenses()
         val pairsCount = db.getTrainingPairs().size
         val hasContacts = ContextCompat.checkSelfPermission(
             getApplication(),
@@ -236,12 +278,22 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 messages = messages,
                 memories = memories,
                 tasks = tasks,
+                habits = habits,
                 expenses = expenses,
                 expenseStats = expenseStats,
+                weeklySpendPoints = weeklySpendPoints,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
+                groqApiKey = prefs.groqApiKey,
+                groqModel = prefs.groqModel,
                 aiProvider = AiProviderMode.fromPref(prefs.aiProvider),
                 systemPrompt = prefs.systemPrompt,
+                companionNickname = prefs.companionNickname,
+                companionCheckInEnabled = prefs.companionCheckInEnabled,
+                checkInSlot1 = prefs.checkInSlot1,
+                checkInSlot2 = prefs.checkInSlot2,
+                checkInSlot3 = prefs.checkInSlot3,
+                checkInSlot4 = prefs.checkInSlot4,
                 enablePhonePlugin = prefs.enablePhonePlugin,
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
                 enableWebSearch = prefs.enableWebSearch,
@@ -270,6 +322,14 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 lastCloudSyncAt = prefs.lastCloudSyncAt,
             )
         }
+        initialDataLoaded = true
+        CompanionCheckInScheduler.rescheduleAll(getApplication(), prefs)
+        pendingCompanionGreeting?.let { greeting ->
+            pendingCompanionGreeting = null
+            viewModelScope.launch {
+                injectGreetingIntoActiveChat(greeting)
+            }
+        }
         if (prefs.firebaseAutoSync && firebaseEmail != null) {
             syncCloudNow(silent = true)
         }
@@ -290,6 +350,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshNotificationPermission() {
         val granted = ReminderScheduler.hasNotificationPermission(getApplication())
+        if (granted && prefs.companionCheckInEnabled) {
+            CompanionCheckInScheduler.rescheduleAll(getApplication(), prefs)
+        }
         _uiState.update {
             it.copy(
                 notificationsPermissionGranted = granted,
@@ -635,15 +698,23 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         if ((text.isEmpty() && attachedDoc == null && attachedImg == null) || state.isGenerating) {
             return
         }
-        if (!state.usingFreeCloudNow && state.geminiApiKey.isBlank()) {
+        val isImageRequest = attachedImg == null && ImagePromptDetector.extractImagePrompt(text) != null
+        val provider = state.resolvedProvider
+        if (!isImageRequest && provider == AiProviderMode.GEMINI && state.geminiApiKey.isBlank()) {
             _uiState.update {
                 it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
             }
             return
         }
-        if (state.usingFreeCloudNow && attachedImg != null) {
+        if (!isImageRequest && provider == AiProviderMode.GROQ && state.groqApiKey.isBlank()) {
             _uiState.update {
-                it.copy(statusBanner = "Photo Vision needs a Gemini API Key. Remove the photo or add a free Gemini key in Settings.")
+                it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
+            }
+            return
+        }
+        if (provider != AiProviderMode.GEMINI && attachedImg != null) {
+            _uiState.update {
+                it.copy(statusBanner = "Photo Vision needs Gemini API Key (select Gemini Key or add Gemini key in Settings).")
             }
             return
         }
@@ -739,16 +810,23 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         addUserMessageToDb: Boolean,
     ) {
         val stateSnapshot = _uiState.value
-        val useFreeCloud = stateSnapshot.usingFreeCloudNow
-        if (!useFreeCloud && stateSnapshot.geminiApiKey.isBlank()) {
+        val imagePrompt = if (attachedImage == null) ImagePromptDetector.extractImagePrompt(modelUserText) else null
+        val provider = stateSnapshot.resolvedProvider
+        if (imagePrompt == null && provider == AiProviderMode.GEMINI && stateSnapshot.geminiApiKey.isBlank()) {
             _uiState.update {
                 it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
             }
             return
         }
-        if (useFreeCloud && attachedImage != null) {
+        if (imagePrompt == null && provider == AiProviderMode.GROQ && stateSnapshot.groqApiKey.isBlank()) {
             _uiState.update {
-                it.copy(statusBanner = "Photo Vision needs a Gemini API Key. Remove the photo or add a free Gemini key in Settings.")
+                it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
+            }
+            return
+        }
+        if (provider != AiProviderMode.GEMINI && attachedImage != null) {
+            _uiState.update {
+                it.copy(statusBanner = "Photo Vision needs Gemini API Key (add Gemini key in Settings).")
             }
             return
         }
@@ -841,32 +919,65 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             )
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
             val titlePrompt = if (isFirstMessage && !isTemp && addUserMessageToDb) displayUserText else null
-            val modelLabel = if (useFreeCloud) "Free AI" else stateSnapshot.geminiModel
+            val resolvedSystemPrompt = AppPreferences.resolvePersonaPrompt(
+                rawPrompt = stateSnapshot.systemPrompt,
+                nickname = stateSnapshot.companionNickname,
+            )
+            val modelLabel = when {
+                imagePrompt != null -> "Free Image AI"
+                provider == AiProviderMode.FREE_CLOUD -> "Free AI"
+                provider == AiProviderMode.GROQ -> stateSnapshot.groqModel
+                else -> stateSnapshot.geminiModel
+            }
 
             try {
-                val turnResult = if (useFreeCloud) {
-                    PollinationsFreeClient.generateStreamingChat(
-                        systemPrompt = stateSnapshot.systemPrompt,
-                        history = historyBeforeSend,
-                        memoryContext = memoryContext,
-                        userMessage = modelUserText,
-                        onPartialText = makeStreamCallback(assistantMsgId),
-                    )
-                } else {
-                    CloudHybridClient.generateWithPlugins(
-                        context = getApplication(),
-                        prefs = prefs,
-                        apiKey = stateSnapshot.geminiApiKey,
-                        modelName = stateSnapshot.geminiModel,
-                        systemPrompt = stateSnapshot.systemPrompt,
-                        history = historyBeforeSend,
-                        memoryContext = memoryContext,
-                        userMessage = modelUserText,
-                        attachedImage = attachedImage,
-                        activeTools = activeTools,
-                        enableWebSearch = stateSnapshot.enableWebSearch,
-                        onPartialText = makeStreamCallback(assistantMsgId),
-                    )
+                val turnResult = when {
+                    imagePrompt != null -> {
+                        makeStreamCallback(assistantMsgId).invoke("Creating image for \"$imagePrompt\"...")
+                        val outFile = ImageGenClient.generateImageToLocalFile(getApplication(), imagePrompt)
+                        val tag = ImageMessageParser.formatTag(outFile.absolutePath, imagePrompt)
+                        GeminiTurnResult.FinalText(
+                            text = "$tag\nYe lo ${stateSnapshot.companionNickname}, image ready hai!",
+                            toolsUsed = listOf("image_gen"),
+                            citations = emptyList(),
+                        )
+                    }
+                    provider == AiProviderMode.FREE_CLOUD -> {
+                        PollinationsFreeClient.generateStreamingChat(
+                            systemPrompt = resolvedSystemPrompt,
+                            history = historyBeforeSend,
+                            memoryContext = memoryContext,
+                            userMessage = modelUserText,
+                            onPartialText = makeStreamCallback(assistantMsgId),
+                        )
+                    }
+                    provider == AiProviderMode.GROQ -> {
+                        PollinationsFreeClient.generateGroqChat(
+                            apiKey = stateSnapshot.groqApiKey,
+                            modelName = stateSnapshot.groqModel,
+                            systemPrompt = resolvedSystemPrompt,
+                            history = historyBeforeSend,
+                            memoryContext = memoryContext,
+                            userMessage = modelUserText,
+                            onPartialText = makeStreamCallback(assistantMsgId),
+                        )
+                    }
+                    else -> {
+                        CloudHybridClient.generateWithPlugins(
+                            context = getApplication(),
+                            prefs = prefs,
+                            apiKey = stateSnapshot.geminiApiKey,
+                            modelName = stateSnapshot.geminiModel,
+                            systemPrompt = resolvedSystemPrompt,
+                            history = historyBeforeSend,
+                            memoryContext = memoryContext,
+                            userMessage = modelUserText,
+                            attachedImage = attachedImage,
+                            activeTools = activeTools,
+                            enableWebSearch = stateSnapshot.enableWebSearch,
+                            onPartialText = makeStreamCallback(assistantMsgId),
+                        )
+                    }
                 }
                 handleTurnResult(
                     sessionId = sessionId,
@@ -875,7 +986,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     geminiModel = modelLabel,
                     firstTurnTitlePrompt = titlePrompt,
                     result = turnResult,
-                    allowSmartTitle = !useFreeCloud,
+                    allowSmartTitle = imagePrompt == null && provider == AiProviderMode.GEMINI,
                 )
             } catch (_: CancellationException) {
                 val currentPartial = _uiState.value.messages
@@ -885,8 +996,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     .ifBlank { "(Stopped)" }
                 finishAssistantMessage(sessionId, assistantMsgId, currentPartial, "Stopped", emptyList())
             } catch (e: Exception) {
-                val errText = if (useFreeCloud) {
-                    e.message ?: "Free AI request failed"
+                val errText = if (imagePrompt != null || provider != AiProviderMode.GEMINI) {
+                    e.message ?: "Request failed"
                 } else {
                     "Gemini error: ${e.message ?: "Request failed"}"
                 }
@@ -1233,14 +1344,18 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val (newId, expenses, stats) = withContext(Dispatchers.IO) {
+            val bundle = withContext(Dispatchers.IO) {
                 val id = db.addExpense(amount = amount, category = category, note = note)
-                Triple(id, db.listExpenses(), db.getExpenseStats())
+                Triple(id, db.listExpenses(), db.getExpenseStats() to db.getLast7DaysExpenses())
             }
+            val newId = bundle.first
+            val expenses = bundle.second
+            val (stats, weekly) = bundle.third
             _uiState.update {
                 it.copy(
                     expenses = expenses,
                     expenseStats = stats,
+                    weeklySpendPoints = weekly,
                     statusBanner = "Expense logged.",
                 )
             }
@@ -1253,19 +1368,57 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteExpense(expenseId: Long) {
         viewModelScope.launch {
             val target = _uiState.value.expenses.firstOrNull { it.id == expenseId }
-            val (expenses, stats) = withContext(Dispatchers.IO) {
+            val (expenses, stats, weekly) = withContext(Dispatchers.IO) {
                 db.deleteExpense(expenseId)
-                db.listExpenses() to db.getExpenseStats()
+                Triple(db.listExpenses(), db.getExpenseStats(), db.getLast7DaysExpenses())
             }
             _uiState.update {
                 it.copy(
                     expenses = expenses,
                     expenseStats = stats,
+                    weeklySpendPoints = weekly,
                 )
             }
             if (target != null) {
                 FirebaseCloudSync.deleteExpense(getApplication(), prefs, target)
             }
+        }
+    }
+
+    fun addHabit(title: String, targetPerDay: Int) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                db.addHabit(clean, targetPerDay)
+                db.listHabits()
+            }
+            _uiState.update {
+                it.copy(
+                    habits = updated,
+                    statusBanner = "Habit added!",
+                )
+            }
+        }
+    }
+
+    fun stepHabit(habitId: Long) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                db.stepHabit(habitId)
+                db.listHabits()
+            }
+            _uiState.update { it.copy(habits = updated) }
+        }
+    }
+
+    fun deleteHabit(habitId: Long) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                db.deleteHabit(habitId)
+                db.listHabits()
+            }
+            _uiState.update { it.copy(habits = updated) }
         }
     }
 
@@ -1412,14 +1565,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 val summary = FirebaseCloudSync.syncAll(getApplication(), prefs, db)
-                val (sessions, memories, tasks, expenses, stats, pairs) = withContext(Dispatchers.IO) {
+                val bundle = withContext(Dispatchers.IO) {
                     val s = db.listSessions()
                     val m = db.listMemories()
                     val t = db.listTasks(includeDone = true)
                     val e = db.listExpenses()
                     val st = db.getExpenseStats()
+                    val wk = db.getLast7DaysExpenses()
                     val p = db.getTrainingPairs().size
-                    SyncRefreshBundle(s, m, t, e, st, p)
+                    SyncRefreshBundle(s, m, t, e, st, wk, p)
                 }
                 val activeId = _uiState.value.currentSessionId
                 val refreshedMessages = if (activeId > 0L) {
@@ -1429,13 +1583,14 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _uiState.update {
                     it.copy(
-                        sessions = sessions,
+                        sessions = bundle.sessions,
                         messages = refreshedMessages,
-                        memories = memories,
-                        tasks = tasks,
-                        expenses = expenses,
-                        expenseStats = stats,
-                        trainingPairsCount = pairs,
+                        memories = bundle.memories,
+                        tasks = bundle.tasks,
+                        expenses = bundle.expenses,
+                        expenseStats = bundle.stats,
+                        weeklySpendPoints = bundle.weekly,
+                        trainingPairsCount = bundle.pairs,
                         lastCloudSyncAt = prefs.lastCloudSyncAt,
                         isCloudSyncing = false,
                         statusBanner = if (silent) {
@@ -1462,6 +1617,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val tasks: List<TaskItem>,
         val expenses: List<ExpenseItem>,
         val stats: ExpenseStats,
+        val weekly: List<DailySpendPoint>,
         val pairs: Int,
     )
 
@@ -1494,6 +1650,142 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun activateGroqKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Please paste a valid Groq API key.") }
+            return
+        }
+        prefs.groqApiKey = clean
+        _uiState.update {
+            it.copy(
+                groqApiKey = clean,
+                statusBanner = "Groq Fast AI activated!",
+            )
+        }
+    }
+
+    fun setGroqModel(modelId: String) {
+        prefs.groqModel = modelId
+        _uiState.update { it.copy(groqModel = prefs.groqModel) }
+    }
+
+    fun saveCompanionSettings(
+        nickname: String,
+        enabled: Boolean,
+        slot1: String,
+        slot2: String,
+        slot3: String,
+        slot4: String,
+    ) {
+        val slots = listOf(slot1, slot2, slot3, slot4)
+        val invalid = slots.firstOrNull { it.isNotBlank() && CompanionMessageBank.parseTimeSlot(it) == null }
+        if (invalid != null) {
+            _uiState.update {
+                it.copy(statusBanner = "Time format HH:MM mein likhein (jaise 09:30 ya 21:30). Invalid: $invalid")
+            }
+            return
+        }
+        prefs.companionNickname = nickname
+        prefs.companionCheckInEnabled = enabled
+        prefs.checkInSlot1 = slot1.trim()
+        prefs.checkInSlot2 = slot2.trim()
+        prefs.checkInSlot3 = slot3.trim()
+        prefs.checkInSlot4 = slot4.trim()
+        CompanionCheckInScheduler.rescheduleAll(getApplication(), prefs)
+
+        val activeCount = listOf(prefs.checkInSlot1, prefs.checkInSlot2, prefs.checkInSlot3, prefs.checkInSlot4)
+            .count { CompanionMessageBank.parseTimeSlot(it) != null }
+        _uiState.update {
+            it.copy(
+                companionNickname = prefs.companionNickname,
+                companionCheckInEnabled = prefs.companionCheckInEnabled,
+                checkInSlot1 = prefs.checkInSlot1,
+                checkInSlot2 = prefs.checkInSlot2,
+                checkInSlot3 = prefs.checkInSlot3,
+                checkInSlot4 = prefs.checkInSlot4,
+                statusBanner = if (enabled) {
+                    "Saved! ${prefs.companionNickname} ke liye roz $activeCount check-ins scheduled."
+                } else {
+                    "Companion check-ins paused."
+                },
+            )
+        }
+    }
+
+    fun testCompanionCheckInNow() {
+        val text = CompanionCheckInScheduler.postCheckInNotification(getApplication(), prefs, slotIndex = 9)
+        val msg = if (ReminderScheduler.hasNotificationPermission(getApplication())) {
+            "Test notification bheji: \"$text\""
+        } else {
+            "Notification permission ON karein (Settings -> Daily). Preview: \"$text\""
+        }
+        _uiState.update { it.copy(statusBanner = msg) }
+    }
+
+    fun handleIncomingCompanionGreeting(greeting: String) {
+        val clean = greeting.trim()
+        if (clean.isEmpty()) return
+        if (!initialDataLoaded) {
+            pendingCompanionGreeting = clean
+            return
+        }
+        viewModelScope.launch {
+            injectGreetingIntoActiveChat(clean)
+        }
+    }
+
+    private suspend fun injectGreetingIntoActiveChat(greeting: String) {
+        val state = _uiState.value
+        if (state.isTemporaryChat || state.currentSessionId <= 0L) {
+            tempMessageSeq -= 1L
+            _uiState.update {
+                it.copy(
+                    messages = it.messages + ChatMessage(
+                        id = tempMessageSeq,
+                        sessionId = -1L,
+                        role = "assistant",
+                        content = greeting,
+                        responseMeta = "Check-in",
+                    )
+                )
+            }
+            return
+        }
+        val sessionId = state.currentSessionId
+        val updated = withContext(Dispatchers.IO) {
+            val existingLast = db.getMessages(sessionId).lastOrNull()
+            if (existingLast?.content != greeting) {
+                db.addMessage(sessionId, "assistant", greeting, responseMeta = "Check-in")
+            }
+            db.getMessages(sessionId)
+        }
+        _uiState.update { it.copy(messages = updated) }
+    }
+
+    fun saveImageToGallery(imagePath: String, caption: String) {
+        viewModelScope.launch {
+            try {
+                val savedPath = ImageGenClient.saveImageFileToGallery(getApplication(), imagePath, caption)
+                _uiState.update { it.copy(statusBanner = "Image saved to $savedPath!") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(statusBanner = "Save failed: ${e.message ?: "Error"}") }
+            }
+        }
+    }
+
+    fun buildShareImageIntent(imagePath: String, caption: String): Intent? {
+        val uri = ImageGenClient.getShareableUri(getApplication(), imagePath) ?: return null
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            if (caption.isNotBlank()) {
+                putExtra(Intent.EXTRA_TEXT, caption)
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
     fun setAiProvider(mode: AiProviderMode) {
         prefs.aiProvider = mode.prefValue
         _uiState.update {
@@ -1510,10 +1802,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyPersonaPreset(preset: PersonaPreset) {
-        prefs.systemPrompt = preset.prompt
+        val resolved = AppPreferences.resolvePersonaPrompt(preset.prompt, prefs.companionNickname)
+        prefs.systemPrompt = resolved
         _uiState.update {
             it.copy(
-                systemPrompt = preset.prompt,
+                systemPrompt = resolved,
                 statusBanner = "Persona set to ${preset.label}.",
             )
         }

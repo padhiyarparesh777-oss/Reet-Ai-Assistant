@@ -22,6 +22,7 @@ import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.reet.assistant.plugins.CompanionCheckInScheduler
 import com.reet.assistant.ui.ReetAppScreen
 import com.reet.assistant.ui.ReetTheme
 import com.reet.assistant.ui.ReetViewModel
@@ -235,8 +236,18 @@ class MainActivity : FragmentActivity() {
                     onAddTask = viewModel::addManualTask,
                     onToggleTaskDone = viewModel::toggleTaskDone,
                     onDeleteTask = viewModel::deleteTask,
+                    onAddHabit = viewModel::addHabit,
+                    onStepHabit = viewModel::stepHabit,
+                    onDeleteHabit = viewModel::deleteHabit,
                     onAddExpense = viewModel::addManualExpense,
                     onDeleteExpense = viewModel::deleteExpense,
+                    onSaveGeneratedImage = viewModel::saveImageToGallery,
+                    onShareGeneratedImage = { path, caption ->
+                        val intent = viewModel.buildShareImageIntent(path, caption)
+                        if (intent != null) {
+                            startActivity(Intent.createChooser(intent, "Share Reet Image"))
+                        }
+                    },
                     onAddMemory = viewModel::addManualMemory,
                     onDeleteMemory = viewModel::deleteMemory,
                     onSaveFirebaseConfig = viewModel::saveFirebaseConfig,
@@ -257,6 +268,10 @@ class MainActivity : FragmentActivity() {
                     onRateMessage = viewModel::rateMessage,
                     onApplyPersona = viewModel::applyPersonaPreset,
                     onSelectAiProvider = viewModel::setAiProvider,
+                    onActivateGroqKey = viewModel::activateGroqKey,
+                    onSelectGroqModel = viewModel::setGroqModel,
+                    onSaveCompanionSettings = viewModel::saveCompanionSettings,
+                    onTestCompanionCheckIn = viewModel::testCompanionCheckInNow,
                     onSelectThemeMode = viewModel::setThemeMode,
                     onToggleWakeWord = { enabled ->
                         if (enabled && !viewModel.hasAudioPermission()) {
@@ -301,6 +316,11 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val companionGreeting = intent?.getStringExtra(CompanionCheckInScheduler.EXTRA_COMPANION_GREETING)
+        if (!companionGreeting.isNullOrBlank()) {
+            intent.removeExtra(CompanionCheckInScheduler.EXTRA_COMPANION_GREETING)
+            viewModel.handleIncomingCompanionGreeting(companionGreeting)
+        }
         if (intent?.action != Intent.ACTION_SEND) return
         val streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)

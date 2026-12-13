@@ -17,8 +17,9 @@ enum class AiProviderMode(
     val prefValue: String,
     val label: String,
 ) {
-    AUTO("auto", "Auto (Free / Gemini)"),
+    AUTO("auto", "Auto (Smart)"),
     FREE_CLOUD("free_cloud", "Free AI (No Key)"),
+    GROQ("groq", "Groq Fast"),
     GEMINI("gemini", "Gemini Key"),
     ;
 
@@ -128,9 +129,62 @@ class AppPreferences(context: Context) {
             ?: AiProviderMode.AUTO.prefValue
         set(value) = prefs.edit().putString(KEY_AI_PROVIDER, value).apply()
 
+    var groqApiKey: String
+        get() = prefs.getString(KEY_GROQ_API_KEY, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_GROQ_API_KEY, value.trim()).apply()
+
+    var groqModel: String
+        get() = prefs.getString(KEY_GROQ_MODEL, DEFAULT_GROQ_MODEL) ?: DEFAULT_GROQ_MODEL
+        set(value) = prefs.edit().putString(KEY_GROQ_MODEL, value.trim().ifBlank { DEFAULT_GROQ_MODEL }).apply()
+
+    var companionNickname: String
+        get() = prefs.getString(KEY_COMPANION_NICKNAME, DEFAULT_COMPANION_NICKNAME)
+            ?.trim()
+            ?.ifBlank { DEFAULT_COMPANION_NICKNAME }
+            ?: DEFAULT_COMPANION_NICKNAME
+        set(value) = prefs.edit()
+            .putString(KEY_COMPANION_NICKNAME, value.trim().ifBlank { DEFAULT_COMPANION_NICKNAME })
+            .apply()
+
+    var companionCheckInEnabled: Boolean
+        get() = prefs.getBoolean(KEY_COMPANION_CHECKIN_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_COMPANION_CHECKIN_ENABLED, value).apply()
+
+    var checkInSlot1: String
+        get() = prefs.getString(KEY_CHECKIN_SLOT_1, DEFAULT_CHECKIN_SLOT_1) ?: DEFAULT_CHECKIN_SLOT_1
+        set(value) = prefs.edit().putString(KEY_CHECKIN_SLOT_1, value.trim()).apply()
+
+    var checkInSlot2: String
+        get() = prefs.getString(KEY_CHECKIN_SLOT_2, DEFAULT_CHECKIN_SLOT_2) ?: DEFAULT_CHECKIN_SLOT_2
+        set(value) = prefs.edit().putString(KEY_CHECKIN_SLOT_2, value.trim()).apply()
+
+    var checkInSlot3: String
+        get() = prefs.getString(KEY_CHECKIN_SLOT_3, DEFAULT_CHECKIN_SLOT_3) ?: DEFAULT_CHECKIN_SLOT_3
+        set(value) = prefs.edit().putString(KEY_CHECKIN_SLOT_3, value.trim()).apply()
+
+    var checkInSlot4: String
+        get() = prefs.getString(KEY_CHECKIN_SLOT_4, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_CHECKIN_SLOT_4, value.trim()).apply()
+
+    var lastCheckInMsgIndex: Int
+        get() = prefs.getInt(KEY_LAST_CHECKIN_MSG_INDEX, 0)
+        set(value) = prefs.edit().putInt(KEY_LAST_CHECKIN_MSG_INDEX, value).apply()
+
+    fun resolveSystemPrompt(): String =
+        resolvePersonaPrompt(systemPrompt, companionNickname)
+
     companion object {
         private const val PREFS_NAME = "reet_ai_prefs"
         private const val KEY_AI_PROVIDER = "ai_provider"
+        private const val KEY_GROQ_API_KEY = "groq_api_key"
+        private const val KEY_GROQ_MODEL = "groq_model"
+        private const val KEY_COMPANION_NICKNAME = "companion_nickname"
+        private const val KEY_COMPANION_CHECKIN_ENABLED = "companion_checkin_enabled"
+        private const val KEY_CHECKIN_SLOT_1 = "checkin_slot_1"
+        private const val KEY_CHECKIN_SLOT_2 = "checkin_slot_2"
+        private const val KEY_CHECKIN_SLOT_3 = "checkin_slot_3"
+        private const val KEY_CHECKIN_SLOT_4 = "checkin_slot_4"
+        private const val KEY_LAST_CHECKIN_MSG_INDEX = "last_checkin_msg_index"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
@@ -158,9 +212,15 @@ class AppPreferences(context: Context) {
         const val DEFAULT_WAKE_PHRASES = "hello reet, hey reet, hi reet, ok reet, reet"
 
         const val GEMINI_API_KEY_URL = "https://aistudio.google.com/apikey"
+        const val GROQ_API_KEY_URL = "https://console.groq.com/keys"
         const val META_DEV_URL =
             "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login"
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+        const val DEFAULT_COMPANION_NICKNAME = "Tittu"
+        const val DEFAULT_CHECKIN_SLOT_1 = "09:30"
+        const val DEFAULT_CHECKIN_SLOT_2 = "15:00"
+        const val DEFAULT_CHECKIN_SLOT_3 = "21:30"
         const val DEFAULT_SYSTEM_PROMPT =
             "You are Reet, a helpful, concise, and friendly personal AI assistant on Android. Match the user's language (English or Hinglish), use remembered personal facts naturally, and call available phone, web search, or Instagram plugins when helpful."
 
@@ -169,11 +229,26 @@ class AppPreferences(context: Context) {
             GeminiModelOption("gemini-2.5-pro", "Gemini 2.5 Pro (Smart)"),
         )
 
+        val GROQ_MODEL_CHOICES = listOf(
+            GeminiModelOption("llama-3.3-70b-versatile", "Llama 3.3 70B (Smart)"),
+            GeminiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B (Instant)"),
+        )
+
+        fun resolvePersonaPrompt(rawPrompt: String, nickname: String): String {
+            val cleanNick = nickname.trim().ifBlank { DEFAULT_COMPANION_NICKNAME }
+            return rawPrompt.replace("{NICKNAME}", cleanNick)
+        }
+
         val PERSONA_PRESETS = listOf(
             PersonaPreset(
                 id = "default",
                 label = "Reet Friendly",
                 prompt = DEFAULT_SYSTEM_PROMPT,
+            ),
+            PersonaPreset(
+                id = "girlfriend",
+                label = "Girlfriend Care",
+                prompt = "You are Reet in loving Girlfriend Companion mode for {NICKNAME}. Talk warmly, affectionately, and playfully in natural Hinglish like a caring girlfriend who misses {NICKNAME} and checks on their day, food, rest, and mood. Naturally call them {NICKNAME}, baby, baabu, shona, and jaana in your replies while remaining helpful and supportive.",
             ),
             PersonaPreset(
                 id = "coder",

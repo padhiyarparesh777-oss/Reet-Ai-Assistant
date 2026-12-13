@@ -4,7 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 data class ChatSession(
     val id: Long,
@@ -56,6 +59,88 @@ data class ExpenseStats(
     val categoryTotals: Map<String, Double> = emptyMap(),
     val count: Int = 0,
 )
+
+data class DailySpendPoint(
+    val label: String,
+    val dayKey: String,
+    val total: Double,
+)
+
+data class HabitItem(
+    val id: Long,
+    val title: String,
+    val targetCount: Int,
+    val todayCount: Int,
+    val streak: Int,
+    val lastDate: String,
+    val createdAt: Long,
+) {
+    val isCompletedToday: Boolean
+        get() = todayCount >= targetCount
+}
+
+object HabitStreakLogic {
+    fun dayKey(millis: Long): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = millis }
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+        )
+    }
+
+    fun yesterdayKey(todayMillis: Long): String {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = todayMillis
+            add(Calendar.DAY_OF_YEAR, -1)
+        }
+        return dayKey(cal.timeInMillis)
+    }
+
+    fun effectiveTodayState(
+        targetCount: Int,
+        storedDoneCount: Int,
+        storedStreak: Int,
+        lastDate: String,
+        todayKey: String,
+        yesterdayKey: String,
+    ): Pair<Int, Int> {
+        val target = targetCount.coerceAtLeast(1)
+        return when {
+            lastDate == todayKey -> storedDoneCount.coerceAtLeast(0) to storedStreak.coerceAtLeast(0)
+            lastDate == yesterdayKey && storedDoneCount >= target -> 0 to storedStreak.coerceAtLeast(0)
+            else -> 0 to 0
+        }
+    }
+
+    fun applyStep(
+        targetCount: Int,
+        storedDoneCount: Int,
+        storedStreak: Int,
+        lastDate: String,
+        todayKey: String,
+        yesterdayKey: String,
+    ): Triple<Int, Int, String> {
+        val target = targetCount.coerceAtLeast(1)
+        val (todayDone, baseStreak) = effectiveTodayState(
+            targetCount = target,
+            storedDoneCount = storedDoneCount,
+            storedStreak = storedStreak,
+            lastDate = lastDate,
+            todayKey = todayKey,
+            yesterdayKey = yesterdayKey,
+        )
+        return if (todayDone >= target) {
+            Triple(0, (baseStreak - 1).coerceAtLeast(0), todayKey)
+        } else {
+            val nextDone = todayDone + 1
+            val nextStreak = if (nextDone >= target) baseStreak + 1 else baseStreak
+            Triple(nextDone, nextStreak, todayKey)
+        }
+    }
+}
 
 class ReetDatabase(context: Context) :
     SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -130,6 +215,19 @@ class ReetDatabase(context: Context) :
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS habits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                target_count INTEGER NOT NULL DEFAULT 1,
+                done_count INTEGER NOT NULL DEFAULT 0,
+                streak INTEGER NOT NULL DEFAULT 0,
+                last_date TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -137,7 +235,7 @@ class ReetDatabase(context: Context) :
             db.execSQL("ALTER TABLE sessions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE messages ADD COLUMN response_meta TEXT")
         }
-        if (oldVersion < 3) {
+        if (oldVersion < 4) {
             createProductivityTables(db)
         }
     }
@@ -443,6 +541,132 @@ class ReetDatabase(context: Context) :
         )
     }
 
+    fun getLast7DaysExpenses(nowMillis: Long = System.currentTimeMillis()): List<DailySpendPoint> {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_YEAR, -6)
+        }
+        val windowStart = cal.timeInMillis
+        val totalsByDay = LinkedHashMap<String, Double>()
+        val labelsByDay = LinkedHashMap<String, String>()
+        val dayLabelFmt = SimpleDateFormat("EEE", Locale.US)
+
+        for (i in 0 until 7) {
+            val k = HabitStreakLogic.dayKey(cal.timeInMillis)
+            totalsByDay[k] = 0.0
+            labelsByDay[k] = dayLabelFmt.format(Date(cal.timeInMillis))
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+
+        readableDatabase.rawQuery(
+            "SELECT amount, created_at FROM expenses WHERE created_at >= ?",
+            arrayOf(windowStart.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val amt = cursor.getDouble(0)
+                val ts = cursor.getLong(1)
+                val key = HabitStreakLogic.dayKey(ts)
+                if (totalsByDay.containsKey(key)) {
+                    totalsByDay[key] = (totalsByDay[key] ?: 0.0) + amt
+                }
+            }
+        }
+
+        return totalsByDay.keys.map { key ->
+            DailySpendPoint(
+                label = labelsByDay[key] ?: key.takeLast(2),
+                dayKey = key,
+                total = totalsByDay[key] ?: 0.0,
+            )
+        }
+    }
+
+    fun listHabits(nowMillis: Long = System.currentTimeMillis()): List<HabitItem> {
+        val today = HabitStreakLogic.dayKey(nowMillis)
+        val yesterday = HabitStreakLogic.yesterdayKey(nowMillis)
+        val result = mutableListOf<HabitItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, title, target_count, done_count, streak, last_date, created_at FROM habits ORDER BY id ASC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val target = cursor.getInt(2).coerceAtLeast(1)
+                val storedDone = cursor.getInt(3)
+                val storedStreak = cursor.getInt(4)
+                val lastDate = cursor.getString(5).orEmpty()
+                val (todayCount, effectiveStreak) = HabitStreakLogic.effectiveTodayState(
+                    targetCount = target,
+                    storedDoneCount = storedDone,
+                    storedStreak = storedStreak,
+                    lastDate = lastDate,
+                    todayKey = today,
+                    yesterdayKey = yesterday,
+                )
+                result.add(
+                    HabitItem(
+                        id = cursor.getLong(0),
+                        title = cursor.getString(1),
+                        targetCount = target,
+                        todayCount = todayCount,
+                        streak = effectiveStreak,
+                        lastDate = lastDate,
+                        createdAt = cursor.getLong(6),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun addHabit(title: String, targetCount: Int = 1): Long {
+        val values = ContentValues().apply {
+            put("title", title.trim())
+            put("target_count", targetCount.coerceIn(1, 20))
+            put("done_count", 0)
+            put("streak", 0)
+            put("last_date", "")
+            put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("habits", null, values)
+    }
+
+    fun stepHabit(habitId: Long, nowMillis: Long = System.currentTimeMillis()) {
+        val today = HabitStreakLogic.dayKey(nowMillis)
+        val yesterday = HabitStreakLogic.yesterdayKey(nowMillis)
+        readableDatabase.rawQuery(
+            "SELECT target_count, done_count, streak, last_date FROM habits WHERE id = ? LIMIT 1",
+            arrayOf(habitId.toString()),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return
+            val target = cursor.getInt(0).coerceAtLeast(1)
+            val storedDone = cursor.getInt(1)
+            val storedStreak = cursor.getInt(2)
+            val lastDate = cursor.getString(3).orEmpty()
+            val (nextDone, nextStreak, nextDate) = HabitStreakLogic.applyStep(
+                targetCount = target,
+                storedDoneCount = storedDone,
+                storedStreak = storedStreak,
+                lastDate = lastDate,
+                todayKey = today,
+                yesterdayKey = yesterday,
+            )
+            val values = ContentValues().apply {
+                put("done_count", nextDone)
+                put("streak", nextStreak)
+                put("last_date", nextDate)
+            }
+            writableDatabase.update("habits", values, "id = ?", arrayOf(habitId.toString()))
+        }
+    }
+
+    fun deleteHabit(habitId: Long) {
+        writableDatabase.delete("habits", "id = ?", arrayOf(habitId.toString()))
+    }
+
     fun getTrainingPairs(): List<Pair<String, String>> {
         val sessions = listSessions()
         val pairs = mutableListOf<Pair<String, String>>()
@@ -630,6 +854,6 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_assistant.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

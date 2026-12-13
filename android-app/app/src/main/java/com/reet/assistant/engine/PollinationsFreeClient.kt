@@ -45,7 +45,11 @@ internal object OpenAiSseParser {
         return msgContent?.takeIf { it.isNotEmpty() }
     }
 
-    fun parseRateLimitMessage(rawBody: String, httpCode: Int): String {
+    fun parseRateLimitMessage(
+        rawBody: String,
+        httpCode: Int,
+        providerLabel: String = "Free AI",
+    ): String {
         val root = MiniJson.parse(rawBody.trim()) as? Map<*, *>
         val errorObj = root?.get("error") as? Map<*, *>
         val code = errorObj?.get("code") as? String
@@ -54,13 +58,16 @@ internal object OpenAiSseParser {
         val retryMatch = RETRY_SECONDS_REGEX.find(serverMessage)
         val waitHint = retryMatch?.groupValues?.getOrNull(1)?.let { "${it}s" }
 
-        if (httpCode == 402 || httpCode == 429 || code == "FREE_LIMIT") {
+        if (httpCode == 402 || code == "FREE_LIMIT") {
             val waitPart = if (waitHint != null) "Please wait $waitHint and try again" else "Please wait ~45s and try again"
-            return "Free AI cooldown (1 reply / 45s per IP). $waitPart — or add a free Gemini API Key in Settings for faster replies, Vision & Plugins."
+            return "Free AI cooldown (1 reply / 45s per IP). $waitPart — or add a free Groq / Gemini API Key in Settings for instant replies."
+        }
+        if (httpCode == 429) {
+            return "$providerLabel rate limit reached. ${serverMessage.ifBlank { "Please retry shortly." }}"
         }
 
         val detail = serverMessage.ifBlank { rawBody.trim() }.take(220)
-        return "Free AI error ($httpCode): ${detail.ifBlank { "Request failed" }}"
+        return "$providerLabel error ($httpCode): ${detail.ifBlank { "Request failed" }}"
     }
 
     private class MiniJson(private val src: String) {
@@ -203,10 +210,57 @@ internal object OpenAiSseParser {
 }
 
 object PollinationsFreeClient {
-    private const val ENDPOINT_URL = "https://text.pollinations.ai/openai"
+    private const val POLLINATIONS_ENDPOINT_URL = "https://text.pollinations.ai/openai"
+    private const val GROQ_ENDPOINT_URL = "https://api.groq.com/openai/v1/chat/completions"
     const val DEFAULT_FREE_MODEL = "openai-fast"
+    const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
     suspend fun generateStreamingChat(
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        memoryContext: String,
+        userMessage: String,
+        onPartialText: (suspend (String) -> Unit)? = null,
+    ): GeminiTurnResult.FinalText = streamOpenAiChat(
+        endpointUrl = POLLINATIONS_ENDPOINT_URL,
+        modelName = DEFAULT_FREE_MODEL,
+        apiKey = null,
+        includePrivateFlag = true,
+        providerLabel = "Free AI",
+        systemPrompt = systemPrompt,
+        history = history,
+        memoryContext = memoryContext,
+        userMessage = userMessage,
+        onPartialText = onPartialText,
+    )
+
+    suspend fun generateGroqChat(
+        apiKey: String,
+        modelName: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        memoryContext: String,
+        userMessage: String,
+        onPartialText: (suspend (String) -> Unit)? = null,
+    ): GeminiTurnResult.FinalText = streamOpenAiChat(
+        endpointUrl = GROQ_ENDPOINT_URL,
+        modelName = modelName.trim().ifBlank { DEFAULT_GROQ_MODEL },
+        apiKey = apiKey,
+        includePrivateFlag = false,
+        providerLabel = "Groq AI",
+        systemPrompt = systemPrompt,
+        history = history,
+        memoryContext = memoryContext,
+        userMessage = userMessage,
+        onPartialText = onPartialText,
+    )
+
+    private suspend fun streamOpenAiChat(
+        endpointUrl: String,
+        modelName: String,
+        apiKey: String?,
+        includePrivateFlag: Boolean,
+        providerLabel: String,
         systemPrompt: String,
         history: List<ChatMessage>,
         memoryContext: String,
@@ -247,13 +301,15 @@ object PollinationsFreeClient {
         )
 
         val payload = JSONObject().apply {
-            put("model", DEFAULT_FREE_MODEL)
+            put("model", modelName)
             put("messages", messages)
             put("stream", true)
-            put("private", true)
+            if (includePrivateFlag) {
+                put("private", true)
+            }
         }
 
-        val conn = (URL(ENDPOINT_URL).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
             readTimeout = 60_000
@@ -261,6 +317,9 @@ object PollinationsFreeClient {
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("User-Agent", "Reet-AI-Android/1.0")
+            if (!apiKey.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+            }
         }
 
         try {
@@ -273,7 +332,9 @@ object PollinationsFreeClient {
                 val errText = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: ""
-                throw IllegalStateException(OpenAiSseParser.parseRateLimitMessage(errText, code))
+                throw IllegalStateException(
+                    OpenAiSseParser.parseRateLimitMessage(errText, code, providerLabel)
+                )
             }
 
             val fullText = StringBuilder()
@@ -291,7 +352,7 @@ object PollinationsFreeClient {
 
             val reply = fullText.toString().trim()
             if (reply.isEmpty()) {
-                throw IllegalStateException("Free AI returned an empty response. Please try again.")
+                throw IllegalStateException("$providerLabel returned an empty response. Please try again.")
             }
 
             GeminiTurnResult.FinalText(
