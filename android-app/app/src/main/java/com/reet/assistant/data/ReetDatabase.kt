@@ -274,6 +274,48 @@ class ReetDatabase(context: Context) :
         return pairs
     }
 
+    fun importBackup(payload: BackupPayload): Pair<Int, Int> {
+        var addedMemories = 0
+        var addedSessions = 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (mem in payload.memories) {
+                if (saveMemory(mem.fact, mem.keywords, mem.source)) {
+                    addedMemories++
+                }
+            }
+            for (session in payload.sessions) {
+                val sValues = ContentValues().apply {
+                    put("title", session.title)
+                    put("created_at", session.createdAt)
+                    put("updated_at", session.updatedAt)
+                    put("is_pinned", if (session.isPinned) 1 else 0)
+                }
+                val newSessionId = db.insert("sessions", null, sValues)
+                if (newSessionId != -1L) {
+                    addedSessions++
+                    for (msg in session.messages) {
+                        val mValues = ContentValues().apply {
+                            put("session_id", newSessionId)
+                            put("role", msg.role)
+                            put("content", msg.content)
+                            put("feedback", msg.feedback)
+                            put("corrected_reply", msg.correctedReply)
+                            put("response_meta", msg.responseMeta)
+                            put("created_at", msg.createdAt)
+                        }
+                        db.insert("messages", null, mValues)
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return addedMemories to addedSessions
+    }
+
     companion object {
         private const val DB_NAME = "reet_assistant.db"
         private const val DB_VERSION = 2

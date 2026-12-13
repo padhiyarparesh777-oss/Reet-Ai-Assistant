@@ -29,7 +29,7 @@ object PluginRegistry {
         PluginToolSpec(
             name = "open_app",
             category = "phone",
-            description = "Open an installed app on the phone (e.g., Instagram, WhatsApp, YouTube, Chrome, Spotify, Gmail, Maps, Camera, Settings).",
+            description = "Open an installed app on the phone (Instagram, WhatsApp, YouTube, Chrome, Spotify, Gmail, Maps, Camera, Settings).",
             requiresConfirmation = false,
             params = listOf(ToolParamSpec("app_name", "STRING", "Name of the app to open")),
         ),
@@ -39,6 +39,20 @@ object PluginRegistry {
             description = "Turn the phone flashlight torch ON or OFF.",
             requiresConfirmation = false,
             params = listOf(ToolParamSpec("enabled", "BOOLEAN", "true to turn ON, false to turn OFF")),
+        ),
+        PluginToolSpec(
+            name = "get_device_status",
+            category = "phone",
+            description = "Get live phone battery percentage, charging state, free RAM, and free internal storage.",
+            requiresConfirmation = false,
+            params = emptyList(),
+        ),
+        PluginToolSpec(
+            name = "find_contact",
+            category = "phone",
+            description = "Search saved phone contacts by name to find their phone number before calling, texting, or messaging on WhatsApp.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("name_query", "STRING", "Contact name or partial name to search")),
         ),
         PluginToolSpec(
             name = "set_alarm",
@@ -62,9 +76,29 @@ object PluginRegistry {
             ),
         ),
         PluginToolSpec(
+            name = "create_calendar_event",
+            category = "phone",
+            description = "Open Android Calendar to schedule an event or reminder.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("title", "STRING", "Event title"),
+                ToolParamSpec("hour", "INTEGER", "Start hour in 24-hour format (0-23)"),
+                ToolParamSpec("minutes", "INTEGER", "Start minutes (0-59)"),
+                ToolParamSpec("days_from_today", "INTEGER", "0 for today, 1 for tomorrow, etc.", required = false),
+                ToolParamSpec("description", "STRING", "Event notes", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "read_clipboard",
+            category = "phone",
+            description = "Read the latest text currently copied to the phone clipboard.",
+            requiresConfirmation = false,
+            params = emptyList(),
+        ),
+        PluginToolSpec(
             name = "open_settings_panel",
             category = "phone",
-            description = "Open a quick Android settings panel such as wifi, internet, volume, bluetooth, or settings.",
+            description = "Open a quick Android settings panel: wifi, internet, volume, bluetooth, or settings.",
             requiresConfirmation = false,
             params = listOf(ToolParamSpec("panel", "STRING", "Panel name: wifi, internet, volume, bluetooth, or settings")),
         ),
@@ -90,6 +124,16 @@ object PluginRegistry {
             params = listOf(
                 ToolParamSpec("phone_number", "STRING", "Recipient phone number"),
                 ToolParamSpec("message", "STRING", "SMS message text"),
+            ),
+        ),
+        PluginToolSpec(
+            name = "open_whatsapp_chat",
+            category = "phone",
+            description = "Open a WhatsApp chat with a phone number and pre-filled message.",
+            requiresConfirmation = true,
+            params = listOf(
+                ToolParamSpec("phone_number", "STRING", "Phone number with country code if possible (e.g. 9198...)"),
+                ToolParamSpec("message", "STRING", "Message text to prefill"),
             ),
         ),
     )
@@ -160,6 +204,7 @@ object PluginRegistry {
         return when (toolName) {
             "open_dialer" -> "Open Dialer for ${args["phone_number"].orEmpty()}"
             "compose_sms" -> "Compose SMS to ${args["phone_number"].orEmpty()}: \"${args["message"].orEmpty()}\""
+            "open_whatsapp_chat" -> "Open WhatsApp for ${args["phone_number"].orEmpty()}: \"${args["message"].orEmpty()}\""
             "instagram_reply_comment" -> "Reply on Instagram comment ${args["comment_id"].orEmpty()}: \"${args["message"].orEmpty()}\""
             "instagram_publish_image" -> "Publish Instagram post (${args["image_url"].orEmpty()}) with caption: \"${args["caption"].orEmpty()}\""
             else -> "Run $toolName(${args.entries.joinToString { "${it.key}=${it.value}" }})"
@@ -178,6 +223,8 @@ object PluginRegistry {
                 val on = args["enabled"]?.equals("true", ignoreCase = true) ?: true
                 PhoneControlPlugin.toggleFlashlight(context, on)
             }
+            "get_device_status" -> PhoneControlPlugin.getDeviceStatus(context)
+            "find_contact" -> PhoneControlPlugin.findContact(context, args["name_query"].orEmpty())
             "set_alarm" -> PhoneControlPlugin.setAlarm(
                 context,
                 args["hour"]?.toIntOrNull() ?: 7,
@@ -189,10 +236,24 @@ object PluginRegistry {
                 args["seconds"]?.toIntOrNull() ?: 60,
                 args["message"].orEmpty(),
             )
+            "create_calendar_event" -> PhoneControlPlugin.createCalendarEvent(
+                context,
+                args["title"].orEmpty(),
+                args["hour"]?.toIntOrNull() ?: 10,
+                args["minutes"]?.toIntOrNull() ?: 0,
+                args["days_from_today"]?.toIntOrNull() ?: 0,
+                args["description"].orEmpty(),
+            )
+            "read_clipboard" -> PhoneControlPlugin.readClipboard(context)
             "open_settings_panel" -> PhoneControlPlugin.openSettingsPanel(context, args["panel"].orEmpty())
             "open_url_or_search" -> PhoneControlPlugin.openUrlOrSearch(context, args["query_or_url"].orEmpty())
             "open_dialer" -> PhoneControlPlugin.openDialer(context, args["phone_number"].orEmpty())
             "compose_sms" -> PhoneControlPlugin.composeSms(
+                context,
+                args["phone_number"].orEmpty(),
+                args["message"].orEmpty(),
+            )
+            "open_whatsapp_chat" -> PhoneControlPlugin.openWhatsAppChat(
                 context,
                 args["phone_number"].orEmpty(),
                 args["message"].orEmpty(),

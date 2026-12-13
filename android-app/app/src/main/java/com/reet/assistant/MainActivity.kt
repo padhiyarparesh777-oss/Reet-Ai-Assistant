@@ -1,34 +1,58 @@
 package com.reet.assistant
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.reet.assistant.ui.ReetAppScreen
 import com.reet.assistant.ui.ReetTheme
 import com.reet.assistant.ui.ReetViewModel
+import com.reet.assistant.widget.ReetWidgetProvider
 import kotlinx.coroutines.launch
+import java.io.File
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val viewModel: ReetViewModel by viewModels()
     private var pendingVoiceCallback: ((String) -> Unit)? = null
+    private var pendingCameraUri: Uri? = null
 
-    private val attachFileLauncher = registerForActivityResult(
+    private val attachDocLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            viewModel.attachTextFile(uri)
+        if (uri != null) viewModel.attachDocumentUri(uri)
+    }
+
+    private val pickImageLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) viewModel.attachImageUri(uri, "gallery")
+    }
+
+    private val takePictureLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            viewModel.attachImageUri(uri, "camera")
         }
     }
 
@@ -45,6 +69,31 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private val createBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            lifecycleScope.launch {
+                val backup = viewModel.buildFullBackupJson()
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(backup.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    private val restoreBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.restoreBackupUri(uri)
+    }
+
+    private val contactsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshContactsPermission()
     }
 
     private val speechLauncher = registerForActivityResult(
@@ -69,40 +118,52 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(uiState.isAppLocked) {
+                if (uiState.isAppLocked) {
+                    launchBiometricPrompt()
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                viewModel.voiceAutoListenEvent.collect {
+                    startSpeechRecognizer { spoken ->
+                        viewModel.sendMessage(spoken)
+                    }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                if (intent?.getBooleanExtra(ReetWidgetProvider.EXTRA_START_VOICE, false) == true && !uiState.isAppLocked) {
+                    intent.removeExtra(ReetWidgetProvider.EXTRA_START_VOICE)
+                    startSpeechRecognizer { spoken ->
+                        viewModel.sendMessage(spoken)
+                    }
+                }
+            }
+
             ReetTheme {
                 ReetAppScreen(
                     state = uiState,
+                    onRequestBiometricUnlock = ::launchBiometricPrompt,
                     onActivateGeminiKey = viewModel::activateGeminiKey,
                     onSendMessage = viewModel::sendMessage,
                     onStopGenerating = viewModel::stopGenerating,
                     onRegenerateLast = viewModel::regenerateLastReply,
                     onResolvePendingAction = viewModel::resolvePendingAction,
                     onToggleSpeak = viewModel::toggleSpeakMessage,
-                    onStartVoiceInput = { callback ->
-                        pendingVoiceCallback = callback
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(
-                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                            )
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Reet...")
-                        }
-                        try {
-                            speechLauncher.launch(intent)
-                        } catch (_: Exception) {
-                            pendingVoiceCallback = null
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Voice input app not available on this device.",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                    onAttachTextFile = {
-                        attachFileLauncher.launch(arrayOf("text/*", "application/json", "*/*"))
+                    onToggleHandsFree = viewModel::toggleHandsFreeMode,
+                    onStartVoiceInput = { callback -> startSpeechRecognizer(callback) },
+                    onTakeCameraPhoto = ::launchCameraCapture,
+                    onPickGalleryImage = { pickImageLauncher.launch("image/*") },
+                    onClearImage = viewModel::clearAttachedImage,
+                    onAttachDocument = {
+                        attachDocLauncher.launch(
+                            arrayOf("application/pdf", "text/*", "application/json", "*/*")
+                        )
                     },
                     onClearAttachment = viewModel::clearAttachment,
+                    onReadClipboardPrompt = viewModel::readClipboardPrompt,
                     onNewChat = viewModel::startNewChat,
                     onSelectSession = viewModel::selectSession,
                     onTogglePinSession = viewModel::togglePinSession,
@@ -118,20 +179,79 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent.createChooser(shareIntent, "Export Chat"))
                         }
                     },
+                    onRequestContactsPermission = {
+                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    },
                     onRunQuickPhoneAction = viewModel::runQuickPhoneAction,
                     onSavePluginSettings = viewModel::savePluginSettings,
                     onTestInstagramConnection = viewModel::testInstagramConnection,
                     onAddMemory = viewModel::addManualMemory,
                     onDeleteMemory = viewModel::deleteMemory,
-                    onRateMessage = viewModel::rateMessage,
                     onExportTrainingJsonl = {
                         createJsonlLauncher.launch("reet_learned_data.jsonl")
                     },
+                    onExportFullBackup = {
+                        createBackupLauncher.launch("reet_backup.json")
+                    },
+                    onRestoreFullBackup = {
+                        restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                    },
+                    onRateMessage = viewModel::rateMessage,
                     onApplyPersona = viewModel::applyPersonaPreset,
                     onSaveSettings = viewModel::updateSettings,
                     onDismissBanner = viewModel::clearBanner,
                 )
             }
         }
+    }
+
+    private fun startSpeechRecognizer(callback: (String) -> Unit) {
+        pendingVoiceCallback = callback
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Reet...")
+        }
+        try {
+            speechLauncher.launch(intent)
+        } catch (_: Exception) {
+            pendingVoiceCallback = null
+            Toast.makeText(this, "Voice input app not available.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchCameraCapture() {
+        val dir = File(cacheDir, "captures").apply { mkdirs() }
+        val photoFile = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+        pendingCameraUri = uri
+        takePictureLauncher.launch(uri)
+    }
+
+    private fun launchBiometricPrompt() {
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            viewModel.unlockApp()
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    viewModel.unlockApp()
+                }
+            },
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock Reet AI")
+            .setSubtitle("Verify Fingerprint or Device PIN")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
     }
 }

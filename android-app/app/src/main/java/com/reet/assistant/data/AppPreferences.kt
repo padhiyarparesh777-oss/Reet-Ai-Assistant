@@ -36,6 +36,22 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ENABLE_INSTAGRAM_PLUGIN, true)
         set(value) = prefs.edit().putBoolean(KEY_ENABLE_INSTAGRAM_PLUGIN, value).apply()
 
+    var enableWebSearch: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_WEB_SEARCH, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_WEB_SEARCH, value).apply()
+
+    var handsFreeVoice: Boolean
+        get() = prefs.getBoolean(KEY_HANDS_FREE_VOICE, false)
+        set(value) = prefs.edit().putBoolean(KEY_HANDS_FREE_VOICE, value).apply()
+
+    var voiceRate: Float
+        get() = prefs.getFloat(KEY_VOICE_RATE, 1.0f)
+        set(value) = prefs.edit().putFloat(KEY_VOICE_RATE, value.coerceIn(0.75f, 1.5f)).apply()
+
+    var biometricLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)
+        set(value) = prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, value).apply()
+
     var instagramAccountId: String
         get() = prefs.getString(KEY_INSTAGRAM_ACCOUNT_ID, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_INSTAGRAM_ACCOUNT_ID, value).apply()
@@ -51,14 +67,19 @@ class AppPreferences(context: Context) {
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_ENABLE_PHONE_PLUGIN = "enable_phone_plugin"
         private const val KEY_ENABLE_INSTAGRAM_PLUGIN = "enable_instagram_plugin"
+        private const val KEY_ENABLE_WEB_SEARCH = "enable_web_search"
+        private const val KEY_HANDS_FREE_VOICE = "hands_free_voice"
+        private const val KEY_VOICE_RATE = "voice_rate"
+        private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
         private const val KEY_INSTAGRAM_ACCOUNT_ID = "instagram_account_id"
         private const val KEY_INSTAGRAM_ACCESS_TOKEN = "instagram_access_token"
 
         const val GEMINI_API_KEY_URL = "https://aistudio.google.com/apikey"
-        const val META_DEV_URL = "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login"
+        const val META_DEV_URL =
+            "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login"
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are Reet, a helpful, concise, and friendly personal AI assistant on Android. Match the user's language (English or Hinglish), use remembered personal facts naturally, and call available phone or Instagram plugins when the user asks you to perform a device or Instagram action."
+            "You are Reet, a helpful, concise, and friendly personal AI assistant on Android. Match the user's language (English or Hinglish), use remembered personal facts naturally, and call available phone, web search, or Instagram plugins when helpful."
 
         val GEMINI_MODEL_CHOICES = listOf(
             GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash (Fast)"),

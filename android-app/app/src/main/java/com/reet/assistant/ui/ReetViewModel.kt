@@ -1,13 +1,20 @@
 package com.reet.assistant.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.reet.assistant.data.AppPreferences
+import com.reet.assistant.data.AttachedDocument
+import com.reet.assistant.data.AttachedImage
+import com.reet.assistant.data.BackupManager
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
+import com.reet.assistant.data.DocumentChunker
+import com.reet.assistant.data.DocumentProcessor
 import com.reet.assistant.data.MemoryEngine
 import com.reet.assistant.data.MemoryEntry
 import com.reet.assistant.data.MemoryItem
@@ -17,6 +24,7 @@ import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
 import com.reet.assistant.engine.GeminiTurnResult
 import com.reet.assistant.engine.VoiceHelper
+import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.InstagramPlugin
 import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PhoneControlPlugin
@@ -25,19 +33,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-
-data class AttachedDocument(
-    val name: String,
-    val excerpt: String,
-    val originalBytes: Long,
-)
 
 private data class PendingTurnContext(
     val sessionId: Long,
@@ -50,10 +55,12 @@ data class ReetUiState(
     val sessions: List<ChatSession> = emptyList(),
     val currentSessionId: Long = 0L,
     val messages: List<ChatMessage> = emptyList(),
+    val citationsByMessage: Map<Long, List<WebCitation>> = emptyMap(),
     val memories: List<MemoryItem> = emptyList(),
     val isGenerating: Boolean = false,
     val speakingMessageId: Long? = null,
     val attachedDoc: AttachedDocument? = null,
+    val attachedImage: AttachedImage? = null,
     val pendingAction: PendingPluginAction? = null,
     val statusBanner: String? = null,
     val geminiApiKey: String = "",
@@ -61,6 +68,12 @@ data class ReetUiState(
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
     val enablePhonePlugin: Boolean = true,
     val enableInstagramPlugin: Boolean = true,
+    val enableWebSearch: Boolean = true,
+    val handsFreeVoice: Boolean = false,
+    val voiceRate: Float = 1.0f,
+    val biometricLockEnabled: Boolean = false,
+    val isAppLocked: Boolean = false,
+    val contactsPermissionGranted: Boolean = false,
     val instagramAccountId: String = "",
     val instagramAccessToken: String = "",
     val trainingPairsCount: Int = 0,
@@ -72,11 +85,23 @@ data class ReetUiState(
 class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private val db = ReetDatabase(application)
     private val prefs = AppPreferences(application)
-    private val voiceHelper = VoiceHelper(application) { isSpeaking ->
-        if (!isSpeaking) {
-            _uiState.update { it.copy(speakingMessageId = null) }
-        }
-    }
+
+    private val _voiceAutoListenEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val voiceAutoListenEvent: SharedFlow<Unit> = _voiceAutoListenEvent.asSharedFlow()
+
+    private val voiceHelper = VoiceHelper(
+        context = application,
+        onSpeakingStateChanged = { isSpeaking ->
+            if (!isSpeaking) {
+                _uiState.update { it.copy(speakingMessageId = null) }
+            }
+        },
+        onSpeakingFinished = {
+            if (prefs.handsFreeVoice && !_uiState.value.isGenerating && _uiState.value.pendingAction == null) {
+                _voiceAutoListenEvent.tryEmit(Unit)
+            }
+        },
+    )
 
     private val _uiState = MutableStateFlow(ReetUiState())
     val uiState: StateFlow<ReetUiState> = _uiState.asStateFlow()
@@ -100,6 +125,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val messages = db.getMessages(activeId)
         val memories = db.listMemories()
         val pairsCount = db.getTrainingPairs().size
+        val hasContacts = ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
 
         _uiState.update {
             it.copy(
@@ -112,11 +141,34 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 systemPrompt = prefs.systemPrompt,
                 enablePhonePlugin = prefs.enablePhonePlugin,
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
+                enableWebSearch = prefs.enableWebSearch,
+                handsFreeVoice = prefs.handsFreeVoice,
+                voiceRate = prefs.voiceRate,
+                biometricLockEnabled = prefs.biometricLockEnabled,
+                isAppLocked = prefs.biometricLockEnabled,
+                contactsPermissionGranted = hasContacts,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
                 trainingPairsCount = pairsCount,
             )
         }
+    }
+
+    fun refreshContactsPermission() {
+        val granted = ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
+        _uiState.update {
+            it.copy(
+                contactsPermissionGranted = granted,
+                statusBanner = if (granted) "Contacts access granted! Now say 'Paresh ko call lagao'." else it.statusBanner,
+            )
+        }
+    }
+
+    fun unlockApp() {
+        _uiState.update { it.copy(isAppLocked = false) }
     }
 
     fun clearBanner() {
@@ -179,23 +231,31 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     db.createSession("New Chat")
                 }
             }
-            loadInitialData()
+            val sessions = withContext(Dispatchers.IO) { db.listSessions() }
+            val activeId = sessions.first().id
+            val msgs = withContext(Dispatchers.IO) { db.getMessages(activeId) }
+            _uiState.update {
+                it.copy(sessions = sessions, currentSessionId = activeId, messages = msgs)
+            }
         }
     }
 
-    fun attachTextFile(uri: Uri) {
+    fun attachDocumentUri(uri: Uri) {
         viewModelScope.launch {
+            _uiState.update { it.copy(statusBanner = "Reading document...") }
             try {
-                val doc = withContext(Dispatchers.IO) { readAttachedTextDocument(uri) }
+                val doc = withContext(Dispatchers.IO) {
+                    DocumentProcessor.readDocumentFromUri(getApplication(), uri)
+                }
                 _uiState.update {
                     it.copy(
                         attachedDoc = doc,
-                        statusBanner = "Attached ${doc.name} for Q&A.",
+                        statusBanner = "Attached ${doc.name} (${doc.chunks.size} sections ready).",
                     )
                 }
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(statusBanner = e.message ?: "Unable to read attached file.")
+                    it.copy(statusBanner = e.message ?: "Unable to read document.")
                 }
             }
         }
@@ -205,40 +265,38 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(attachedDoc = null) }
     }
 
-    private fun readAttachedTextDocument(uri: Uri): AttachedDocument {
-        val resolver = getApplication<Application>().contentResolver
-        var fileName = "attachment.txt"
-        var fileSize = 0L
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    fileName = cursor.getString(0) ?: fileName
-                    fileSize = cursor.getLong(1)
+    fun attachImageUri(uri: Uri, prefix: String = "photo") {
+        viewModelScope.launch {
+            try {
+                val img = withContext(Dispatchers.IO) {
+                    DocumentProcessor.compressImageFromUri(getApplication(), uri, prefix)
+                }
+                _uiState.update {
+                    it.copy(
+                        attachedImage = img,
+                        statusBanner = "Photo ready (${img.sizeKb} KB). Ask Reet anything about it!",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(statusBanner = e.message ?: "Unable to process image.")
                 }
             }
-
-        if (fileName.endsWith(".pdf", ignoreCase = true)) {
-            throw IllegalArgumentException(
-                "Scanned/binary PDF direct text extraction is not supported yet — attach .txt, .md, .csv, .json, or code files."
-            )
         }
+    }
 
-        val bytes = resolver.openInputStream(uri)?.use { input ->
-            val maxRead = 32 * 1024
-            val buffer = ByteArray(maxRead)
-            val read = input.read(buffer)
-            if (read <= 0) ByteArray(0) else buffer.copyOf(read)
-        } ?: throw IllegalStateException("Could not open selected file.")
+    fun clearAttachedImage() {
+        _uiState.update { it.copy(attachedImage = null) }
+    }
 
-        val text = bytes.toString(Charsets.UTF_8).trim()
-        if (text.isEmpty()) {
-            throw IllegalArgumentException("Selected file is empty.")
+    fun readClipboardPrompt(): String {
+        val text = PhoneControlPlugin.readClipboard(getApplication())
+        return if (text.startsWith("Clipboard is") || text.startsWith("Clipboard has")) {
+            _uiState.update { it.copy(statusBanner = text) }
+            ""
+        } else {
+            "Is text ko summarize/explain karo:\n$text"
         }
-        return AttachedDocument(
-            name = fileName,
-            excerpt = text.take(4000),
-            originalBytes = if (fileSize > 0) fileSize else bytes.size.toLong(),
-        )
     }
 
     fun activateGeminiKey(apiKey: String) {
@@ -251,33 +309,65 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 geminiApiKey = clean,
-                statusBanner = "Gemini AI & Plugins activated! Ask Reet anything.",
+                statusBanner = "Gemini AI, Vision, Web Search & Plugins activated!",
+            )
+        }
+    }
+
+    fun toggleHandsFreeMode() {
+        val next = !_uiState.value.handsFreeVoice
+        prefs.handsFreeVoice = next
+        if (!next) voiceHelper.stop()
+        _uiState.update {
+            it.copy(
+                handsFreeVoice = next,
+                statusBanner = if (next) {
+                    "Hands-Free Voice Mode ON — replies will speak & auto-listen."
+                } else {
+                    "Hands-Free Voice Mode OFF."
+                },
             )
         }
     }
 
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        val attached = _uiState.value.attachedDoc
-        if ((text.isEmpty() && attached == null) || _uiState.value.isGenerating) return
+        val attachedDoc = _uiState.value.attachedDoc
+        val attachedImg = _uiState.value.attachedImage
+        if ((text.isEmpty() && attachedDoc == null && attachedImg == null) || _uiState.value.isGenerating) {
+            return
+        }
 
-        val displayUserText = if (attached != null) {
-            val promptPart = text.ifEmpty { "Summarize and explain this file." }
-            "[File: ${attached.name}]\n$promptPart"
-        } else {
-            text
+        val defaultPrompt = when {
+            attachedImg != null -> "Analyze this image clearly and helpfully."
+            attachedDoc != null -> "Summarize and explain the key points from this document."
+            else -> ""
         }
-        val modelUserPrompt = if (attached != null) {
-            val promptPart = text.ifEmpty { "Summarize and explain this file." }
-            "Attached file (${attached.name}):\n```\n${attached.excerpt}\n```\n\nUser request: $promptPart"
-        } else {
-            text
+        val effectiveQuestion = text.ifEmpty { defaultPrompt }
+
+        val prefixTags = buildList {
+            if (attachedImg != null) add("[Photo: ${attachedImg.name}]")
+            if (attachedDoc != null) add("[Doc: ${attachedDoc.name}]")
         }
-        _uiState.update { it.copy(attachedDoc = null) }
+        val displayUserText = if (prefixTags.isNotEmpty()) {
+            "${prefixTags.joinToString(" ")}\n$effectiveQuestion"
+        } else {
+            effectiveQuestion
+        }
+
+        val modelUserPrompt = if (attachedDoc != null) {
+            val topChunks = DocumentChunker.retrieveTopChunks(effectiveQuestion, attachedDoc.chunks, limit = 4)
+            "Document (${attachedDoc.name}) relevant excerpts:\n```\n${topChunks.joinToString("\n---\n")}\n```\n\nUser request: $effectiveQuestion"
+        } else {
+            effectiveQuestion
+        }
+
+        _uiState.update { it.copy(attachedDoc = null, attachedImage = null) }
 
         executePromptTurn(
             displayUserText = displayUserText,
             modelUserText = modelUserPrompt,
+            attachedImage = attachedImg,
             addUserMessageToDb = true,
         )
     }
@@ -298,6 +388,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             executePromptTurn(
                 displayUserText = userMsg.content,
                 modelUserText = userMsg.content,
+                attachedImage = null,
                 addUserMessageToDb = false,
             )
         }
@@ -306,6 +397,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private fun executePromptTurn(
         displayUserText: String,
         modelUserText: String,
+        attachedImage: AttachedImage?,
         addUserMessageToDb: Boolean,
     ) {
         val stateSnapshot = _uiState.value
@@ -385,14 +477,16 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     history = historyBeforeSend,
                     memoryContext = memoryContext,
                     userMessage = modelUserText,
+                    attachedImage = attachedImage,
                     activeTools = activeTools,
+                    enableWebSearch = stateSnapshot.enableWebSearch,
                 )
                 handleTurnResult(sessionId, assistantMsgId, startedAt, stateSnapshot.geminiModel, turnResult)
             } catch (_: CancellationException) {
-                finishAssistantMessage(sessionId, assistantMsgId, "(Stopped)", "Stopped")
+                finishAssistantMessage(sessionId, assistantMsgId, "(Stopped)", "Stopped", emptyList())
             } catch (e: Exception) {
                 val errText = "Gemini error: ${e.message ?: "Request failed"}"
-                finishAssistantMessage(sessionId, assistantMsgId, errText, "Error")
+                finishAssistantMessage(sessionId, assistantMsgId, errText, "Error", emptyList())
             }
         }
     }
@@ -419,6 +513,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     pendingAction = pendingCtx.result.pendingAction,
                     approved = approved,
                     activeTools = activeTools,
+                    enableWebSearch = stateSnapshot.enableWebSearch,
                     toolsUsedSoFar = pendingCtx.result.toolsUsedSoFar,
                 )
                 handleTurnResult(
@@ -429,13 +524,14 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     nextResult,
                 )
             } catch (_: CancellationException) {
-                finishAssistantMessage(pendingCtx.sessionId, pendingCtx.assistantMsgId, "(Stopped)", "Stopped")
+                finishAssistantMessage(pendingCtx.sessionId, pendingCtx.assistantMsgId, "(Stopped)", "Stopped", emptyList())
             } catch (e: Exception) {
                 finishAssistantMessage(
                     pendingCtx.sessionId,
                     pendingCtx.assistantMsgId,
                     "Plugin error: ${e.message ?: "Failed"}",
                     "Error",
+                    emptyList(),
                 )
             }
         }
@@ -453,6 +549,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 val sec = (System.currentTimeMillis() - startedAt) / 1000.0
                 val toolsSuffix = if (result.toolsUsed.isNotEmpty()) {
                     " • ${result.toolsUsed.distinct().joinToString(", ")}"
+                } else if (result.citations.isNotEmpty()) {
+                    " • Web"
                 } else {
                     ""
                 }
@@ -461,7 +559,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     messageId = assistantMsgId,
                     content = result.text,
                     meta = "%.1fs • %s%s".format(sec, geminiModel, toolsSuffix),
+                    citations = result.citations,
                 )
+                if (_uiState.value.handsFreeVoice) {
+                    _uiState.update { it.copy(speakingMessageId = assistantMsgId) }
+                    voiceHelper.speak(result.text, prefs.voiceRate)
+                }
             }
             is GeminiTurnResult.NeedsConfirmation -> {
                 pendingTurnContext = PendingTurnContext(
@@ -485,21 +588,33 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         messageId: Long,
         content: String,
         meta: String,
+        citations: List<WebCitation>,
     ) {
         val clean = content.trim()
         val latest = withContext(NonCancellable + Dispatchers.IO) {
             db.updateMessageContent(messageId, clean, meta)
             db.getMessages(sessionId)
         }
-        _uiState.update {
-            it.copy(messages = latest, isGenerating = false, pendingAction = null)
+        _uiState.update { state ->
+            val updatedCitations = if (citations.isNotEmpty()) {
+                state.citationsByMessage + (messageId to citations)
+            } else {
+                state.citationsByMessage
+            }
+            state.copy(
+                messages = latest,
+                citationsByMessage = updatedCitations,
+                isGenerating = false,
+                pendingAction = null,
+            )
         }
     }
 
     fun stopGenerating() {
         generationJob?.cancel()
         pendingTurnContext = null
-        _uiState.update { it.copy(isGenerating = false, pendingAction = null) }
+        voiceHelper.stop()
+        _uiState.update { it.copy(isGenerating = false, pendingAction = null, speakingMessageId = null) }
     }
 
     fun toggleSpeakMessage(message: ChatMessage) {
@@ -508,7 +623,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(speakingMessageId = null) }
         } else {
             _uiState.update { it.copy(speakingMessageId = message.id) }
-            voiceHelper.speak(message.content)
+            voiceHelper.speak(message.content, prefs.voiceRate)
         }
     }
 
@@ -517,6 +632,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val result = when (actionKey) {
                 "flash_on" -> PhoneControlPlugin.toggleFlashlight(getApplication(), true)
                 "flash_off" -> PhoneControlPlugin.toggleFlashlight(getApplication(), false)
+                "status" -> PhoneControlPlugin.getDeviceStatus(getApplication())
                 "wifi" -> PhoneControlPlugin.openSettingsPanel(getApplication(), "wifi")
                 "instagram" -> PhoneControlPlugin.openApp(getApplication(), "instagram")
                 else -> "Unknown test action"
@@ -530,11 +646,13 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     fun savePluginSettings(
         enablePhone: Boolean,
         enableInstagram: Boolean,
+        enableWebSearch: Boolean,
         igAccountId: String,
         igAccessToken: String,
     ) {
         prefs.enablePhonePlugin = enablePhone
         prefs.enableInstagramPlugin = enableInstagram
+        prefs.enableWebSearch = enableWebSearch
         prefs.instagramAccountId = igAccountId.trim()
         prefs.instagramAccessToken = igAccessToken.trim()
 
@@ -542,6 +660,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 enablePhonePlugin = prefs.enablePhonePlugin,
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
+                enableWebSearch = prefs.enableWebSearch,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
                 statusBanner = "Plugin settings saved!",
@@ -633,21 +752,26 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         systemPrompt: String,
         geminiApiKey: String,
         geminiModel: String,
+        handsFree: Boolean,
+        voiceRate: Float,
+        biometricLock: Boolean,
     ) {
         prefs.systemPrompt = systemPrompt.trim().ifBlank { AppPreferences.DEFAULT_SYSTEM_PROMPT }
         prefs.geminiApiKey = geminiApiKey.trim()
         prefs.geminiModel = geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
+        prefs.handsFreeVoice = handsFree
+        prefs.voiceRate = voiceRate
+        prefs.biometricLockEnabled = biometricLock
 
         _uiState.update {
             it.copy(
                 systemPrompt = prefs.systemPrompt,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
-                statusBanner = if (prefs.geminiApiKey.isNotBlank()) {
-                    "Settings saved — ${prefs.geminiModel} ready!"
-                } else {
-                    "Settings saved."
-                },
+                handsFreeVoice = prefs.handsFreeVoice,
+                voiceRate = prefs.voiceRate,
+                biometricLockEnabled = prefs.biometricLockEnabled,
+                statusBanner = "Settings saved!",
             )
         }
     }
@@ -655,6 +779,43 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun buildExportJsonl(): String = withContext(Dispatchers.IO) {
         val pairs = db.getTrainingPairs()
         TrainingExporter.buildTrainingJsonl(prefs.systemPrompt, pairs)
+    }
+
+    suspend fun buildFullBackupJson(): String = withContext(Dispatchers.IO) {
+        val sessions = db.listSessions()
+        val withMessages = sessions.map { it to db.getMessages(it.id) }
+        val memories = db.listMemories()
+        BackupManager.buildBackupJson(prefs.systemPrompt, memories, withMessages)
+    }
+
+    fun restoreBackupUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                        it.bufferedReader().readText()
+                    } ?: throw IllegalStateException("Could not open backup file.")
+                }
+                val payload = BackupManager.parseBackupJson(raw)
+                val (memCount, sessionCount) = withContext(Dispatchers.IO) {
+                    db.importBackup(payload)
+                }
+                if (!payload.systemPrompt.isNullOrBlank()) {
+                    prefs.systemPrompt = payload.systemPrompt
+                }
+                loadInitialData()
+                _uiState.update {
+                    it.copy(
+                        isAppLocked = false,
+                        statusBanner = "Restored $sessionCount chat(s) & $memCount new memories!",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(statusBanner = "Restore failed: ${e.message ?: "Invalid backup"}")
+                }
+            }
+        }
     }
 
     fun buildSessionMarkdownExport(): String {

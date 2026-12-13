@@ -6,6 +6,8 @@ activity = "1.12.2"
 core-ktx = "1.17.0"
 lifecycle = "2.10.0"
 compose-bom = "2025.12.00"
+biometric = "1.4.0"
+pdfbox = "2.0.27.0"
 
 junit = "4.13.2"
 
@@ -19,6 +21,8 @@ androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = 
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activity" }
 androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfbox" }
 
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
