@@ -10,6 +10,7 @@ data class ChatSession(
     val title: String,
     val createdAt: Long,
     val updatedAt: Long,
+    val isPinned: Boolean = false,
 )
 
 data class ChatMessage(
@@ -17,8 +18,9 @@ data class ChatMessage(
     val sessionId: Long,
     val role: String,
     val content: String,
-    val feedback: Int = 0, // 0 = neutral, 1 = liked, -1 = disliked
+    val feedback: Int = 0,
     val correctedReply: String? = null,
+    val responseMeta: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -45,7 +47,8 @@ class ReetDatabase(context: Context) :
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                is_pinned INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -58,6 +61,7 @@ class ReetDatabase(context: Context) :
                 content TEXT NOT NULL,
                 feedback INTEGER NOT NULL DEFAULT 0,
                 corrected_reply TEXT,
+                response_meta TEXT,
                 created_at INTEGER NOT NULL,
                 FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
             )
@@ -76,7 +80,12 @@ class ReetDatabase(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN response_meta TEXT")
+        }
+    }
 
     fun createSession(title: String = "New Chat"): Long {
         val now = System.currentTimeMillis()
@@ -84,6 +93,7 @@ class ReetDatabase(context: Context) :
             put("title", title)
             put("created_at", now)
             put("updated_at", now)
+            put("is_pinned", 0)
         }
         return writableDatabase.insert("sessions", null, values)
     }
@@ -91,7 +101,7 @@ class ReetDatabase(context: Context) :
     fun listSessions(): List<ChatSession> {
         val result = mutableListOf<ChatSession>()
         readableDatabase.rawQuery(
-            "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC",
+            "SELECT id, title, created_at, updated_at, is_pinned FROM sessions ORDER BY is_pinned DESC, updated_at DESC",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -101,6 +111,7 @@ class ReetDatabase(context: Context) :
                         title = cursor.getString(1),
                         createdAt = cursor.getLong(2),
                         updatedAt = cursor.getLong(3),
+                        isPinned = cursor.getInt(4) == 1,
                     )
                 )
             }
@@ -116,17 +127,25 @@ class ReetDatabase(context: Context) :
         writableDatabase.update("sessions", values, "id = ?", arrayOf(sessionId.toString()))
     }
 
+    fun togglePinSession(sessionId: Long, pinned: Boolean) {
+        val values = ContentValues().apply {
+            put("is_pinned", if (pinned) 1 else 0)
+        }
+        writableDatabase.update("sessions", values, "id = ?", arrayOf(sessionId.toString()))
+    }
+
     fun deleteSession(sessionId: Long) {
         writableDatabase.delete("sessions", "id = ?", arrayOf(sessionId.toString()))
     }
 
-    fun addMessage(sessionId: Long, role: String, content: String): Long {
+    fun addMessage(sessionId: Long, role: String, content: String, responseMeta: String? = null): Long {
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("session_id", sessionId)
             put("role", role)
             put("content", content)
             put("feedback", 0)
+            put("response_meta", responseMeta)
             put("created_at", now)
         }
         val id = writableDatabase.insert("messages", null, values)
@@ -135,9 +154,18 @@ class ReetDatabase(context: Context) :
         return id
     }
 
-    fun updateMessageContent(messageId: Long, content: String) {
-        val values = ContentValues().apply { put("content", content) }
+    fun updateMessageContent(messageId: Long, content: String, responseMeta: String? = null) {
+        val values = ContentValues().apply {
+            put("content", content)
+            if (responseMeta != null) {
+                put("response_meta", responseMeta)
+            }
+        }
         writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString()))
+    }
+
+    fun deleteMessage(messageId: Long) {
+        writableDatabase.delete("messages", "id = ?", arrayOf(messageId.toString()))
     }
 
     fun setMessageFeedback(messageId: Long, feedback: Int, correctedReply: String? = null) {
@@ -154,7 +182,7 @@ class ReetDatabase(context: Context) :
         val result = mutableListOf<ChatMessage>()
         readableDatabase.rawQuery(
             """
-            SELECT id, session_id, role, content, feedback, corrected_reply, created_at
+            SELECT id, session_id, role, content, feedback, corrected_reply, response_meta, created_at
             FROM messages WHERE session_id = ? ORDER BY id ASC
             """.trimIndent(),
             arrayOf(sessionId.toString())
@@ -168,7 +196,8 @@ class ReetDatabase(context: Context) :
                         content = cursor.getString(3),
                         feedback = cursor.getInt(4),
                         correctedReply = cursor.getString(5),
-                        createdAt = cursor.getLong(6),
+                        responseMeta = cursor.getString(6),
+                        createdAt = cursor.getLong(7),
                     )
                 )
             }
@@ -247,6 +276,6 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_assistant.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

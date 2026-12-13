@@ -2,6 +2,7 @@ package com.reet.assistant.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.reet.assistant.data.AppPreferences
@@ -10,6 +11,7 @@ import com.reet.assistant.data.ChatSession
 import com.reet.assistant.data.MemoryEngine
 import com.reet.assistant.data.MemoryEntry
 import com.reet.assistant.data.MemoryItem
+import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.ReetDatabase
 import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
@@ -17,8 +19,11 @@ import com.reet.assistant.engine.ModelDownloader
 import com.reet.assistant.engine.ModelPreset
 import com.reet.assistant.engine.ModelPresets
 import com.reet.assistant.engine.OfflineLlmEngine
+import com.reet.assistant.engine.VoiceHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +31,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+data class AttachedDocument(
+    val name: String,
+    val excerpt: String,
+    val originalBytes: Long,
+)
 
 data class ReetUiState(
     val sessions: List<ChatSession> = emptyList(),
@@ -37,6 +48,8 @@ data class ReetUiState(
     val isModelLoaded: Boolean = false,
     val isModelLoading: Boolean = false,
     val isGenerating: Boolean = false,
+    val speakingMessageId: Long? = null,
+    val attachedDoc: AttachedDocument? = null,
     val downloadProgress: Float? = null,
     val downloadLabel: String? = null,
     val statusBanner: String? = null,
@@ -51,6 +64,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private val db = ReetDatabase(application)
     private val prefs = AppPreferences(application)
     private val offlineEngine = OfflineLlmEngine(application)
+    private val voiceHelper = VoiceHelper(application) { isSpeaking ->
+        if (!isSpeaking) {
+            _uiState.update { it.copy(speakingMessageId = null) }
+        }
+    }
 
     private val _uiState = MutableStateFlow(ReetUiState())
     val uiState: StateFlow<ReetUiState> = _uiState.asStateFlow()
@@ -135,6 +153,24 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun togglePinSession(sessionId: Long, currentlyPinned: Boolean) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { db.togglePinSession(sessionId, !currentlyPinned) }
+            val sessions = withContext(Dispatchers.IO) { db.listSessions() }
+            _uiState.update { it.copy(sessions = sessions) }
+        }
+    }
+
+    fun renameSession(sessionId: Long, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { db.updateSessionTitle(sessionId, clean) }
+            val sessions = withContext(Dispatchers.IO) { db.listSessions() }
+            _uiState.update { it.copy(sessions = sessions) }
+        }
+    }
+
     fun deleteSession(sessionId: Long) {
         if (_uiState.value.isGenerating) return
         viewModelScope.launch {
@@ -154,6 +190,62 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isModelLoaded && path.isNotBlank() && File(path).exists()) {
             loadOfflineModel(path, showFailureBanner = false)
         }
+    }
+
+    fun attachTextFile(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val doc = withContext(Dispatchers.IO) { readAttachedTextDocument(uri) }
+                _uiState.update {
+                    it.copy(
+                        attachedDoc = doc,
+                        statusBanner = "Attached ${doc.name} for Q&A.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(statusBanner = e.message ?: "Unable to read attached file.")
+                }
+            }
+        }
+    }
+
+    fun clearAttachment() {
+        _uiState.update { it.copy(attachedDoc = null) }
+    }
+
+    private fun readAttachedTextDocument(uri: Uri): AttachedDocument {
+        val resolver = getApplication<Application>().contentResolver
+        var fileName = "attachment.txt"
+        var fileSize = 0L
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    fileName = cursor.getString(0) ?: fileName
+                    fileSize = cursor.getLong(1)
+                }
+            }
+
+        if (fileName.endsWith(".pdf", ignoreCase = true)) {
+            throw IllegalArgumentException("Scanned/binary PDF direct text extraction is not supported yet — attach .txt, .md, .csv, .json, or code files.")
+        }
+
+        val bytes = resolver.openInputStream(uri)?.use { input ->
+            val maxRead = 32 * 1024
+            val buffer = ByteArray(maxRead)
+            val read = input.read(buffer)
+            if (read <= 0) ByteArray(0) else buffer.copyOf(read)
+        } ?: throw IllegalStateException("Could not open selected file.")
+
+        val text = bytes.toString(Charsets.UTF_8).trim()
+        if (text.isEmpty()) {
+            throw IllegalArgumentException("Selected file is empty.")
+        }
+        return AttachedDocument(
+            name = fileName,
+            excerpt = text.take(2800),
+            originalBytes = if (fileSize > 0) fileSize else bytes.size.toLong(),
+        )
     }
 
     fun importModelUri(uri: Uri) {
@@ -268,7 +360,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelDownload() {
         downloadJob?.cancel()
-        _uiState.update { it.copy(downloadProgress = null, downloadLabel = null, statusBanner = "Download cancelled.") }
+        _uiState.update {
+            it.copy(downloadProgress = null, downloadLabel = null, statusBanner = "Download cancelled.")
+        }
     }
 
     private suspend fun loadOfflineModel(modelPath: String, showFailureBanner: Boolean) {
@@ -305,40 +399,93 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        if (text.isEmpty() || _uiState.value.isGenerating) return
+        val attached = _uiState.value.attachedDoc
+        if ((text.isEmpty() && attached == null) || _uiState.value.isGenerating) return
 
+        val displayUserText = if (attached != null) {
+            val promptPart = text.ifEmpty { "Summarize and explain this file." }
+            "[File: ${attached.name}]\n$promptPart"
+        } else {
+            text
+        }
+        val modelUserPrompt = if (attached != null) {
+            val promptPart = text.ifEmpty { "Summarize and explain this file." }
+            "Attached file (${attached.name}):\n```\n${attached.excerpt}\n```\n\nUser request: $promptPart"
+        } else {
+            text
+        }
+        _uiState.update { it.copy(attachedDoc = null) }
+
+        executePromptTurn(
+            displayUserText = displayUserText,
+            modelUserText = modelUserPrompt,
+            addUserMessageToDb = true,
+        )
+    }
+
+    fun regenerateLastReply() {
+        if (_uiState.value.isGenerating) return
+        val msgs = _uiState.value.messages
+        val lastMsg = msgs.lastOrNull() ?: return
+        if (lastMsg.role != "assistant") return
+        val userMsg = msgs.dropLast(1).lastOrNull { it.role == "user" } ?: return
+
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                db.deleteMessage(lastMsg.id)
+            }
+            val updated = withContext(Dispatchers.IO) { db.getMessages(_uiState.value.currentSessionId) }
+            _uiState.update { it.copy(messages = updated) }
+            executePromptTurn(
+                displayUserText = userMsg.content,
+                modelUserText = userMsg.content,
+                addUserMessageToDb = false,
+            )
+        }
+    }
+
+    private fun executePromptTurn(
+        displayUserText: String,
+        modelUserText: String,
+        addUserMessageToDb: Boolean,
+    ) {
         val stateSnapshot = _uiState.value
         val useCloud = stateSnapshot.useCloudHybrid && stateSnapshot.geminiApiKey.isNotBlank()
         if (!useCloud && !offlineEngine.isReady()) {
             _uiState.update {
                 it.copy(
-                    statusBanner = "Load your .gguf file first (or enable Online Hybrid in Settings)."
+                    statusBanner = "Quick Start se Google Gemma 3 1B download karein ya Gemini key lagayein."
                 )
             }
             return
         }
 
         generationJob = viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
             val sessionId = stateSnapshot.currentSessionId
             val isFirstMessage = stateSnapshot.messages.isEmpty()
-            val historyBeforeSend = stateSnapshot.messages
+            val historyBeforeSend = if (addUserMessageToDb) {
+                stateSnapshot.messages
+            } else {
+                stateSnapshot.messages.dropLast(1)
+            }
 
             val newlyLearned = mutableListOf<String>()
             val relevantMemories = withContext(Dispatchers.IO) {
-                db.addMessage(sessionId, "user", text)
-                if (isFirstMessage) {
-                    db.updateSessionTitle(sessionId, text)
+                if (addUserMessageToDb) {
+                    db.addMessage(sessionId, "user", displayUserText)
+                    if (isFirstMessage) {
+                        db.updateSessionTitle(sessionId, displayUserText)
+                    }
+                    val extracted = MemoryEngine.extractMemories(displayUserText)
+                    for (fact in extracted) {
+                        val saved = db.saveMemory(fact, MemoryEngine.extractKeywords(fact), "auto")
+                        if (saved) newlyLearned.add(fact)
+                    }
                 }
-
-                val extracted = MemoryEngine.extractMemories(text)
-                for (fact in extracted) {
-                    val saved = db.saveMemory(fact, MemoryEngine.extractKeywords(fact), "auto")
-                    if (saved) newlyLearned.add(fact)
-                }
-
                 val allMems = db.listMemories()
                 val entries = allMems.map { MemoryEntry(it.id, it.fact, it.keywords, it.createdAt) }
-                MemoryEngine.retrieveRelevant(text, entries, limit = 5)
+                MemoryEngine.retrieveRelevant(modelUserText, entries, limit = 5)
             }
 
             val assistantMsgId = withContext(Dispatchers.IO) {
@@ -367,9 +514,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
             val promptForModel = if (memoryContext.isNotBlank()) {
-                "$memoryContext\n$text"
+                "$memoryContext\n$modelUserText"
             } else {
-                text
+                modelUserText
             }
 
             if (useCloud) {
@@ -380,12 +527,13 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         systemPrompt = stateSnapshot.systemPrompt,
                         history = historyBeforeSend,
                         memoryContext = memoryContext,
-                        userMessage = text,
+                        userMessage = modelUserText,
                     )
-                    finishAssistantMessage(sessionId, assistantMsgId, reply)
+                    val sec = (System.currentTimeMillis() - startedAt) / 1000.0
+                    finishAssistantMessage(sessionId, assistantMsgId, reply, "%.1fs • Gemini".format(sec))
                 } catch (e: Exception) {
                     val errText = "Online mode error: ${e.message ?: "Request failed"}"
-                    finishAssistantMessage(sessionId, assistantMsgId, errText)
+                    finishAssistantMessage(sessionId, assistantMsgId, errText, "Gemini Error")
                 }
             } else {
                 val buffer = StringBuilder()
@@ -402,27 +550,33 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                         }
+                    val sec = (System.currentTimeMillis() - startedAt) / 1000.0
                     val finalContent = buffer.toString().ifBlank { "(No reply generated)" }
-                    finishAssistantMessage(sessionId, assistantMsgId, finalContent)
-                } catch (_: kotlinx.coroutines.CancellationException) {
+                    finishAssistantMessage(sessionId, assistantMsgId, finalContent, "%.1fs • Offline".format(sec))
+                } catch (_: CancellationException) {
                     val partial = buffer.toString().ifBlank { "(Stopped)" }
-                    finishAssistantMessage(sessionId, assistantMsgId, partial)
+                    finishAssistantMessage(sessionId, assistantMsgId, partial, "Stopped")
                 } catch (err: Exception) {
                     val fallback = if (buffer.isEmpty()) {
                         "Error generating reply: ${err.message ?: "Unknown error"}"
                     } else {
                         buffer.toString()
                     }
-                    finishAssistantMessage(sessionId, assistantMsgId, fallback)
+                    finishAssistantMessage(sessionId, assistantMsgId, fallback, "Offline Error")
                 }
             }
         }
     }
 
-    private suspend fun finishAssistantMessage(sessionId: Long, messageId: Long, content: String) {
+    private suspend fun finishAssistantMessage(
+        sessionId: Long,
+        messageId: Long,
+        content: String,
+        meta: String,
+    ) {
         val clean = content.trim()
-        val latest = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-            db.updateMessageContent(messageId, clean)
+        val latest = withContext(NonCancellable + Dispatchers.IO) {
+            db.updateMessageContent(messageId, clean, meta)
             db.getMessages(sessionId)
         }
         _uiState.update {
@@ -433,6 +587,16 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     fun stopGenerating() {
         generationJob?.cancel()
         _uiState.update { it.copy(isGenerating = false) }
+    }
+
+    fun toggleSpeakMessage(message: ChatMessage) {
+        if (_uiState.value.speakingMessageId == message.id) {
+            voiceHelper.stop()
+            _uiState.update { it.copy(speakingMessageId = null) }
+        } else {
+            _uiState.update { it.copy(speakingMessageId = message.id) }
+            voiceHelper.speak(message.content)
+        }
     }
 
     fun addManualMemory(fact: String) {
@@ -483,6 +647,16 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun applyPersonaPreset(preset: PersonaPreset) {
+        prefs.systemPrompt = preset.prompt
+        _uiState.update {
+            it.copy(
+                systemPrompt = preset.prompt,
+                statusBanner = "Persona set to ${preset.label}.",
+            )
+        }
+    }
+
     fun updateSettings(
         systemPrompt: String,
         useCloudHybrid: Boolean,
@@ -500,7 +674,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 useCloudHybrid = prefs.useCloudHybrid,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
-                statusBanner = "Settings saved.",
+                statusBanner = if (useCloudHybrid && prefs.geminiApiKey.isNotBlank()) {
+                    "Settings saved — Gemini Online Mode active!"
+                } else {
+                    "Settings saved."
+                },
             )
         }
     }
@@ -510,7 +688,20 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         TrainingExporter.buildTrainingJsonl(prefs.systemPrompt, pairs)
     }
 
+    fun buildSessionMarkdownExport(): String {
+        val currentTitle = _uiState.value.sessions
+            .firstOrNull { it.id == _uiState.value.currentSessionId }
+            ?.title ?: "Reet Chat"
+        val sb = StringBuilder("# $currentTitle\n\n")
+        for (msg in _uiState.value.messages) {
+            val label = if (msg.role == "user") "**You**" else "**Reet**"
+            sb.append("$label:\n${msg.content}\n\n")
+        }
+        return sb.toString().trim()
+    }
+
     override fun onCleared() {
+        voiceHelper.shutdown()
         offlineEngine.destroy()
         super.onCleared()
     }

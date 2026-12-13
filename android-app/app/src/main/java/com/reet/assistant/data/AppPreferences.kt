@@ -2,6 +2,12 @@ package com.reet.assistant.data
 
 import android.content.Context
 
+data class PersonaPreset(
+    val id: String,
+    val label: String,
+    val prompt: String,
+)
+
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -36,5 +42,28 @@ class AppPreferences(context: Context) {
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         const val DEFAULT_SYSTEM_PROMPT =
             "You are Reet, a helpful, concise, and friendly personal AI assistant built to run offline on a mobile phone. Match the user's language (English or Hinglish), keep answers practical, and honestly say when you don't know something."
+
+        val PERSONA_PRESETS = listOf(
+            PersonaPreset(
+                id = "default",
+                label = "Reet Friendly",
+                prompt = DEFAULT_SYSTEM_PROMPT,
+            ),
+            PersonaPreset(
+                id = "coder",
+                label = "Coder Pro",
+                prompt = "You are Reet in Coder Pro mode. Give clean, bug-free code examples with short practical explanations in English or Hinglish.",
+            ),
+            PersonaPreset(
+                id = "tutor",
+                label = "Study Tutor",
+                prompt = "You are Reet in Study Tutor mode. Explain concepts step-by-step in simple Hinglish/English with easy everyday examples.",
+            ),
+            PersonaPreset(
+                id = "concise",
+                label = "Bullet Fast",
+                prompt = "You are Reet in Bullet Fast mode. Answer in 2-5 crisp bullet points with zero unnecessary filler.",
+            ),
+        )
     }
 }
