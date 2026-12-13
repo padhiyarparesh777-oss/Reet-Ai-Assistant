@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Model artifacts & large binaries (keep weights out of git!)
+outputs/
+results/
+logs/
+wandb/
+llama.cpp/
+*.gguf
+*.bin
+*.pt
+*.pth
+*.safetensors
+
+# Notebooks & IDE
+.ipynb_checkpoints/
+.DS_Store
+.vscode/
+.idea/

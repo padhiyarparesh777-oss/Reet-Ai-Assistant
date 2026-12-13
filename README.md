@@ -1,0 +1,96 @@
+# Reet AI Assistant (`Reet-Ai-Assistant`)
+
+Build, customize, and export your own **personal offline AI chatbot** that runs directly on your Android phone — managed via **GitHub**, trained for free on **Google Colab / Kaggle GPU**, and exported as a compact `.gguf` file.
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/padhiyarparesh777-oss/Reet-Ai-Assistant/blob/main/notebooks/train_and_export_gguf.ipynb)
+
+---
+
+## Recommended Architecture (Kyun Yeh Best Hai?)
+
+Training a chat AI completely from scratch requires billions of tokens and expensive GPU clusters. Instead, the practical way to build your own mobile AI is **QLoRA Fine-Tuning + GGUF Quantization**:
+
+1. **Compact Open-Weights Base Model (`Qwen/Qwen2.5-0.5B-Instruct`)**:
+   Already understands English, Hindi/Hinglish, coding, and reasoning (Apache-2.0 license, no gated token needed).
+2. **QLoRA Fine-Tuning (`data/train.jsonl`)**:
+   Teaches the model your custom assistant name, Hinglish/English style, personal FAQs, and behavior in **5–15 minutes** on a free **Google Colab T4 GPU**.
+3. **4-Bit Mobile Quantization (`Q4_K_M` `.gguf`)**:
+   Compresses the merged model ~4x so it fits easily in Android RAM and runs **100% offline** with `llama.cpp`.
+
+### Base Model Size Guide for Phones
+
+| Base Model (`configs/training_config.json`) | `Q4_K_M` GGUF Size | Phone RAM Needed | Best For |
+| --- | --- | --- | --- |
+| `Qwen/Qwen2.5-0.5B-Instruct` *(default)* | ~400 MB | 4 GB+ RAM | Fastest speed, budget & mid-range phones |
+| `Qwen/Qwen2.5-1.5B-Instruct` | ~1.0 GB | 6 GB+ RAM | Smarter answers, better Hinglish & reasoning |
+| `Qwen/Qwen2.5-3B-Instruct` | ~2.0 GB | 8 GB+ RAM | Best quality on flagship phones |
+
+> **GitHub vs GPU note:** GitHub hosts your code, dataset, automated validation checks (`.github/workflows/validate-dataset.yml`), and release files — while free GPU training runs on **Google Colab** or **Kaggle** linked to your GitHub repo.
+
+---
+
+## Project Structure
+
+```text
+Reet-Ai-Assistant/
+├── .github/workflows/validate-dataset.yml  # Auto-checks dataset & tests on GitHub push
+├── configs/training_config.json            # Base model, LoRA, training & export config
+├── data/train.jsonl                        # Starter Hinglish + English chat dataset
+├── notebooks/train_and_export_gguf.ipynb   # One-click Colab/Kaggle train + GGUF export
+├── scripts/
+│   ├── validate_dataset.py                 # Validates JSONL format, duplicates & split
+│   ├── dataset_builder.py                  # Add Q&A pairs via CLI, interactive, or CSV
+│   ├── train_lora.py                       # QLoRA trainer + 16-bit safe LoRA merge
+│   └── chat_eval.py                        # Compare base vs fine-tuned model replies
+├── tests/test_dataset_tools.py             # Unit tests (Python stdlib only)
+└── requirements-train.txt                  # GPU dependencies for Colab/Kaggle
+```
+
+---
+
+## Step-by-Step Workflow
+
+### 1. Customize Your Dataset Locally (Works Right on Your Phone)
+
+Add your own Q&A examples (aim for **50–200 clean examples** for strong custom behavior):
+
+```bash
+# Add one Q&A pair
+python3 scripts/dataset_builder.py --add \
+  --user "Mera favourite workout routine kya hai?" \
+  --assistant "Aap Monday-Wednesday-Friday push/pull/legs aur daily 20-minute walk prefer karte ho."
+
+# Or enter multiple Q&A pairs interactively
+python3 scripts/dataset_builder.py --interactive
+
+# Or import from a CSV with columns: user,assistant (and optional system)
+python3 scripts/dataset_builder.py --from-csv my_qa.csv
+```
+
+Validate your dataset and config anytime (uses Python standard library only):
+
+```bash
+python3 scripts/validate_dataset.py
+python3 -m unittest discover -s tests -v
+```
+
+### 2. Push to GitHub
+
+Create or clone this repository on GitHub (`padhiyarparesh777-oss/Reet-Ai-Assistant`), push your dataset updates, and GitHub Actions will automatically validate `data/train.jsonl` on every commit.
+
+### 3. Train & Export `.gguf` on Google Colab (Free T4 GPU)
+
+1. Open [train_and_export_gguf.ipynb](https://colab.research.google.com/github/padhiyarparesh777-oss/Reet-Ai-Assistant/blob/main/notebooks/train_and_export_gguf.ipynb) directly in Google Colab.
+2. Select `Runtime -> Change runtime type -> T4 GPU`.
+3. Run the cells top to bottom:
+   - Clones `padhiyarparesh777-oss/Reet-Ai-Assistant` & installs `requirements-train.txt`
+   - Runs `scripts/train_lora.py` (QLoRA training + clean 16-bit merge)
+   - Runs `scripts/chat_eval.py` (Base vs Fine-Tuned comparison)
+   - Builds `llama.cpp`, converts to `F16`, and quantizes to `outputs/gguf/reet-ai-assistant-Q4_K_M.gguf`
+   - Smoke-tests the final `.gguf` and downloads it.
+
+### 4. Test on Your Phone Before Building Your App
+
+Once you download `reet-ai-assistant-Q4_K_M.gguf` to your phone:
+- Test it immediately in any local Android GGUF runner (such as PocketPal AI or ChatterUI) or Termux `llama.cpp` to verify speed and answer quality.
+- When you're happy with your model, build your own **Kotlin (Jetpack Compose)** or **Flutter** app wrapping `llama.cpp` (or MediaPipe/LiteRT) to bundle/load the `.gguf` file offline.
