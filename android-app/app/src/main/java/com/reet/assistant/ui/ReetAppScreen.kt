@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
@@ -171,6 +173,12 @@ fun ReetAppScreen(
     onDeleteExpense: (Long) -> Unit,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
+    onSaveFirebaseConfig: (String, String, String, Boolean) -> Unit,
+    onImportFirebaseConfigJson: (String) -> Unit,
+    onCloudSignUp: (String, String) -> Unit,
+    onCloudSignIn: (String, String) -> Unit,
+    onCloudSignOut: () -> Unit,
+    onSyncCloudNow: () -> Unit,
     onExportTrainingJsonl: () -> Unit,
     onExportFullBackup: () -> Unit,
     onRestoreFullBackup: () -> Unit,
@@ -421,6 +429,12 @@ fun ReetAppScreen(
                             onDeleteExpense = onDeleteExpense,
                             onAddMemory = onAddMemory,
                             onDeleteMemory = onDeleteMemory,
+                            onSaveFirebaseConfig = onSaveFirebaseConfig,
+                            onImportFirebaseConfigJson = onImportFirebaseConfigJson,
+                            onCloudSignUp = onCloudSignUp,
+                            onCloudSignIn = onCloudSignIn,
+                            onCloudSignOut = onCloudSignOut,
+                            onSyncCloudNow = onSyncCloudNow,
                             onExportTrainingJsonl = onExportTrainingJsonl,
                             onExportFullBackup = onExportFullBackup,
                             onRestoreFullBackup = onRestoreFullBackup,
@@ -1369,6 +1383,12 @@ private fun SettingsHubView(
     onDeleteExpense: (Long) -> Unit,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
+    onSaveFirebaseConfig: (String, String, String, Boolean) -> Unit,
+    onImportFirebaseConfigJson: (String) -> Unit,
+    onCloudSignUp: (String, String) -> Unit,
+    onCloudSignIn: (String, String) -> Unit,
+    onCloudSignOut: () -> Unit,
+    onSyncCloudNow: () -> Unit,
     onExportTrainingJsonl: () -> Unit,
     onExportFullBackup: () -> Unit,
     onRestoreFullBackup: () -> Unit,
@@ -1440,6 +1460,12 @@ private fun SettingsHubView(
                 state = state,
                 onAddMemory = onAddMemory,
                 onDeleteMemory = onDeleteMemory,
+                onSaveFirebaseConfig = onSaveFirebaseConfig,
+                onImportFirebaseConfigJson = onImportFirebaseConfigJson,
+                onCloudSignUp = onCloudSignUp,
+                onCloudSignIn = onCloudSignIn,
+                onCloudSignOut = onCloudSignOut,
+                onSyncCloudNow = onSyncCloudNow,
                 onExportTrainingJsonl = onExportTrainingJsonl,
                 onExportFullBackup = onExportFullBackup,
                 onRestoreFullBackup = onRestoreFullBackup,
@@ -2332,118 +2358,315 @@ private fun MemorySection(
     state: ReetUiState,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
+    onSaveFirebaseConfig: (String, String, String, Boolean) -> Unit,
+    onImportFirebaseConfigJson: (String) -> Unit,
+    onCloudSignUp: (String, String) -> Unit,
+    onCloudSignIn: (String, String) -> Unit,
+    onCloudSignOut: () -> Unit,
+    onSyncCloudNow: () -> Unit,
     onExportTrainingJsonl: () -> Unit,
     onExportFullBackup: () -> Unit,
     onRestoreFullBackup: () -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
     var newFact by remember { mutableStateOf("") }
+    var projectId by remember(state.firebaseProjectId) { mutableStateOf(state.firebaseProjectId) }
+    var appId by remember(state.firebaseAppId) { mutableStateOf(state.firebaseAppId) }
+    var apiKey by remember(state.firebaseApiKey) { mutableStateOf(state.firebaseApiKey) }
+    var autoSync by remember(state.firebaseAutoSync) { mutableStateOf(state.firebaseAutoSync) }
+    var showConfigEditor by remember(state.isFirebaseConfigured) { mutableStateOf(!state.isFirebaseConfigured) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        LiquidGlassSurface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Backup & Learning Data (${state.trainingPairsCount} liked pairs)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WaterDropButton(
-                        onClick = onExportFullBackup,
-                        accent = true,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Backup JSON", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    }
-                    WaterDropButton(
-                        onClick = onRestoreFullBackup,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Restore JSON", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                WaterDropButton(
-                    onClick = onExportTrainingJsonl,
-                    enabled = state.trainingPairsCount > 0,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Export Training JSONL", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = newFact,
-                onValueChange = { newFact = it },
-                label = { Text("Add memory manually") },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                shape = RoundedCornerShape(20.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            WaterDropButton(
-                onClick = {
-                    onAddMemory(newFact)
-                    newFact = ""
-                },
-                enabled = newFact.isNotBlank(),
-                accent = newFact.isNotBlank(),
+        item {
+            LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
             ) {
-                Text(
-                    text = "Save",
-                    color = if (newFact.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = "Stored Memories (${state.memories.size})",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(8.dp))
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.memories, key = { it.id }) { item ->
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(18.dp),
-                    elevation = 4.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Icon(
+                            imageVector = if (state.firebaseUserEmail != null) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                            contentDescription = null,
+                            tint = if (state.firebaseUserEmail != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.fact, style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                text = "Source: ${item.source}",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Firebase Cloud Sync",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = when {
+                                    state.firebaseUserEmail != null -> "Connected: ${state.firebaseUserEmail}"
+                                    state.isFirebaseConfigured -> "Project configured — sign in below"
+                                    else -> "Memories, Chats, Tasks & Expenses cloud backup"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(onClick = { onDeleteMemory(item.id) }) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete memory")
+                        if (state.isFirebaseConfigured) {
+                            TextButton(onClick = { showConfigEditor = !showConfigEditor }) {
+                                Text(if (showConfigEditor) "Hide" else "Config")
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showConfigEditor) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WaterDropButton(
+                                onClick = {
+                                    val pasted = clipboard.getText()?.text.orEmpty()
+                                    onImportFirebaseConfigJson(pasted)
+                                },
+                                accent = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.ContentPaste, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Paste Firebase Config JSON", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            OutlinedTextField(
+                                value = projectId,
+                                onValueChange = { projectId = it },
+                                label = { Text("Firebase Project ID") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = appId,
+                                onValueChange = { appId = it },
+                                label = { Text("Firebase Android App ID") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = apiKey,
+                                onValueChange = { apiKey = it },
+                                label = { Text("Firebase API Key") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            WaterDropButton(
+                                onClick = { onSaveFirebaseConfig(projectId, appId, apiKey, autoSync) },
+                                enabled = projectId.isNotBlank() && appId.isNotBlank() && apiKey.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Save Firebase Config", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    if (state.isFirebaseConfigured) {
+                        if (state.firebaseUserEmail == null) {
+                            OutlinedTextField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = { Text("Email") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = { Text("Password (6+ chars)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                WaterDropButton(
+                                    onClick = { onCloudSignIn(email, password) },
+                                    enabled = !state.isCloudSyncing && email.isNotBlank() && password.isNotBlank(),
+                                    accent = true,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Sign In", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                                WaterDropButton(
+                                    onClick = { onCloudSignUp(email, password) },
+                                    enabled = !state.isCloudSyncing && email.isNotBlank() && password.length >= 6,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Create Account", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auto Cloud Sync", fontWeight = FontWeight.SemiBold)
+                                    val syncedLabel = if (state.lastCloudSyncAt > 0L) {
+                                        "Last synced: ${ReminderScheduler.formatTimestamp(state.lastCloudSyncAt)}"
+                                    } else {
+                                        "Syncs memories, chats, tasks & expenses"
+                                    }
+                                    Text(
+                                        text = syncedLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = autoSync,
+                                    onCheckedChange = { next ->
+                                        autoSync = next
+                                        onSaveFirebaseConfig(projectId, appId, apiKey, next)
+                                    },
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                WaterDropButton(
+                                    onClick = onSyncCloudNow,
+                                    enabled = !state.isCloudSyncing,
+                                    accent = true,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = if (state.isCloudSyncing) "Syncing..." else "Sync Now",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                WaterDropButton(
+                                    onClick = onCloudSignOut,
+                                    enabled = !state.isCloudSyncing,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Sign Out", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+
+        item {
+            LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Backup & Learning Data (${state.trainingPairsCount} liked pairs)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WaterDropButton(
+                            onClick = onExportFullBackup,
+                            accent = true,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Backup JSON", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                        WaterDropButton(
+                            onClick = onRestoreFullBackup,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Restore JSON", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    WaterDropButton(
+                        onClick = onExportTrainingJsonl,
+                        enabled = state.trainingPairsCount > 0,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export Training JSONL", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newFact,
+                    onValueChange = { newFact = it },
+                    label = { Text("Add memory manually") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                WaterDropButton(
+                    onClick = {
+                        onAddMemory(newFact)
+                        newFact = ""
+                    },
+                    enabled = newFact.isNotBlank(),
+                    accent = newFact.isNotBlank(),
+                ) {
+                    Text(
+                        text = "Save",
+                        color = if (newFact.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Stored Memories (${state.memories.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        items(state.memories, key = { it.id }) { item ->
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                elevation = 4.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.fact, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Source: ${item.source}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { onDeleteMemory(item.id) }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete memory")
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(12.dp)) }
     }
 }
 

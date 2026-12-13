@@ -13,6 +13,8 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.reet.assistant.MainActivity
 import com.reet.assistant.R
+import com.reet.assistant.cloud.FirebaseCloudSync
+import com.reet.assistant.cloud.FirebaseConfigParser
 import com.reet.assistant.voice.WakeEvent
 import com.reet.assistant.voice.WakeWordBus
 import com.reet.assistant.voice.WakeWordService
@@ -108,9 +110,19 @@ data class ReetUiState(
     val instagramAccountId: String = "",
     val instagramAccessToken: String = "",
     val trainingPairsCount: Int = 0,
+    val firebaseProjectId: String = "",
+    val firebaseAppId: String = "",
+    val firebaseApiKey: String = "",
+    val firebaseUserEmail: String? = null,
+    val firebaseAutoSync: Boolean = true,
+    val isCloudSyncing: Boolean = false,
+    val lastCloudSyncAt: Long = 0L,
 ) {
     val isGeminiReady: Boolean
         get() = geminiApiKey.isNotBlank()
+
+    val isFirebaseConfigured: Boolean
+        get() = firebaseProjectId.isNotBlank() && firebaseAppId.isNotBlank() && firebaseApiKey.isNotBlank()
 }
 
 class ReetViewModel(application: Application) : AndroidViewModel(application) {
@@ -194,6 +206,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         ) == PackageManager.PERMISSION_GRANTED
         val hasNotifications = ReminderScheduler.hasNotificationPermission(getApplication())
         val hasAudio = hasAudioPermission()
+        val firebaseEmail = FirebaseCloudSync.currentUserEmail(getApplication(), prefs)
 
         _uiState.update {
             it.copy(
@@ -228,7 +241,16 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
                 trainingPairsCount = pairsCount,
+                firebaseProjectId = prefs.firebaseProjectId,
+                firebaseAppId = prefs.firebaseAppId,
+                firebaseApiKey = prefs.firebaseApiKey,
+                firebaseUserEmail = firebaseEmail,
+                firebaseAutoSync = prefs.firebaseAutoSync,
+                lastCloudSyncAt = prefs.lastCloudSyncAt,
             )
+        }
+        if (prefs.firebaseAutoSync && firebaseEmail != null) {
+            syncCloudNow(silent = true)
         }
     }
 
@@ -751,6 +773,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 val updatedMessages = withContext(Dispatchers.IO) { db.getMessages(sessionId) }
                 if (newlyLearned.isNotEmpty()) {
                     learnedBanner = "Memory saved: ${newlyLearned.first()}"
+                    val newItems = refreshedMemories.filter { mem ->
+                        newlyLearned.any { it.equals(mem.fact, ignoreCase = true) }
+                    }
+                    viewModelScope.launch {
+                        FirebaseCloudSync.pushMemories(getApplication(), prefs, newItems)
+                    }
                 }
 
                 _uiState.update {
@@ -966,6 +994,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 pendingAction = null,
             )
         }
+        if (sessionId > 0L && clean.isNotBlank() && prefs.firebaseAutoSync && _uiState.value.firebaseUserEmail != null) {
+            val activeSession = _uiState.value.sessions.firstOrNull { it.id == sessionId }
+            val msgs = latestMsgs.orEmpty()
+            if (activeSession != null) {
+                viewModelScope.launch {
+                    FirebaseCloudSync.pushSession(getApplication(), prefs, activeSession, msgs)
+                }
+            }
+        }
     }
 
     private data class Quad<A, B, C, D>(
@@ -1091,6 +1128,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     },
                 )
             }
+            refreshed.firstOrNull { it.id == taskId }?.let { created ->
+                FirebaseCloudSync.pushTask(getApplication(), prefs, created)
+            }
         }
     }
 
@@ -1107,17 +1147,24 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 db.listTasks(includeDone = true)
             }
             _uiState.update { it.copy(tasks = refreshed) }
+            refreshed.firstOrNull { it.id == task.id }?.let { updated ->
+                FirebaseCloudSync.pushTask(getApplication(), prefs, updated)
+            }
         }
     }
 
     fun deleteTask(taskId: Long) {
         viewModelScope.launch {
+            val target = _uiState.value.tasks.firstOrNull { it.id == taskId }
             val refreshed = withContext(Dispatchers.IO) {
                 ReminderScheduler.cancelReminder(getApplication(), taskId)
                 db.deleteTask(taskId)
                 db.listTasks(includeDone = true)
             }
             _uiState.update { it.copy(tasks = refreshed) }
+            if (target != null) {
+                FirebaseCloudSync.deleteTask(getApplication(), prefs, target)
+            }
         }
     }
 
@@ -1128,9 +1175,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val (expenses, stats) = withContext(Dispatchers.IO) {
-                db.addExpense(amount = amount, category = category, note = note)
-                db.listExpenses() to db.getExpenseStats()
+            val (newId, expenses, stats) = withContext(Dispatchers.IO) {
+                val id = db.addExpense(amount = amount, category = category, note = note)
+                Triple(id, db.listExpenses(), db.getExpenseStats())
             }
             _uiState.update {
                 it.copy(
@@ -1139,11 +1186,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     statusBanner = "Expense logged.",
                 )
             }
+            expenses.firstOrNull { it.id == newId }?.let { created ->
+                FirebaseCloudSync.pushExpense(getApplication(), prefs, created)
+            }
         }
     }
 
     fun deleteExpense(expenseId: Long) {
         viewModelScope.launch {
+            val target = _uiState.value.expenses.firstOrNull { it.id == expenseId }
             val (expenses, stats) = withContext(Dispatchers.IO) {
                 db.deleteExpense(expenseId)
                 db.listExpenses() to db.getExpenseStats()
@@ -1153,6 +1204,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     expenses = expenses,
                     expenseStats = stats,
                 )
+            }
+            if (target != null) {
+                FirebaseCloudSync.deleteExpense(getApplication(), prefs, target)
             }
         }
     }
@@ -1171,16 +1225,187 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     statusBanner = if (saved) "Memory added." else "Duplicate memory skipped.",
                 )
             }
+            if (saved) {
+                memories.firstOrNull { it.fact.equals(clean, ignoreCase = true) }?.let { item ->
+                    FirebaseCloudSync.pushMemories(getApplication(), prefs, listOf(item))
+                }
+            }
         }
     }
 
     fun deleteMemory(memoryId: Long) {
         viewModelScope.launch {
+            val target = _uiState.value.memories.firstOrNull { it.id == memoryId }
             withContext(Dispatchers.IO) { db.deleteMemory(memoryId) }
             val memories = withContext(Dispatchers.IO) { db.listMemories() }
             _uiState.update { it.copy(memories = memories) }
+            if (target != null) {
+                FirebaseCloudSync.deleteMemory(getApplication(), prefs, target)
+            }
         }
     }
+
+    fun saveFirebaseConfig(
+        projectId: String,
+        appId: String,
+        apiKey: String,
+        autoSync: Boolean,
+    ) {
+        prefs.firebaseProjectId = projectId.trim()
+        prefs.firebaseAppId = appId.trim()
+        prefs.firebaseApiKey = apiKey.trim()
+        prefs.firebaseAutoSync = autoSync
+        val email = FirebaseCloudSync.currentUserEmail(getApplication(), prefs)
+        _uiState.update {
+            it.copy(
+                firebaseProjectId = prefs.firebaseProjectId,
+                firebaseAppId = prefs.firebaseAppId,
+                firebaseApiKey = prefs.firebaseApiKey,
+                firebaseAutoSync = prefs.firebaseAutoSync,
+                firebaseUserEmail = email,
+                statusBanner = "Firebase config saved!",
+            )
+        }
+    }
+
+    fun importFirebaseConfigJson(rawJson: String) {
+        val parsed = FirebaseConfigParser.parseJson(rawJson)
+        if (parsed == null) {
+            _uiState.update {
+                it.copy(statusBanner = "Invalid Firebase config JSON (needs projectId, appId, apiKey).")
+            }
+            return
+        }
+        saveFirebaseConfig(
+            projectId = parsed.projectId,
+            appId = parsed.appId,
+            apiKey = parsed.apiKey,
+            autoSync = _uiState.value.firebaseAutoSync,
+        )
+    }
+
+    fun cloudSignUp(email: String, password: String) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty() || password.length < 6) {
+            _uiState.update {
+                it.copy(statusBanner = "Enter valid email and 6+ character password.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCloudSyncing = true, statusBanner = "Creating cloud account...") }
+            try {
+                val signedEmail = FirebaseCloudSync.signUp(getApplication(), prefs, cleanEmail, password)
+                _uiState.update { it.copy(firebaseUserEmail = signedEmail) }
+                syncCloudNow(silent = false)
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isCloudSyncing = false,
+                        statusBanner = "Sign up failed: ${e.message ?: "Error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cloudSignIn(email: String, password: String) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty() || password.isEmpty()) {
+            _uiState.update {
+                it.copy(statusBanner = "Enter email and password.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCloudSyncing = true, statusBanner = "Signing in to Firebase...") }
+            try {
+                val signedEmail = FirebaseCloudSync.signIn(getApplication(), prefs, cleanEmail, password)
+                _uiState.update { it.copy(firebaseUserEmail = signedEmail) }
+                syncCloudNow(silent = false)
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isCloudSyncing = false,
+                        statusBanner = "Sign in failed: ${e.message ?: "Error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cloudSignOut() {
+        FirebaseCloudSync.signOut(getApplication(), prefs)
+        _uiState.update {
+            it.copy(
+                firebaseUserEmail = null,
+                statusBanner = "Signed out from Firebase Cloud.",
+            )
+        }
+    }
+
+    fun syncCloudNow(silent: Boolean = false) {
+        if (_uiState.value.isCloudSyncing && !silent) return
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isCloudSyncing = true, statusBanner = "Syncing with Firebase...") }
+            } else {
+                _uiState.update { it.copy(isCloudSyncing = true) }
+            }
+            try {
+                val summary = FirebaseCloudSync.syncAll(getApplication(), prefs, db)
+                val (sessions, memories, tasks, expenses, stats, pairs) = withContext(Dispatchers.IO) {
+                    val s = db.listSessions()
+                    val m = db.listMemories()
+                    val t = db.listTasks(includeDone = true)
+                    val e = db.listExpenses()
+                    val st = db.getExpenseStats()
+                    val p = db.getTrainingPairs().size
+                    SyncRefreshBundle(s, m, t, e, st, p)
+                }
+                val activeId = _uiState.value.currentSessionId
+                val refreshedMessages = if (activeId > 0L) {
+                    withContext(Dispatchers.IO) { db.getMessages(activeId) }
+                } else {
+                    _uiState.value.messages
+                }
+                _uiState.update {
+                    it.copy(
+                        sessions = sessions,
+                        messages = refreshedMessages,
+                        memories = memories,
+                        tasks = tasks,
+                        expenses = expenses,
+                        expenseStats = stats,
+                        trainingPairsCount = pairs,
+                        lastCloudSyncAt = prefs.lastCloudSyncAt,
+                        isCloudSyncing = false,
+                        statusBanner = if (silent) {
+                            it.statusBanner
+                        } else {
+                            "Cloud synced! +${summary.pulledMemories} memories, +${summary.pulledSessions} chats, ${summary.pushedDocs} docs saved."
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isCloudSyncing = false,
+                        statusBanner = if (silent) it.statusBanner else "Sync failed: ${e.message ?: "Error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    private data class SyncRefreshBundle(
+        val sessions: List<ChatSession>,
+        val memories: List<MemoryItem>,
+        val tasks: List<TaskItem>,
+        val expenses: List<ExpenseItem>,
+        val stats: ExpenseStats,
+        val pairs: Int,
+    )
 
     fun rateMessage(messageId: Long, feedback: Int, correctedReply: String? = null) {
         if (_uiState.value.isTemporaryChat || _uiState.value.currentSessionId <= 0L) {

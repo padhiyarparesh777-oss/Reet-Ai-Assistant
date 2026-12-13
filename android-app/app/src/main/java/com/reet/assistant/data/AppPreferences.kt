@@ -88,6 +88,26 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_WAKE_WORD_SMART_MATCH, true)
         set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_SMART_MATCH, value).apply()
 
+    var firebaseProjectId: String
+        get() = prefs.getString(KEY_FIREBASE_PROJECT_ID, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_FIREBASE_PROJECT_ID, value.trim()).apply()
+
+    var firebaseAppId: String
+        get() = prefs.getString(KEY_FIREBASE_APP_ID, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_FIREBASE_APP_ID, value.trim()).apply()
+
+    var firebaseApiKey: String
+        get() = prefs.getString(KEY_FIREBASE_API_KEY, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_FIREBASE_API_KEY, value.trim()).apply()
+
+    var firebaseAutoSync: Boolean
+        get() = prefs.getBoolean(KEY_FIREBASE_AUTO_SYNC, true)
+        set(value) = prefs.edit().putBoolean(KEY_FIREBASE_AUTO_SYNC, value).apply()
+
+    var lastCloudSyncAt: Long
+        get() = prefs.getLong(KEY_LAST_CLOUD_SYNC_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_CLOUD_SYNC_AT, value).apply()
+
     companion object {
         private const val PREFS_NAME = "reet_ai_prefs"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
@@ -108,6 +128,11 @@ class AppPreferences(context: Context) {
         private const val KEY_WAKE_WORD_PHRASES = "wake_word_phrases"
         private const val KEY_WAKE_WORD_CUE_ENABLED = "wake_word_cue_enabled"
         private const val KEY_WAKE_WORD_SMART_MATCH = "wake_word_smart_match"
+        private const val KEY_FIREBASE_PROJECT_ID = "firebase_project_id"
+        private const val KEY_FIREBASE_APP_ID = "firebase_app_id"
+        private const val KEY_FIREBASE_API_KEY = "firebase_api_key"
+        private const val KEY_FIREBASE_AUTO_SYNC = "firebase_auto_sync"
+        private const val KEY_LAST_CLOUD_SYNC_AT = "last_cloud_sync_at"
 
         const val DEFAULT_WAKE_PHRASES = "hello reet, hey reet, hi reet, ok reet, reet"
 

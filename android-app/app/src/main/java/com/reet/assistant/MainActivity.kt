@@ -239,6 +239,12 @@ class MainActivity : FragmentActivity() {
                     onDeleteExpense = viewModel::deleteExpense,
                     onAddMemory = viewModel::addManualMemory,
                     onDeleteMemory = viewModel::deleteMemory,
+                    onSaveFirebaseConfig = viewModel::saveFirebaseConfig,
+                    onImportFirebaseConfigJson = viewModel::importFirebaseConfigJson,
+                    onCloudSignUp = viewModel::cloudSignUp,
+                    onCloudSignIn = viewModel::cloudSignIn,
+                    onCloudSignOut = viewModel::cloudSignOut,
+                    onSyncCloudNow = { viewModel.syncCloudNow(silent = false) },
                     onExportTrainingJsonl = {
                         createJsonlLauncher.launch("reet_learned_data.jsonl")
                     },

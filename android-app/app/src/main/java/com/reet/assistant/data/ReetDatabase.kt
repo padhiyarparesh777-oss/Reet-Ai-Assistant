@@ -260,7 +260,12 @@ class ReetDatabase(context: Context) :
         return result
     }
 
-    fun saveMemory(fact: String, keywords: String, source: String = "auto"): Boolean {
+    fun saveMemory(
+        fact: String,
+        keywords: String,
+        source: String = "auto",
+        createdAt: Long = System.currentTimeMillis(),
+    ): Boolean {
         val normalized = fact.trim()
         if (normalized.isEmpty()) return false
 
@@ -273,7 +278,7 @@ class ReetDatabase(context: Context) :
             put("fact", normalized)
             put("keywords", keywords)
             put("source", source)
-            put("created_at", System.currentTimeMillis())
+            put("created_at", createdAt)
         }
         writableDatabase.insert("memories", null, values)
         return true
@@ -463,6 +468,75 @@ class ReetDatabase(context: Context) :
         return pairs
     }
 
+    data class CloudMergeResult(
+        val addedMemories: Int,
+        val addedSessions: Int,
+        val addedTasks: Int,
+        val addedExpenses: Int,
+    )
+
+    private fun insertSessionWithMessages(
+        db: SQLiteDatabase,
+        session: BackupSessionRecord,
+    ): Boolean {
+        val sValues = ContentValues().apply {
+            put("title", session.title)
+            put("created_at", session.createdAt)
+            put("updated_at", session.updatedAt)
+            put("is_pinned", if (session.isPinned) 1 else 0)
+        }
+        val newSessionId = db.insert("sessions", null, sValues)
+        if (newSessionId == -1L) return false
+        for (msg in session.messages) {
+            insertMessageRow(db, newSessionId, msg)
+        }
+        return true
+    }
+
+    private fun insertMessageRow(
+        db: SQLiteDatabase,
+        sessionId: Long,
+        msg: BackupMessageRecord,
+    ) {
+        val mValues = ContentValues().apply {
+            put("session_id", sessionId)
+            put("role", msg.role)
+            put("content", msg.content)
+            put("feedback", msg.feedback)
+            put("corrected_reply", msg.correctedReply)
+            put("response_meta", msg.responseMeta)
+            put("created_at", msg.createdAt)
+        }
+        db.insert("messages", null, mValues)
+    }
+
+    private fun insertTaskRow(
+        db: SQLiteDatabase,
+        task: BackupTaskRecord,
+    ) {
+        val tValues = ContentValues().apply {
+            put("title", task.title)
+            put("notes", task.notes)
+            if (task.dueAt != null) put("due_at", task.dueAt) else putNull("due_at")
+            put("is_done", if (task.isDone) 1 else 0)
+            put("created_at", task.createdAt)
+        }
+        db.insert("tasks", null, tValues)
+    }
+
+    private fun insertExpenseRow(
+        db: SQLiteDatabase,
+        exp: BackupExpenseRecord,
+    ) {
+        val eValues = ContentValues().apply {
+            put("amount", exp.amount)
+            put("category", exp.category)
+            put("note", exp.note)
+            put("created_at", exp.createdAt)
+        }
+        db.insert("expenses", null, eValues)
+    }
+
     fun importBackup(payload: BackupPayload): Pair<Int, Int> {
         var addedMemories = 0
         var addedSessions = 0
@@ -475,53 +549,83 @@ class ReetDatabase(context: Context) :
                 }
             }
             for (session in payload.sessions) {
-                val sValues = ContentValues().apply {
-                    put("title", session.title)
-                    put("created_at", session.createdAt)
-                    put("updated_at", session.updatedAt)
-                    put("is_pinned", if (session.isPinned) 1 else 0)
-                }
-                val newSessionId = db.insert("sessions", null, sValues)
-                if (newSessionId != -1L) {
+                if (insertSessionWithMessages(db, session)) {
                     addedSessions++
-                    for (msg in session.messages) {
-                        val mValues = ContentValues().apply {
-                            put("session_id", newSessionId)
-                            put("role", msg.role)
-                            put("content", msg.content)
-                            put("feedback", msg.feedback)
-                            put("corrected_reply", msg.correctedReply)
-                            put("response_meta", msg.responseMeta)
-                            put("created_at", msg.createdAt)
-                        }
-                        db.insert("messages", null, mValues)
-                    }
                 }
             }
             for (task in payload.tasks) {
-                val tValues = ContentValues().apply {
-                    put("title", task.title)
-                    put("notes", task.notes)
-                    if (task.dueAt != null) put("due_at", task.dueAt) else putNull("due_at")
-                    put("is_done", if (task.isDone) 1 else 0)
-                    put("created_at", task.createdAt)
-                }
-                db.insert("tasks", null, tValues)
+                insertTaskRow(db, task)
             }
             for (exp in payload.expenses) {
-                val eValues = ContentValues().apply {
-                    put("amount", exp.amount)
-                    put("category", exp.category)
-                    put("note", exp.note)
-                    put("created_at", exp.createdAt)
-                }
-                db.insert("expenses", null, eValues)
+                insertExpenseRow(db, exp)
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         return addedMemories to addedSessions
+    }
+
+    fun mergeCloudPayload(payload: BackupPayload): CloudMergeResult {
+        var addedMemories = 0
+        var addedSessions = 0
+        var addedTasks = 0
+        var addedExpenses = 0
+
+        val existingSessions = listSessions()
+        val sessionByCreatedAt = existingSessions.associateBy { it.createdAt }
+        val existingTaskKeys = listTasks(includeDone = true)
+            .map { "${it.createdAt}|${it.title.trim().lowercase()}" }
+            .toMutableSet()
+        val existingExpenseKeys = listExpenses(limit = 500)
+            .map { "${it.createdAt}|${it.amount}|${it.category.trim().lowercase()}" }
+            .toMutableSet()
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (mem in payload.memories) {
+                if (saveMemory(mem.fact, mem.keywords, mem.source)) {
+                    addedMemories++
+                }
+            }
+            for (session in payload.sessions) {
+                val existing = sessionByCreatedAt[session.createdAt]
+                if (existing == null) {
+                    if (insertSessionWithMessages(db, session)) {
+                        addedSessions++
+                    }
+                } else {
+                    val existingMsgKeys = getMessages(existing.id)
+                        .map { "${it.createdAt}|${it.role}" }
+                        .toMutableSet()
+                    for (msg in session.messages) {
+                        val key = "${msg.createdAt}|${msg.role}"
+                        if (existingMsgKeys.add(key)) {
+                            insertMessageRow(db, existing.id, msg)
+                        }
+                    }
+                }
+            }
+            for (task in payload.tasks) {
+                val key = "${task.createdAt}|${task.title.trim().lowercase()}"
+                if (existingTaskKeys.add(key)) {
+                    insertTaskRow(db, task)
+                    addedTasks++
+                }
+            }
+            for (exp in payload.expenses) {
+                val key = "${exp.createdAt}|${exp.amount}|${exp.category.trim().lowercase()}"
+                if (existingExpenseKeys.add(key)) {
+                    insertExpenseRow(db, exp)
+                    addedExpenses++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return CloudMergeResult(addedMemories, addedSessions, addedTasks, addedExpenses)
     }
 
     companion object {

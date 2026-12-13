@@ -1,0 +1,269 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Database: (default) Cloud Firestore Standard edition (asia-south1)
+// Auth: Firebase Authentication (Email/Password); strict single-owner model
+//       scoped to /users/{userId} where request.auth.uid == userId.
+//
+// Collection: users
+// Document ID: {userId} (must match authenticated request.auth.uid)
+// Fields:
+//   - email: string (optional, size <= 254) - user account email
+//   - updatedAt: int (required, >= 0) - epoch millis of last profile sync
+//   - systemPrompt: string (required, size <= 4000) - custom assistant prompt
+//
+// Collection: users/{userId}/memories
+// Document ID: {memoryId}
+// Fields:
+//   - fact: string (required, 1 <= size <= 1000) - remembered fact text
+//   - keywords: string (required, size <= 1000) - extracted search keywords
+//   - source: string (required, in ['auto', 'manual', 'backup', 'cloud']) - origin
+//   - createdAt: int (required, >= 0) - creation epoch millis (updated on cross-device fact sync)
+//
+// Collection: users/{userId}/tasks
+// Document ID: {taskId}
+// Fields:
+//   - title: string (required, 1 <= size <= 500) - task title
+//   - notes: string (required, size <= 2000) - task details/notes
+//   - dueAt: int | null (optional, if present and non-null must be int >= 0) - reminder epoch millis
+//   - isDone: bool (required) - completion state
+//   - createdAt: int (required, immutable, >= 0) - creation epoch millis
+//
+// Collection: users/{userId}/expenses
+// Document ID: {expenseId}
+// Fields:
+//   - amount: number (required, > 0 && <= 100000000) - expense amount
+//   - category: string (required, 1 <= size <= 64) - expense category
+//   - note: string (required, size <= 500) - optional note text
+//   - createdAt: int (required, immutable, >= 0) - creation epoch millis
+//
+// Collection: users/{userId}/sessions
+// Document ID: {sessionId}
+// Fields:
+//   - title: string (required, 1 <= size <= 100) - chat session title
+//   - isPinned: bool (required) - pinned state
+//   - createdAt: int (required, immutable, >= 0) - creation epoch millis
+//   - updatedAt: int (required, >= 0) - last update epoch millis
+//
+// Collection: users/{userId}/sessions/{sessionId}/messages
+// Document ID: {messageId}
+// Fields:
+//   - role: string (required, immutable, in ['user', 'assistant']) - sender role
+//   - content: string (required, size <= 50000) - message text
+//   - feedback: int (required, in [-1, 0, 1]) - user feedback score
+//   - correctedReply: string | null (optional, if present and non-null size <= 50000) - edited reply
+//   - responseMeta: string | null (optional, if present and non-null size <= 256) - metadata
+//   - createdAt: int (required, immutable, >= 0) - creation epoch millis
+//
+// Note on subcollections:
+//   Subcollections enforce ownership directly via isOwner(userId) without requiring
+//   parent document exists() checks so initial cloud-backup restores, concurrent
+//   sync writes, and post-delete cleanup work without extra document reads.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request has a valid Firebase Auth session
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the user-scoped document path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID field (if stored) matches authenticated user on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure UID field (if stored) is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist in resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate resulting document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields did not change on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate epoch milliseconds timestamp (non-negative integer)
+    function isValidEpochMillis(value) {
+      return value is int && value >= 0;
+    }
+
+    // Validate bounded string length
+    function isValidBoundedString(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate optional string field (if present, must be bounded string)
+    function isValidOptionalBoundedString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        isValidBoundedString(data[field], minLen, maxLen);
+    }
+
+    // Validate optional/nullable string field with max length
+    function isValidOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidBoundedString(data[field], 0, maxLen);
+    }
+
+    // Validate optional/nullable epoch millis field
+    function isValidOptionalNullableEpochMillis(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidEpochMillis(data[field]);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called on BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['email', 'updatedAt', 'systemPrompt']) &&
+        hasRequiredFields(['updatedAt', 'systemPrompt']) &&
+        isValidOptionalBoundedString(data, 'email', 0, 254) &&
+        isValidEpochMillis(data.updatedAt) &&
+        isValidBoundedString(data.systemPrompt, 0, 4000);
+    }
+
+    function isValidMemory(data) {
+      return hasOnlyAllowedFields(['fact', 'keywords', 'source', 'createdAt']) &&
+        hasRequiredFields(['fact', 'keywords', 'source', 'createdAt']) &&
+        isValidBoundedString(data.fact, 1, 1000) &&
+        isValidBoundedString(data.keywords, 0, 1000) &&
+        data.source is string &&
+        data.source in ['auto', 'manual', 'backup', 'cloud'] &&
+        isValidEpochMillis(data.createdAt);
+    }
+
+    function isValidTask(data) {
+      return hasOnlyAllowedFields(['title', 'notes', 'dueAt', 'isDone', 'createdAt']) &&
+        hasRequiredFields(['title', 'notes', 'isDone', 'createdAt']) &&
+        isValidBoundedString(data.title, 1, 500) &&
+        isValidBoundedString(data.notes, 0, 2000) &&
+        isValidOptionalNullableEpochMillis(data, 'dueAt') &&
+        data.isDone is bool &&
+        isValidEpochMillis(data.createdAt);
+    }
+
+    function isValidExpense(data) {
+      return hasOnlyAllowedFields(['amount', 'category', 'note', 'createdAt']) &&
+        hasRequiredFields(['amount', 'category', 'note', 'createdAt']) &&
+        data.amount is number &&
+        data.amount > 0 &&
+        data.amount <= 100000000 &&
+        isValidBoundedString(data.category, 1, 64) &&
+        isValidBoundedString(data.note, 0, 500) &&
+        isValidEpochMillis(data.createdAt);
+    }
+
+    function isValidSession(data) {
+      return hasOnlyAllowedFields(['title', 'isPinned', 'createdAt', 'updatedAt']) &&
+        hasRequiredFields(['title', 'isPinned', 'createdAt', 'updatedAt']) &&
+        isValidBoundedString(data.title, 1, 100) &&
+        data.isPinned is bool &&
+        isValidEpochMillis(data.createdAt) &&
+        isValidEpochMillis(data.updatedAt);
+    }
+
+    function isValidMessage(data) {
+      return hasOnlyAllowedFields(['role', 'content', 'feedback', 'correctedReply', 'responseMeta', 'createdAt']) &&
+        hasRequiredFields(['role', 'content', 'feedback', 'createdAt']) &&
+        data.role is string &&
+        data.role in ['user', 'assistant'] &&
+        isValidBoundedString(data.content, 0, 50000) &&
+        data.feedback is int &&
+        data.feedback in [-1, 0, 1] &&
+        isValidOptionalNullableString(data, 'correctedReply', 50000) &&
+        isValidOptionalNullableString(data, 'responseMeta', 256) &&
+        isValidEpochMillis(data.createdAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Default deny on all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Private user profile and sync metadata
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && uidUnchanged() && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && uidNotModified() && isValidUser(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      // User memories (createdAt may be refreshed when content-addressed doc ID mem_<hash> syncs across devices)
+      match /memories/{memoryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && uidUnchanged() && isValidMemory(request.resource.data);
+        allow update: if isOwner(userId) && uidNotModified() && isValidMemory(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // User tasks and reminders
+      match /tasks/{taskId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && uidUnchanged() && isValidTask(request.resource.data);
+        allow update: if isOwner(userId) && uidNotModified() && isValidTask(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // User expenses
+      match /expenses/{expenseId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && uidUnchanged() && isValidExpense(request.resource.data);
+        allow update: if isOwner(userId) && uidNotModified() && isValidExpense(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Chat sessions and nested messages
+      match /sessions/{sessionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && uidUnchanged() && isValidSession(request.resource.data);
+        allow update: if isOwner(userId) && uidNotModified() && isValidSession(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId);
+
+        match /messages/{messageId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) && uidUnchanged() && isValidMessage(request.resource.data);
+          allow update: if isOwner(userId) && uidNotModified() && isValidMessage(request.resource.data) &&
+            areImmutableFieldsUnchanged(['role', 'createdAt']);
+          allow delete: if isOwner(userId);
+        }
+      }
+    }
+  }
+}
