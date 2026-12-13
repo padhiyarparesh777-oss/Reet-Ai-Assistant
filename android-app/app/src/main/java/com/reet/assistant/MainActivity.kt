@@ -57,6 +57,9 @@ class MainActivity : ComponentActivity() {
                     onPickModelFile = {
                         pickModelLauncher.launch(arrayOf("*/*"))
                     },
+                    onDownloadPreset = viewModel::downloadPreset,
+                    onLoadSavedModel = viewModel::loadSavedModel,
+                    onDeleteSavedModel = viewModel::deleteSavedModel,
                     onDownloadModelUrl = viewModel::downloadModelFromUrl,
                     onCancelDownload = viewModel::cancelDownload,
                     onAddMemory = viewModel::addManualMemory,

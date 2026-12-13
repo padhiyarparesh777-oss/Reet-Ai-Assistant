@@ -75,12 +75,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reet.assistant.data.ChatMessage
+import com.reet.assistant.engine.ModelPreset
+import com.reet.assistant.engine.ModelPresets
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -101,6 +104,9 @@ fun ReetAppScreen(
     onSelectSession: (Long) -> Unit,
     onDeleteSession: (Long) -> Unit,
     onPickModelFile: () -> Unit,
+    onDownloadPreset: (ModelPreset) -> Unit,
+    onLoadSavedModel: (File) -> Unit,
+    onDeleteSavedModel: (File) -> Unit,
     onDownloadModelUrl: (String) -> Unit,
     onCancelDownload: () -> Unit,
     onAddMemory: (String) -> Unit,
@@ -304,6 +310,8 @@ fun ReetAppScreen(
                         onSendMessage = onSendMessage,
                         onStopGenerating = onStopGenerating,
                         onPickModelFile = onPickModelFile,
+                        onDownloadPreset = onDownloadPreset,
+                        onCancelDownload = onCancelDownload,
                         onOpenModels = { activeScreen = ActiveScreen.MODELS },
                         onOpenSettings = { activeScreen = ActiveScreen.SETTINGS },
                         onRateMessage = onRateMessage,
@@ -318,6 +326,9 @@ fun ReetAppScreen(
                     ActiveScreen.MODELS -> ModelSetupView(
                         state = state,
                         onPickModelFile = onPickModelFile,
+                        onDownloadPreset = onDownloadPreset,
+                        onLoadSavedModel = onLoadSavedModel,
+                        onDeleteSavedModel = onDeleteSavedModel,
                         onDownloadModelUrl = onDownloadModelUrl,
                         onCancelDownload = onCancelDownload,
                     )
@@ -348,6 +359,8 @@ private fun ChatView(
     onSendMessage: (String) -> Unit,
     onStopGenerating: () -> Unit,
     onPickModelFile: () -> Unit,
+    onDownloadPreset: (ModelPreset) -> Unit,
+    onCancelDownload: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenSettings: () -> Unit,
     onRateMessage: (Long, Int, String?) -> Unit,
@@ -355,6 +368,7 @@ private fun ChatView(
 ) {
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val uriHandler = LocalUriHandler.current
     val hasEngine = state.isModelLoaded || (state.useCloudHybrid && state.geminiApiKey.isNotBlank())
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
@@ -378,30 +392,75 @@ private fun ChatView(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Load Reet's Offline Brain (.gguf)",
+                        text = "Quick Start: Activate Reet AI",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Colab se download ki hui `reet-ai-assistant-Q4_K_M.gguf` file select karein (ya URL se download karein).",
+                        text = "1 tap mein offline Google Gemma 3 1B download karein, apni Colab .gguf select karein, ya free Gemini API key lagayein.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onPickModelFile, enabled = !state.isModelLoading) {
-                            Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(18.dp))
+                    if (state.downloadProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { state.downloadProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = state.downloadLabel ?: "Downloading...",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onCancelDownload) {
+                                Text("Cancel")
+                            }
+                        }
+                    } else {
+                        val gemmaPreset = ModelPresets.OFFLINE_PRESETS.first()
+                        Button(
+                            onClick = { onDownloadPreset(gemmaPreset) },
+                            enabled = !state.isModelLoading,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Download, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (state.isModelLoading) "Loading..." else "Select .gguf")
+                            Text(
+                                if (state.isModelLoading) {
+                                    "Loading model..."
+                                } else {
+                                    "1-Tap Offline: Google Gemma 3 1B (${gemmaPreset.sizeLabel})"
+                                }
+                            )
                         }
-                        OutlinedButton(onClick = onOpenModels) {
-                            Text("URL / Details")
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onPickModelFile,
+                                enabled = !state.isModelLoading,
+                            ) {
+                                Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Select .gguf")
+                            }
+                            OutlinedButton(onClick = onOpenModels) {
+                                Text("More Models")
+                            }
                         }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    TextButton(onClick = onOpenSettings) {
-                        Text("Or enable Online Hybrid mode in Settings")
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { uriHandler.openUri(ModelPresets.GEMINI_API_KEY_URL) }) {
+                                Text("Get Free Gemini Key")
+                            }
+                            TextButton(onClick = onOpenSettings) {
+                                Text("Paste Key in Settings")
+                            }
+                        }
                     }
                 }
             }
@@ -680,6 +739,9 @@ private fun MemoryView(
 private fun ModelSetupView(
     state: ReetUiState,
     onPickModelFile: () -> Unit,
+    onDownloadPreset: (ModelPreset) -> Unit,
+    onLoadSavedModel: (File) -> Unit,
+    onDeleteSavedModel: (File) -> Unit,
     onDownloadModelUrl: (String) -> Unit,
     onCancelDownload: () -> Unit,
 ) {
@@ -715,6 +777,113 @@ private fun ModelSetupView(
             }
         }
 
+        if (state.downloadProgress != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    LinearProgressIndicator(
+                        progress = { state.downloadProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = state.downloadLabel ?: "Downloading...",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = onCancelDownload) {
+                        Text("Cancel Download")
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "1-Tap Offline Models (Free, No API Key)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        for (preset in ModelPresets.OFFLINE_PRESETS) {
+            val savedFile = state.savedModels.firstOrNull { it.name == preset.fileName }
+            val isLoaded = savedFile != null && savedFile.absolutePath == state.modelPath && state.isModelLoaded
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(preset.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "${preset.sizeLabel} • ${preset.subtitle}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = { onDownloadPreset(preset) },
+                            enabled = !isLoaded && !state.isModelLoading && state.downloadProgress == null,
+                        ) {
+                            Text(
+                                when {
+                                    isLoaded -> "Active"
+                                    savedFile != null -> "Load"
+                                    else -> "Get"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.savedModels.isNotEmpty()) {
+            HorizontalDivider()
+            Text(
+                text = "Downloaded Models on Phone",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            for (file in state.savedModels) {
+                val isLoaded = file.absolutePath == state.modelPath && state.isModelLoaded
+                val sizeMb = file.length() / (1024f * 1024f)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(file.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            Text("%.1f MB".format(sizeMb), style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(
+                            onClick = { onLoadSavedModel(file) },
+                            enabled = !isLoaded && !state.isModelLoading,
+                        ) {
+                            Text(if (isLoaded) "Active" else "Load")
+                        }
+                        IconButton(
+                            onClick = { onDeleteSavedModel(file) },
+                            enabled = !state.isModelLoading,
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete model")
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider()
+
         Button(
             onClick = onPickModelFile,
             enabled = !state.isModelLoading && state.downloadProgress == null,
@@ -722,13 +891,11 @@ private fun ModelSetupView(
         ) {
             Icon(Icons.Default.FolderOpen, null)
             Spacer(Modifier.width(8.dp))
-            Text("Pick .gguf File from Phone Storage")
+            Text("Pick Your Colab .gguf File from Storage")
         }
 
-        HorizontalDivider()
-
         Text(
-            text = "Or Download .gguf via Direct URL",
+            text = "Or Download Custom .gguf URL",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
@@ -739,29 +906,14 @@ private fun ModelSetupView(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-
-        if (state.downloadProgress != null) {
-            LinearProgressIndicator(
-                progress = { state.downloadProgress },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = state.downloadLabel ?: "Downloading...",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedButton(onClick = onCancelDownload) {
-                Text("Cancel Download")
-            }
-        } else {
-            Button(
-                onClick = { onDownloadModelUrl(urlInput) },
-                enabled = urlInput.isNotBlank() && !state.isModelLoading,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Default.Download, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Download & Load Model")
-            }
+        Button(
+            onClick = { onDownloadModelUrl(urlInput) },
+            enabled = urlInput.isNotBlank() && !state.isModelLoading && state.downloadProgress == null,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Default.Download, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Download & Load URL")
         }
     }
 }
@@ -775,6 +927,7 @@ private fun SettingsView(
     var useCloud by remember(state.useCloudHybrid) { mutableStateOf(state.useCloudHybrid) }
     var apiKey by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
     var modelName by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
+    val uriHandler = LocalUriHandler.current
 
     Column(
         modifier = Modifier
@@ -791,37 +944,59 @@ private fun SettingsView(
             minLines = 3,
         )
 
-        Row(
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Smart Online Hybrid Mode", fontWeight = FontWeight.SemiBold)
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Smart Online Hybrid Mode (Gemini)", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Uses Gemini cloud model when enabled while keeping Reet persona & local SQLite Memory Bank.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = useCloud, onCheckedChange = { useCloud = it })
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        useCloud = true
+                        uriHandler.openUri(ModelPresets.GEMINI_API_KEY_URL)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Get Free Gemini API Key (Google AI Studio)")
+                }
                 Text(
-                    text = "Uses Gemini API when enabled (keeps your Reet prompt & local SQLite memories).",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Tip: Key create karke copy karein, niche paste karein aur Save dabayein.",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            Switch(checked = useCloud, onCheckedChange = { useCloud = it })
-        }
 
-        if (useCloud) {
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("Gemini API Key") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            OutlinedTextField(
-                value = modelName,
-                onValueChange = { modelName = it },
-                label = { Text("Gemini Model ID") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
+                if (useCloud) {
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("Gemini API Key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = modelName,
+                        onValueChange = { modelName = it },
+                        label = { Text("Gemini Model ID") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+            }
         }
 
         Button(

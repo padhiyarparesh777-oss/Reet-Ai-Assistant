@@ -14,6 +14,8 @@ import com.reet.assistant.data.ReetDatabase
 import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
 import com.reet.assistant.engine.ModelDownloader
+import com.reet.assistant.engine.ModelPreset
+import com.reet.assistant.engine.ModelPresets
 import com.reet.assistant.engine.OfflineLlmEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,6 +33,7 @@ data class ReetUiState(
     val messages: List<ChatMessage> = emptyList(),
     val memories: List<MemoryItem> = emptyList(),
     val modelPath: String = "",
+    val savedModels: List<File> = emptyList(),
     val isModelLoaded: Boolean = false,
     val isModelLoading: Boolean = false,
     val isGenerating: Boolean = false,
@@ -75,6 +78,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val messages = db.getMessages(activeId)
         val memories = db.listMemories()
         val pairsCount = db.getTrainingPairs().size
+        val savedModels = ModelPresets.listSavedModels(getApplication())
 
         _uiState.update {
             it.copy(
@@ -83,6 +87,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 messages = messages,
                 memories = memories,
                 modelPath = prefs.modelPath,
+                savedModels = savedModels,
                 useCloudHybrid = prefs.useCloudHybrid,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
@@ -169,13 +174,59 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadModelFromUrl(url: String) {
+    fun downloadPreset(preset: ModelPreset) {
+        val existing = ModelPresets.listSavedModels(getApplication())
+            .firstOrNull { it.name == preset.fileName }
+        if (existing != null) {
+            loadSavedModel(existing)
+            return
+        }
+        downloadModelFromUrl(preset.downloadUrl, preset.fileName)
+    }
+
+    fun loadSavedModel(file: File) {
+        if (_uiState.value.isModelLoading || _uiState.value.isGenerating) return
+        viewModelScope.launch {
+            loadOfflineModel(file.absolutePath, showFailureBanner = true)
+        }
+    }
+
+    fun deleteSavedModel(file: File) {
+        if (_uiState.value.isModelLoading || _uiState.value.isGenerating) return
+        viewModelScope.launch {
+            val wasLoaded = file.absolutePath == prefs.modelPath
+            withContext(Dispatchers.IO) {
+                if (wasLoaded) {
+                    offlineEngine.unloadIfLoaded()
+                    prefs.modelPath = ""
+                }
+                file.delete()
+            }
+            val models = withContext(Dispatchers.IO) { ModelPresets.listSavedModels(getApplication()) }
+            _uiState.update {
+                it.copy(
+                    savedModels = models,
+                    modelPath = if (wasLoaded) "" else it.modelPath,
+                    isModelLoaded = if (wasLoaded) false else it.isModelLoaded,
+                    statusBanner = "Deleted ${file.name}.",
+                )
+            }
+        }
+    }
+
+    fun downloadModelFromUrl(url: String, targetFileName: String? = null) {
         if (_uiState.value.downloadProgress != null) return
+        val resolvedName = targetFileName ?: url.trim()
+            .substringAfterLast('/')
+            .substringBefore('?')
+            .ifBlank { "reet-model.gguf" }
+            .let { if (it.endsWith(".gguf", ignoreCase = true)) it else "$it.gguf" }
+
         downloadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     downloadProgress = 0f,
-                    downloadLabel = "Starting download...",
+                    downloadLabel = "Starting download ($resolvedName)...",
                     statusBanner = null,
                 )
             }
@@ -183,14 +234,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 val file = ModelDownloader.downloadGguf(
                     context = getApplication(),
                     rawUrl = url,
+                    fileName = resolvedName,
                     onProgress = { downloaded, total ->
                         val ratio = if (total > 0) downloaded.toFloat() / total.toFloat() else 0f
                         val mbDone = downloaded / (1024f * 1024f)
                         val label = if (total > 0) {
                             val mbTotal = total / (1024f * 1024f)
-                            "Downloading: %.1f / %.1f MB".format(mbDone, mbTotal)
+                            "Downloading $resolvedName: %.1f / %.1f MB".format(mbDone, mbTotal)
                         } else {
-                            "Downloading: %.1f MB".format(mbDone)
+                            "Downloading $resolvedName: %.1f MB".format(mbDone)
                         }
                         _uiState.update {
                             it.copy(
@@ -226,9 +278,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val sysPrompt = buildSystemPromptWithCoreMemories(memories)
             offlineEngine.loadWithSystemPrompt(modelPath, sysPrompt)
             prefs.modelPath = modelPath
+            val savedModels = withContext(Dispatchers.IO) { ModelPresets.listSavedModels(getApplication()) }
             _uiState.update {
                 it.copy(
                     modelPath = modelPath,
+                    savedModels = savedModels,
                     isModelLoaded = true,
                     isModelLoading = false,
                     statusBanner = "Reet offline model ready: ${File(modelPath).name}",
