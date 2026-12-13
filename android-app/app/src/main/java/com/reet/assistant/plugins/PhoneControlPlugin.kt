@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Environment
@@ -18,11 +19,23 @@ import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import java.net.URLEncoder
 import java.util.Calendar
 
 object PhoneControlPlugin {
+    private val APP_ALIASES = mapOf(
+        "insta" to "instagram",
+        "ig" to "instagram",
+        "yt" to "youtube",
+        "watsapp" to "whatsapp",
+        "whats app" to "whatsapp",
+        "gpay" to "google pay",
+        "calc" to "calculator",
+        "galary" to "gallery",
+    )
+
     private val APP_PACKAGES = mapOf(
         "instagram" to "com.instagram.android",
         "whatsapp" to "com.whatsapp",
@@ -34,7 +47,8 @@ object PhoneControlPlugin {
     )
 
     fun openApp(context: Context, appName: String): String {
-        val key = appName.trim().lowercase()
+        val rawKey = appName.trim().lowercase()
+        val key = APP_ALIASES.entries.firstOrNull { rawKey == it.key || rawKey.contains(it.key) }?.value ?: rawKey
         return when {
             key.contains("setting") -> {
                 startSafeActivity(context, Intent(Settings.ACTION_SETTINGS))
@@ -45,20 +59,164 @@ object PhoneControlPlugin {
                 "Opened Camera."
             }
             else -> {
-                val pkg = APP_PACKAGES.entries.firstOrNull { key.contains(it.key) }?.value
-                if (pkg != null) {
-                    val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                val pm = context.packageManager
+                val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                val resolvedApps = pm.queryIntentActivities(launcherIntent, 0)
+                    .mapNotNull { info ->
+                        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                        val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                        label to pkg
+                    }
+
+                val matched = resolvedApps.firstOrNull { (label, _) ->
+                    label.equals(key, ignoreCase = true)
+                } ?: resolvedApps.firstOrNull { (label, _) ->
+                    label.lowercase().startsWith(key)
+                } ?: resolvedApps.firstOrNull { (label, pkg) ->
+                    label.contains(key, ignoreCase = true) || pkg.contains(key, ignoreCase = true)
+                }
+
+                val targetPkg = matched?.second
+                    ?: APP_PACKAGES.entries.firstOrNull { key.contains(it.key) }?.value
+
+                if (targetPkg != null) {
+                    val launch = pm.getLaunchIntentForPackage(targetPkg)
                     if (launch != null) {
                         startSafeActivity(context, launch)
-                        "Opened $appName."
+                        "Opened ${matched?.first?.ifBlank { appName } ?: appName}."
                     } else {
-                        "App '$appName' ($pkg) is not installed on this device."
+                        "App '$appName' ($targetPkg) cannot be launched directly."
                     }
                 } else {
-                    "Unsupported app name '$appName'. Supported shortcuts: Instagram, WhatsApp, YouTube, Chrome, Spotify, Gmail, Maps, Camera, Settings."
+                    "No installed app found matching '$appName'."
                 }
             }
         }
+    }
+
+    fun listInstalledApps(context: Context, filter: String = ""): String {
+        val pm = context.packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val cleanFilter = filter.trim()
+        val names = pm.queryIntentActivities(launcherIntent, 0)
+            .mapNotNull { it.loadLabel(pm)?.toString()?.trim()?.takeIf { lbl -> lbl.isNotEmpty() } }
+            .distinct()
+            .filter { cleanFilter.isEmpty() || it.contains(cleanFilter, ignoreCase = true) }
+            .sortedBy { it.lowercase() }
+
+        if (names.isEmpty()) {
+            return if (cleanFilter.isEmpty()) "No launchable apps listed." else "No installed app matched '$cleanFilter'."
+        }
+        return "Installed apps (${names.size}):\n" + names.take(40).joinToString(", ")
+    }
+
+    fun controlMedia(context: Context, command: String): String {
+        val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val clean = command.trim().lowercase()
+        val keyCode = when {
+            clean.contains("next") || clean.contains("skip") || clean.contains("aage") -> KeyEvent.KEYCODE_MEDIA_NEXT
+            clean.contains("prev") || clean.contains("piche") || clean.contains("back") -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            clean.contains("stop") -> KeyEvent.KEYCODE_MEDIA_STOP
+            clean.contains("pause") -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            clean.contains("play") -> KeyEvent.KEYCODE_MEDIA_PLAY
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        audioMgr.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audioMgr.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        return "Media command sent: ${command.ifBlank { "play/pause" }}."
+    }
+
+    fun adjustVolume(
+        context: Context,
+        streamName: String = "media",
+        action: String = "status",
+        percent: Int? = null,
+    ): String {
+        val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val streamType = when {
+            streamName.contains("ring", ignoreCase = true) -> AudioManager.STREAM_RING
+            streamName.contains("alarm", ignoreCase = true) -> AudioManager.STREAM_ALARM
+            streamName.contains("notif", ignoreCase = true) -> AudioManager.STREAM_NOTIFICATION
+            else -> AudioManager.STREAM_MUSIC
+        }
+        val maxVol = audioMgr.getStreamMaxVolume(streamType).coerceAtLeast(1)
+        val cleanAction = action.trim().lowercase()
+
+        when {
+            percent != null -> {
+                val safePct = percent.coerceIn(0, 100)
+                val target = ((maxVol * safePct) / 100.0).toInt().coerceIn(0, maxVol)
+                audioMgr.setStreamVolume(streamType, target, AudioManager.FLAG_SHOW_UI)
+            }
+            cleanAction.contains("mute") && !cleanAction.contains("unmute") -> {
+                audioMgr.adjustStreamVolume(streamType, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+            }
+            cleanAction.contains("unmute") -> {
+                audioMgr.adjustStreamVolume(streamType, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+            }
+            cleanAction.contains("max") || cleanAction.contains("full") -> {
+                audioMgr.setStreamVolume(streamType, maxVol, AudioManager.FLAG_SHOW_UI)
+            }
+            cleanAction.contains("up") || cleanAction.contains("badha") || cleanAction.contains("increase") -> {
+                audioMgr.adjustStreamVolume(streamType, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            }
+            cleanAction.contains("down") || cleanAction.contains("kam") || cleanAction.contains("decrease") || cleanAction.contains("low") -> {
+                audioMgr.adjustStreamVolume(streamType, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            }
+        }
+        val nowVol = audioMgr.getStreamVolume(streamType)
+        val pct = (nowVol * 100) / maxVol
+        return "Volume ($streamName): $pct% ($nowVol/$maxVol)."
+    }
+
+    fun openYouTubeSearch(context: Context, query: String): String {
+        val clean = query.trim()
+        require(clean.isNotEmpty()) { "YouTube search query cannot be empty." }
+        val url = "https://www.youtube.com/results?search_query=" + URLEncoder.encode(clean, "UTF-8")
+        startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        return "Opened YouTube search for '$clean'."
+    }
+
+    fun openMapsNavigation(context: Context, destination: String): String {
+        val clean = destination.trim()
+        require(clean.isNotEmpty()) { "Destination cannot be empty." }
+        val navIntent = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(clean)))
+        try {
+            startSafeActivity(context, navIntent)
+            return "Started Google Maps navigation to '$clean'."
+        } catch (_: Exception) {
+            val webUrl = "https://www.google.com/maps/search/?api=1&query=" + URLEncoder.encode(clean, "UTF-8")
+            startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
+            return "Opened Maps for '$clean'."
+        }
+    }
+
+    fun openSpotifySearch(context: Context, query: String): String {
+        val clean = query.trim()
+        require(clean.isNotEmpty()) { "Spotify query cannot be empty." }
+        val spIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(clean)))
+        try {
+            startSafeActivity(context, spIntent)
+            return "Opened Spotify search for '$clean'."
+        } catch (_: Exception) {
+            val webUrl = "https://open.spotify.com/search/" + Uri.encode(clean)
+            startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
+            return "Opened Spotify web search for '$clean'."
+        }
+    }
+
+    fun composeEmail(context: Context, to: String, subject: String, body: String): String {
+        val uri = Uri.parse("mailto:${Uri.encode(to.trim())}")
+        val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        startSafeActivity(context, intent)
+        return "Opened email composer${if (to.isNotBlank()) " for $to" else ""}."
     }
 
     fun toggleFlashlight(context: Context, enabled: Boolean): String {
@@ -100,9 +258,15 @@ object PhoneControlPlugin {
         val key = panel.trim().lowercase()
         val action = when {
             key.contains("wifi") || key.contains("wi-fi") -> Settings.Panel.ACTION_WIFI
-            key.contains("internet") || key.contains("network") -> Settings.Panel.ACTION_INTERNET_CONNECTIVITY
-            key.contains("volume") || key.contains("sound") -> Settings.Panel.ACTION_VOLUME
+            key.contains("internet") || key.contains("network") || key.contains("data") -> Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+            key.contains("volume") || key.contains("sound") || key.contains("dnd") -> Settings.Panel.ACTION_VOLUME
             key.contains("bluetooth") -> Settings.ACTION_BLUETOOTH_SETTINGS
+            key.contains("display") || key.contains("bright") -> Settings.ACTION_DISPLAY_SETTINGS
+            key.contains("battery") -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            key.contains("location") || key.contains("gps") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            key.contains("access") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            key.contains("app") -> Settings.ACTION_APPLICATION_SETTINGS
+            key.contains("dev") -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         try {

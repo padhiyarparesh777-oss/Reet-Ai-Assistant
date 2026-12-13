@@ -170,6 +170,21 @@ class AppPreferences(context: Context) {
         get() = prefs.getInt(KEY_LAST_CHECKIN_MSG_INDEX, 0)
         set(value) = prefs.edit().putInt(KEY_LAST_CHECKIN_MSG_INDEX, value).apply()
 
+    var defaultCity: String
+        get() = prefs.getString(KEY_DEFAULT_CITY, DEFAULT_CITY_FALLBACK)
+            ?.trim()
+            ?.ifBlank { DEFAULT_CITY_FALLBACK }
+            ?: DEFAULT_CITY_FALLBACK
+        set(value) = prefs.edit().putString(KEY_DEFAULT_CITY, value.trim().ifBlank { DEFAULT_CITY_FALLBACK }).apply()
+
+    var enableScreenControlPlugin: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_SCREEN_CONTROL_PLUGIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_SCREEN_CONTROL_PLUGIN, value).apply()
+
+    var enableUtilitiesPlugin: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_UTILITIES_PLUGIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_UTILITIES_PLUGIN, value).apply()
+
     fun resolveSystemPrompt(): String =
         resolvePersonaPrompt(systemPrompt, companionNickname)
 
@@ -185,6 +200,9 @@ class AppPreferences(context: Context) {
         private const val KEY_CHECKIN_SLOT_3 = "checkin_slot_3"
         private const val KEY_CHECKIN_SLOT_4 = "checkin_slot_4"
         private const val KEY_LAST_CHECKIN_MSG_INDEX = "last_checkin_msg_index"
+        private const val KEY_DEFAULT_CITY = "default_city"
+        private const val KEY_ENABLE_SCREEN_CONTROL_PLUGIN = "enable_screen_control_plugin"
+        private const val KEY_ENABLE_UTILITIES_PLUGIN = "enable_utilities_plugin"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
@@ -221,6 +239,8 @@ class AppPreferences(context: Context) {
         const val DEFAULT_CHECKIN_SLOT_1 = "09:30"
         const val DEFAULT_CHECKIN_SLOT_2 = "15:00"
         const val DEFAULT_CHECKIN_SLOT_3 = "21:30"
+        const val DEFAULT_CITY_FALLBACK = "Delhi"
+        const val SHIZUKU_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"
         const val DEFAULT_SYSTEM_PROMPT =
             "You are Reet, a helpful, concise, and friendly personal AI assistant on Android. Match the user's language (English or Hinglish), use remembered personal facts naturally, and call available phone, web search, or Instagram plugins when helpful."
 

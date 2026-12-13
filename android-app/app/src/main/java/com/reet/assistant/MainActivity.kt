@@ -31,12 +31,16 @@ import com.reet.assistant.voice.WakeWordBus
 import com.reet.assistant.voice.WakeWordService
 import com.reet.assistant.widget.ReetWidgetProvider
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 import java.io.File
 
 class MainActivity : FragmentActivity() {
     private val viewModel: ReetViewModel by viewModels()
     private var pendingVoiceCallback: ((String) -> Unit)? = null
     private var pendingCameraUri: Uri? = null
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        viewModel.refreshSystemBridgesStatus()
+    }
 
     private val attachDocLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -131,6 +135,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -233,6 +238,10 @@ class MainActivity : FragmentActivity() {
                     onRunQuickPhoneAction = viewModel::runQuickPhoneAction,
                     onSavePluginSettings = viewModel::savePluginSettings,
                     onTestInstagramConnection = viewModel::testInstagramConnection,
+                    onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                    onRequestShizukuPermission = viewModel::requestShizukuPermission,
+                    onAddCustomSkill = viewModel::addCustomSkill,
+                    onDeleteCustomSkill = viewModel::deleteCustomSkill,
                     onAddTask = viewModel::addManualTask,
                     onToggleTaskDone = viewModel::toggleTaskDone,
                     onDeleteTask = viewModel::deleteTask,
@@ -293,9 +302,15 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         WakeWordBus.setAppForeground(true)
+        viewModel.refreshSystemBridgesStatus()
         if (viewModel.uiState.value.wakeWordEnabled && viewModel.hasAudioPermission() && !WakeWordBus.isServiceRunning.value) {
             WakeWordService.start(this)
         }
+    }
+
+    override fun onDestroy() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        super.onDestroy()
     }
 
     override fun onStop() {

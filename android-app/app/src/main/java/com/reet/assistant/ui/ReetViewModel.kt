@@ -28,6 +28,7 @@ import com.reet.assistant.data.AttachedImage
 import com.reet.assistant.data.BackupManager
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
+import com.reet.assistant.data.CustomSkillItem
 import com.reet.assistant.data.DailySpendPoint
 import com.reet.assistant.data.DocumentChunker
 import com.reet.assistant.data.DocumentProcessor
@@ -52,10 +53,14 @@ import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.CompanionCheckInScheduler
 import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.InstagramPlugin
+import com.reet.assistant.plugins.LocalSkillRouter
 import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PhoneControlPlugin
 import com.reet.assistant.plugins.PluginRegistry
+import com.reet.assistant.plugins.ReetAccessibilityService
 import com.reet.assistant.plugins.ReminderScheduler
+import com.reet.assistant.plugins.ShizukuBridgePlugin
+import com.reet.assistant.plugins.ShizukuStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +93,7 @@ data class ReetUiState(
     val memories: List<MemoryItem> = emptyList(),
     val tasks: List<TaskItem> = emptyList(),
     val habits: List<HabitItem> = emptyList(),
+    val customSkills: List<CustomSkillItem> = emptyList(),
     val expenses: List<ExpenseItem> = emptyList(),
     val expenseStats: ExpenseStats = ExpenseStats(),
     val weeklySpendPoints: List<DailySpendPoint> = emptyList(),
@@ -113,6 +119,12 @@ data class ReetUiState(
     val enableInstagramPlugin: Boolean = true,
     val enableWebSearch: Boolean = true,
     val enableProductivityPlugin: Boolean = true,
+    val enableScreenControlPlugin: Boolean = true,
+    val enableUtilitiesPlugin: Boolean = true,
+    val defaultCity: String = AppPreferences.DEFAULT_CITY_FALLBACK,
+    val accessibilityEnabled: Boolean = false,
+    val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_RUNNING,
+    val shizukuPrivilegeLabel: String = "Inactive",
     val handsFreeVoice: Boolean = false,
     val voiceRate: Float = 1.0f,
     val biometricLockEnabled: Boolean = false,
@@ -258,6 +270,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val memories = db.listMemories()
         val tasks = db.listTasks(includeDone = true)
         val habits = db.listHabits()
+        val customSkills = db.listCustomSkills()
         val expenses = db.listExpenses()
         val expenseStats = db.getExpenseStats()
         val weeklySpendPoints = db.getLast7DaysExpenses()
@@ -279,6 +292,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 memories = memories,
                 tasks = tasks,
                 habits = habits,
+                customSkills = customSkills,
                 expenses = expenses,
                 expenseStats = expenseStats,
                 weeklySpendPoints = weeklySpendPoints,
@@ -298,6 +312,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
                 enableWebSearch = prefs.enableWebSearch,
                 enableProductivityPlugin = prefs.enableProductivityPlugin,
+                enableScreenControlPlugin = prefs.enableScreenControlPlugin,
+                enableUtilitiesPlugin = prefs.enableUtilitiesPlugin,
+                defaultCity = prefs.defaultCity,
+                accessibilityEnabled = ReetAccessibilityService.isEnabled(),
+                shizukuStatus = ShizukuBridgePlugin.getStatus(),
+                shizukuPrivilegeLabel = ShizukuBridgePlugin.getPrivilegeLabel(),
                 handsFreeVoice = prefs.handsFreeVoice,
                 voiceRate = prefs.voiceRate,
                 biometricLockEnabled = prefs.biometricLockEnabled,
@@ -699,14 +719,17 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val isImageRequest = attachedImg == null && ImagePromptDetector.extractImagePrompt(text) != null
+        val directLocalSkill = attachedImg == null &&
+            attachedDoc == null &&
+            LocalSkillRouter.match(text, state.customSkills)?.customPromptOverride == null
         val provider = state.resolvedProvider
-        if (!isImageRequest && provider == AiProviderMode.GEMINI && state.geminiApiKey.isBlank()) {
+        if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GEMINI && state.geminiApiKey.isBlank()) {
             _uiState.update {
                 it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
             }
             return
         }
-        if (!isImageRequest && provider == AiProviderMode.GROQ && state.groqApiKey.isBlank()) {
+        if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GROQ && state.groqApiKey.isBlank()) {
             _uiState.update {
                 it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
             }
@@ -811,14 +834,21 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val stateSnapshot = _uiState.value
         val imagePrompt = if (attachedImage == null) ImagePromptDetector.extractImagePrompt(modelUserText) else null
+        val localMatch = if (attachedImage == null && imagePrompt == null) {
+            LocalSkillRouter.match(modelUserText, stateSnapshot.customSkills)
+        } else {
+            null
+        }
+        val effectiveUserPrompt = localMatch?.customPromptOverride ?: modelUserText
+        val runsLocalSkillDirectly = localMatch != null && localMatch.customPromptOverride == null
         val provider = stateSnapshot.resolvedProvider
-        if (imagePrompt == null && provider == AiProviderMode.GEMINI && stateSnapshot.geminiApiKey.isBlank()) {
+        if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GEMINI && stateSnapshot.geminiApiKey.isBlank()) {
             _uiState.update {
                 it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
             }
             return
         }
-        if (imagePrompt == null && provider == AiProviderMode.GROQ && stateSnapshot.groqApiKey.isBlank()) {
+        if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GROQ && stateSnapshot.groqApiKey.isBlank()) {
             _uiState.update {
                 it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
             }
@@ -916,6 +946,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 enablePhone = stateSnapshot.enablePhonePlugin,
                 enableInstagram = stateSnapshot.enableInstagramPlugin,
                 enableProductivity = stateSnapshot.enableProductivityPlugin,
+                enableScreenControl = stateSnapshot.enableScreenControlPlugin,
+                enableUtilities = stateSnapshot.enableUtilitiesPlugin,
             )
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
             val titlePrompt = if (isFirstMessage && !isTemp && addUserMessageToDb) displayUserText else null
@@ -924,6 +956,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 nickname = stateSnapshot.companionNickname,
             )
             val modelLabel = when {
+                runsLocalSkillDirectly -> "Local Skill"
                 imagePrompt != null -> "Free Image AI"
                 provider == AiProviderMode.FREE_CLOUD -> "Free AI"
                 provider == AiProviderMode.GROQ -> stateSnapshot.groqModel
@@ -932,6 +965,19 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 val turnResult = when {
+                    runsLocalSkillDirectly && localMatch != null -> {
+                        val toolOutput = PluginRegistry.executeTool(
+                            context = getApplication(),
+                            prefs = prefs,
+                            toolName = localMatch.toolName,
+                            args = localMatch.args,
+                        )
+                        GeminiTurnResult.FinalText(
+                            text = toolOutput,
+                            toolsUsed = listOf(localMatch.toolName),
+                            citations = emptyList(),
+                        )
+                    }
                     imagePrompt != null -> {
                         makeStreamCallback(assistantMsgId).invoke("Creating image for \"$imagePrompt\"...")
                         val outFile = ImageGenClient.generateImageToLocalFile(getApplication(), imagePrompt)
@@ -947,7 +993,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             systemPrompt = resolvedSystemPrompt,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
-                            userMessage = modelUserText,
+                            userMessage = effectiveUserPrompt,
                             onPartialText = makeStreamCallback(assistantMsgId),
                         )
                     }
@@ -958,7 +1004,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             systemPrompt = resolvedSystemPrompt,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
-                            userMessage = modelUserText,
+                            userMessage = effectiveUserPrompt,
                             onPartialText = makeStreamCallback(assistantMsgId),
                         )
                     }
@@ -971,7 +1017,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             systemPrompt = resolvedSystemPrompt,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
-                            userMessage = modelUserText,
+                            userMessage = effectiveUserPrompt,
                             attachedImage = attachedImage,
                             activeTools = activeTools,
                             enableWebSearch = stateSnapshot.enableWebSearch,
@@ -986,7 +1032,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     geminiModel = modelLabel,
                     firstTurnTitlePrompt = titlePrompt,
                     result = turnResult,
-                    allowSmartTitle = imagePrompt == null && provider == AiProviderMode.GEMINI,
+                    allowSmartTitle = imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GEMINI,
                 )
             } catch (_: CancellationException) {
                 val currentPartial = _uiState.value.messages
@@ -996,7 +1042,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     .ifBlank { "(Stopped)" }
                 finishAssistantMessage(sessionId, assistantMsgId, currentPartial, "Stopped", emptyList())
             } catch (e: Exception) {
-                val errText = if (imagePrompt != null || provider != AiProviderMode.GEMINI) {
+                val errText = if (imagePrompt != null || runsLocalSkillDirectly || provider != AiProviderMode.GEMINI) {
                     e.message ?: "Request failed"
                 } else {
                     "Gemini error: ${e.message ?: "Request failed"}"
@@ -1017,6 +1063,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 enablePhone = stateSnapshot.enablePhonePlugin,
                 enableInstagram = stateSnapshot.enableInstagramPlugin,
                 enableProductivity = stateSnapshot.enableProductivityPlugin,
+                enableScreenControl = stateSnapshot.enableScreenControlPlugin,
+                enableUtilities = stateSnapshot.enableUtilitiesPlugin,
             )
             try {
                 val nextResult = CloudHybridClient.resumeAfterConfirmation(
@@ -1130,20 +1178,23 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         citations: List<WebCitation>,
     ) {
         val clean = content.trim()
-        val (latestMsgs, tasks, expenses, stats) = withContext(NonCancellable + Dispatchers.IO) {
+        val refreshBundle = withContext(NonCancellable + Dispatchers.IO) {
             val msgs = if (sessionId > 0L) {
                 db.updateMessageContent(messageId, clean, meta)
                 db.getMessages(sessionId)
             } else {
                 null
             }
-            Quad(
-                msgs,
-                db.listTasks(includeDone = true),
-                db.listExpenses(),
-                db.getExpenseStats(),
+            PostTurnRefreshBundle(
+                messages = msgs,
+                tasks = db.listTasks(includeDone = true),
+                habits = db.listHabits(),
+                expenses = db.listExpenses(),
+                stats = db.getExpenseStats(),
+                weekly = db.getLast7DaysExpenses(),
             )
         }
+        val latestMsgs = refreshBundle.messages
         _uiState.update { state ->
             val updatedMessages = latestMsgs ?: state.messages.map { msg ->
                 if (msg.id == messageId) msg.copy(content = clean, responseMeta = meta) else msg
@@ -1155,9 +1206,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             }
             state.copy(
                 messages = updatedMessages,
-                tasks = tasks,
-                expenses = expenses,
-                expenseStats = stats,
+                systemPrompt = prefs.systemPrompt,
+                tasks = refreshBundle.tasks,
+                habits = refreshBundle.habits,
+                expenses = refreshBundle.expenses,
+                expenseStats = refreshBundle.stats,
+                weeklySpendPoints = refreshBundle.weekly,
                 citationsByMessage = updatedCitations,
                 isGenerating = false,
                 pendingAction = null,
@@ -1174,12 +1228,66 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private data class Quad<A, B, C, D>(
-        val first: A,
-        val second: B,
-        val third: C,
-        val fourth: D,
+    private data class PostTurnRefreshBundle(
+        val messages: List<ChatMessage>?,
+        val tasks: List<TaskItem>,
+        val habits: List<HabitItem>,
+        val expenses: List<ExpenseItem>,
+        val stats: ExpenseStats,
+        val weekly: List<DailySpendPoint>,
     )
+
+    fun refreshSystemBridgesStatus() {
+        _uiState.update {
+            it.copy(
+                accessibilityEnabled = ReetAccessibilityService.isEnabled(),
+                shizukuStatus = ShizukuBridgePlugin.getStatus(),
+                shizukuPrivilegeLabel = ShizukuBridgePlugin.getPrivilegeLabel(),
+            )
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        val msg = ReetAccessibilityService.openAccessibilitySettings(getApplication())
+        _uiState.update { it.copy(statusBanner = msg) }
+    }
+
+    fun requestShizukuPermission() {
+        val msg = ShizukuBridgePlugin.requestPermission()
+        refreshSystemBridgesStatus()
+        _uiState.update { it.copy(statusBanner = msg) }
+    }
+
+    fun addCustomSkill(triggerPhrase: String, actionType: String, actionValue: String) {
+        val cleanTrigger = triggerPhrase.trim()
+        val cleanValue = actionValue.trim()
+        if (cleanTrigger.isEmpty() || cleanValue.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Trigger phrase aur action target dono bharein.") }
+            return
+        }
+        viewModelScope.launch {
+            val skills = withContext(Dispatchers.IO) {
+                db.addCustomSkill(cleanTrigger, actionType, cleanValue)
+                db.listCustomSkills()
+            }
+            _uiState.update {
+                it.copy(
+                    customSkills = skills,
+                    statusBanner = "Custom skill saved: \"$cleanTrigger\"!",
+                )
+            }
+        }
+    }
+
+    fun deleteCustomSkill(skillId: Long) {
+        viewModelScope.launch {
+            val skills = withContext(Dispatchers.IO) {
+                db.deleteCustomSkill(skillId)
+                db.listCustomSkills()
+            }
+            _uiState.update { it.copy(customSkills = skills) }
+        }
+    }
 
     fun stopGenerating() {
         generationJob?.cancel()
@@ -1199,18 +1307,32 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runQuickPhoneAction(actionKey: String) {
-        try {
-            val result = when (actionKey) {
-                "flash_on" -> PhoneControlPlugin.toggleFlashlight(getApplication(), true)
-                "flash_off" -> PhoneControlPlugin.toggleFlashlight(getApplication(), false)
-                "status" -> PhoneControlPlugin.getDeviceStatus(getApplication())
-                "wifi" -> PhoneControlPlugin.openSettingsPanel(getApplication(), "wifi")
-                "instagram" -> PhoneControlPlugin.openApp(getApplication(), "instagram")
-                else -> "Unknown test action"
+        viewModelScope.launch {
+            try {
+                val result = when (actionKey) {
+                    "flash_on" -> PhoneControlPlugin.toggleFlashlight(getApplication(), true)
+                    "flash_off" -> PhoneControlPlugin.toggleFlashlight(getApplication(), false)
+                    "status" -> PhoneControlPlugin.getDeviceStatus(getApplication())
+                    "wifi" -> PhoneControlPlugin.openSettingsPanel(getApplication(), "wifi")
+                    "instagram" -> PhoneControlPlugin.openApp(getApplication(), "instagram")
+                    "media_toggle" -> PhoneControlPlugin.controlMedia(getApplication(), "toggle")
+                    "vol_up" -> PhoneControlPlugin.adjustVolume(getApplication(), "media", "up")
+                    "vol_down" -> PhoneControlPlugin.adjustVolume(getApplication(), "media", "down")
+                    "apps_list" -> PhoneControlPlugin.listInstalledApps(getApplication())
+                    "read_screen" -> ReetAccessibilityService.readCurrentScreen()
+                    "routine_morning" -> PluginRegistry.executeTool(getApplication(), prefs, "run_routine", mapOf("routine_name" to "morning"))
+                    "routine_study" -> {
+                        val out = PluginRegistry.executeTool(getApplication(), prefs, "run_routine", mapOf("routine_name" to "study"))
+                        _uiState.update { it.copy(systemPrompt = prefs.systemPrompt) }
+                        out
+                    }
+                    "routine_night" -> PluginRegistry.executeTool(getApplication(), prefs, "run_routine", mapOf("routine_name" to "night"))
+                    else -> "Unknown test action"
+                }
+                _uiState.update { it.copy(statusBanner = result) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(statusBanner = e.message ?: "Action failed.") }
             }
-            _uiState.update { it.copy(statusBanner = result) }
-        } catch (e: Exception) {
-            _uiState.update { it.copy(statusBanner = e.message ?: "Action failed.") }
         }
     }
 
@@ -1219,6 +1341,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         enableInstagram: Boolean,
         enableWebSearch: Boolean,
         enableProductivity: Boolean,
+        enableScreenControl: Boolean,
+        enableUtilities: Boolean,
+        defaultCity: String,
         igAccountId: String,
         igAccessToken: String,
     ) {
@@ -1226,6 +1351,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         prefs.enableInstagramPlugin = enableInstagram
         prefs.enableWebSearch = enableWebSearch
         prefs.enableProductivityPlugin = enableProductivity
+        prefs.enableScreenControlPlugin = enableScreenControl
+        prefs.enableUtilitiesPlugin = enableUtilities
+        prefs.defaultCity = defaultCity
         prefs.instagramAccountId = igAccountId.trim()
         prefs.instagramAccessToken = igAccessToken.trim()
 
@@ -1235,6 +1363,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
                 enableWebSearch = prefs.enableWebSearch,
                 enableProductivityPlugin = prefs.enableProductivityPlugin,
+                enableScreenControlPlugin = prefs.enableScreenControlPlugin,
+                enableUtilitiesPlugin = prefs.enableUtilitiesPlugin,
+                defaultCity = prefs.defaultCity,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
                 statusBanner = "Plugin settings saved!",

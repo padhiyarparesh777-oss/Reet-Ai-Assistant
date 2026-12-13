@@ -136,6 +136,63 @@ object PluginRegistry {
                 ToolParamSpec("message", "STRING", "Message text to prefill"),
             ),
         ),
+        PluginToolSpec(
+            name = "list_installed_apps",
+            category = "phone",
+            description = "List installed launchable Android apps on the phone (optionally filtered by keyword).",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("filter", "STRING", "Optional partial app name filter", required = false)),
+        ),
+        PluginToolSpec(
+            name = "control_media",
+            category = "phone",
+            description = "Control current playing music/video media directly: play, pause, toggle, next, previous, stop.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("command", "STRING", "play, pause, toggle, next, previous, or stop")),
+        ),
+        PluginToolSpec(
+            name = "adjust_volume",
+            category = "phone",
+            description = "Check or adjust phone volume (media, ring, alarm, notification): up, down, mute, unmute, max, or exact percent 0-100.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("stream", "STRING", "media, ring, alarm, or notification", required = false),
+                ToolParamSpec("action", "STRING", "up, down, mute, unmute, max, percent, or status", required = false),
+                ToolParamSpec("percent", "INTEGER", "Target volume percentage 0-100 when action=percent", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "open_youtube_search",
+            category = "phone",
+            description = "Open YouTube directly with a video or song search query.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("query", "STRING", "Search query for YouTube")),
+        ),
+        PluginToolSpec(
+            name = "open_maps_navigation",
+            category = "phone",
+            description = "Start Google Maps directions/navigation to a destination.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("destination", "STRING", "Address, place name, or city")),
+        ),
+        PluginToolSpec(
+            name = "open_spotify_search",
+            category = "phone",
+            description = "Search songs or artists directly in Spotify.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("query", "STRING", "Song or artist name")),
+        ),
+        PluginToolSpec(
+            name = "compose_email",
+            category = "phone",
+            description = "Open the email app with pre-filled recipient, subject, and body.",
+            requiresConfirmation = true,
+            params = listOf(
+                ToolParamSpec("to", "STRING", "Recipient email address", required = false),
+                ToolParamSpec("subject", "STRING", "Email subject", required = false),
+                ToolParamSpec("body", "STRING", "Email message body", required = false),
+            ),
+        ),
     )
 
     val INSTAGRAM_TOOLS = listOf(
@@ -240,22 +297,155 @@ object PluginRegistry {
             requiresConfirmation = false,
             params = emptyList(),
         ),
+        PluginToolSpec(
+            name = "add_habit",
+            category = "productivity",
+            description = "Create a new daily habit with daily target count.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("title", "STRING", "Habit title e.g. Workout, Drink Water"),
+                ToolParamSpec("target_per_day", "INTEGER", "Daily target count (1-20)", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "complete_habit",
+            category = "productivity",
+            description = "Increment or mark a daily habit as completed for today and update streak.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("query", "STRING", "Habit ID or title")),
+        ),
+        PluginToolSpec(
+            name = "list_habits",
+            category = "productivity",
+            description = "List all daily habits with today's progress and streak days.",
+            requiresConfirmation = false,
+            params = emptyList(),
+        ),
+        PluginToolSpec(
+            name = "run_routine",
+            category = "productivity",
+            description = "Run a multi-step smart daily routine: morning, study, night, or music.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("routine_name", "STRING", "morning, study, night, or music")),
+        ),
+    )
+
+    val SCREEN_CONTROL_TOOLS = listOf(
+        PluginToolSpec(
+            name = "screen_read",
+            category = "screen_control",
+            description = "Read visible text and clickable buttons from the currently open phone screen (requires Reet Accessibility enabled).",
+            requiresConfirmation = false,
+            params = emptyList(),
+        ),
+        PluginToolSpec(
+            name = "screen_click_text",
+            category = "screen_control",
+            description = "Tap a visible button or UI label on the current screen by text (requires Reet Accessibility enabled).",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("label", "STRING", "Button text or label to tap")),
+        ),
+        PluginToolSpec(
+            name = "screen_scroll",
+            category = "screen_control",
+            description = "Scroll the current active screen up or down.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("direction", "STRING", "down or up")),
+        ),
+        PluginToolSpec(
+            name = "screen_type_text",
+            category = "screen_control",
+            description = "Type text into the currently focused input box on screen.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("text", "STRING", "Text to type")),
+        ),
+        PluginToolSpec(
+            name = "device_global_action",
+            category = "screen_control",
+            description = "Perform system navigation/action: back, home, recents, notifications, quick_settings, screenshot, lock_screen.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("action", "STRING", "back, home, recents, notifications, quick_settings, screenshot, or lock_screen")),
+        ),
+        PluginToolSpec(
+            name = "shizuku_system_action",
+            category = "screen_control",
+            description = "Execute privileged ADB/Root system actions via Shizuku (wifi_on, wifi_off, data_on, data_off, bluetooth_on, bluetooth_off, dark_mode_on, dark_mode_off, swipe_screen, tap_xy, keyevent).",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("action", "STRING", "wifi_on, wifi_off, bluetooth_on, bluetooth_off, data_on, data_off, dark_mode_on, dark_mode_off, swipe_screen, tap_xy, keyevent"),
+                ToolParamSpec("arg", "STRING", "Optional argument e.g. down/up, 500,800, or keycode", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "shizuku_force_stop",
+            category = "screen_control",
+            description = "Force-stop an Android package using Shizuku privilege.",
+            requiresConfirmation = true,
+            params = listOf(ToolParamSpec("package_name", "STRING", "Android package name like com.instagram.android")),
+        ),
+    )
+
+    val UTILITY_TOOLS = listOf(
+        PluginToolSpec(
+            name = "get_weather",
+            category = "utilities",
+            description = "Get live weather temperature, humidity, wind, condition, and rain probability for a city (free Open-Meteo API).",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("city", "STRING", "City name e.g. Surat, Mumbai, Delhi", required = false)),
+        ),
+        PluginToolSpec(
+            name = "convert_currency",
+            category = "utilities",
+            description = "Convert money between currencies using live exchange rates (e.g. USD to INR).",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("amount", "NUMBER", "Amount to convert"),
+                ToolParamSpec("from_currency", "STRING", "3-letter source currency code e.g. USD"),
+                ToolParamSpec("to_currency", "STRING", "3-letter target currency code e.g. INR"),
+            ),
+        ),
+        PluginToolSpec(
+            name = "define_word",
+            category = "utilities",
+            description = "Look up dictionary phonetic, definition, and example sentence for an English word.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("word", "STRING", "English word to define")),
+        ),
+        PluginToolSpec(
+            name = "wiki_summary",
+            category = "utilities",
+            description = "Fetch a concise Wikipedia summary for any topic, person, or concept.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("topic", "STRING", "Topic name")),
+        ),
+        PluginToolSpec(
+            name = "calculate_math",
+            category = "utilities",
+            description = "Evaluate math arithmetic, percentages (e.g. '1500 ka 18%'), and square roots accurately.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("expression", "STRING", "Math or percentage expression")),
+        ),
     )
 
     fun activeTools(
         enablePhone: Boolean,
         enableInstagram: Boolean,
         enableProductivity: Boolean = false,
+        enableScreenControl: Boolean = false,
+        enableUtilities: Boolean = false,
     ): List<PluginToolSpec> {
         val list = mutableListOf<PluginToolSpec>()
         if (enablePhone) list.addAll(PHONE_TOOLS)
         if (enableInstagram) list.addAll(INSTAGRAM_TOOLS)
         if (enableProductivity) list.addAll(PRODUCTIVITY_TOOLS)
+        if (enableScreenControl) list.addAll(SCREEN_CONTROL_TOOLS)
+        if (enableUtilities) list.addAll(UTILITY_TOOLS)
         return list
     }
 
     fun findSpec(toolName: String): PluginToolSpec? {
-        return (PHONE_TOOLS + INSTAGRAM_TOOLS + PRODUCTIVITY_TOOLS).firstOrNull { it.name == toolName }
+        return (PHONE_TOOLS + INSTAGRAM_TOOLS + PRODUCTIVITY_TOOLS + SCREEN_CONTROL_TOOLS + UTILITY_TOOLS)
+            .firstOrNull { it.name == toolName }
     }
 
     fun buildActionSummary(toolName: String, args: Map<String, String>): String {
@@ -263,6 +453,8 @@ object PluginRegistry {
             "open_dialer" -> "Open Dialer for ${args["phone_number"].orEmpty()}"
             "compose_sms" -> "Compose SMS to ${args["phone_number"].orEmpty()}: \"${args["message"].orEmpty()}\""
             "open_whatsapp_chat" -> "Open WhatsApp for ${args["phone_number"].orEmpty()}: \"${args["message"].orEmpty()}\""
+            "compose_email" -> "Compose email to ${args["to"].orEmpty()}: \"${args["subject"].orEmpty()}\""
+            "shizuku_force_stop" -> "Force-stop app ${args["package_name"].orEmpty()} via Shizuku"
             "instagram_reply_comment" -> "Reply on Instagram comment ${args["comment_id"].orEmpty()}: \"${args["message"].orEmpty()}\""
             "instagram_publish_image" -> "Publish Instagram post (${args["image_url"].orEmpty()}) with caption: \"${args["caption"].orEmpty()}\""
             else -> "Run $toolName(${args.entries.joinToString { "${it.key}=${it.value}" }})"
@@ -316,6 +508,38 @@ object PluginRegistry {
                 args["phone_number"].orEmpty(),
                 args["message"].orEmpty(),
             )
+            "list_installed_apps" -> PhoneControlPlugin.listInstalledApps(
+                context,
+                args["filter"].orEmpty(),
+            )
+            "control_media" -> PhoneControlPlugin.controlMedia(
+                context,
+                args["command"].orEmpty(),
+            )
+            "adjust_volume" -> PhoneControlPlugin.adjustVolume(
+                context,
+                args["stream"].orEmpty().ifBlank { "media" },
+                args["action"].orEmpty().ifBlank { "status" },
+                args["percent"]?.toIntOrNull(),
+            )
+            "open_youtube_search" -> PhoneControlPlugin.openYouTubeSearch(
+                context,
+                args["query"].orEmpty(),
+            )
+            "open_maps_navigation" -> PhoneControlPlugin.openMapsNavigation(
+                context,
+                args["destination"].orEmpty(),
+            )
+            "open_spotify_search" -> PhoneControlPlugin.openSpotifySearch(
+                context,
+                args["query"].orEmpty(),
+            )
+            "compose_email" -> PhoneControlPlugin.composeEmail(
+                context,
+                args["to"].orEmpty(),
+                args["subject"].orEmpty(),
+                args["body"].orEmpty(),
+            )
             "instagram_get_profile" -> InstagramPlugin.getProfile(
                 prefs.instagramAccountId,
                 prefs.instagramAccessToken,
@@ -365,6 +589,48 @@ object PluginRegistry {
                 note = args["note"].orEmpty(),
             )
             "get_expense_summary" -> ProductivityPlugin.getExpenseSummary(context)
+            "add_habit" -> ProductivityPlugin.addHabit(
+                context,
+                args["title"].orEmpty(),
+                args["target_per_day"]?.toIntOrNull() ?: 1,
+            )
+            "complete_habit" -> ProductivityPlugin.completeHabit(
+                context,
+                args["query"].orEmpty(),
+            )
+            "list_habits" -> ProductivityPlugin.listHabits(context)
+            "run_routine" -> RoutinesPlugin.runRoutine(
+                context,
+                prefs,
+                args["routine_name"].orEmpty(),
+            )
+            "screen_read" -> ReetAccessibilityService.readCurrentScreen()
+            "screen_click_text" -> ReetAccessibilityService.clickByText(args["label"].orEmpty())
+            "screen_scroll" -> ReetAccessibilityService.scrollScreen(args["direction"].orEmpty())
+            "screen_type_text" -> ReetAccessibilityService.typeIntoActiveField(args["text"].orEmpty())
+            "device_global_action" -> ReetAccessibilityService.performGlobal(args["action"].orEmpty())
+            "shizuku_system_action" -> ShizukuBridgePlugin.runSystemAction(
+                context,
+                args["action"].orEmpty(),
+                args["arg"].orEmpty(),
+            )
+            "shizuku_force_stop" -> ShizukuBridgePlugin.runSystemAction(
+                context,
+                "force_stop",
+                args["package_name"].orEmpty(),
+            )
+            "get_weather" -> PublicKnowledgePlugin.getWeather(
+                args["city"].orEmpty().ifBlank { prefs.defaultCity },
+            )
+            "convert_currency" -> PublicKnowledgePlugin.convertCurrency(
+                args["amount"]?.toDoubleOrNull() ?: 1.0,
+                args["from_currency"].orEmpty(),
+                args["to_currency"].orEmpty(),
+            )
+            "define_word" -> PublicKnowledgePlugin.defineWord(args["word"].orEmpty())
+            "wiki_summary" -> PublicKnowledgePlugin.wikiSummary(args["topic"].orEmpty())
+            "calculate_math" -> SafeMathEvaluator.formatResult(args["expression"].orEmpty())
+                ?: "Could not evaluate math expression."
             else -> "Unknown plugin tool '$toolName'."
         }
     }

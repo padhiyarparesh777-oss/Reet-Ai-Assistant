@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Reet AI</string>
+    <string name="accessibility_service_description">Allows Reet AI to scroll, tap buttons, read current screen text, take screenshots, and perform navigation actions when requested by you.</string>
+    <string name="quick_tile_label">Reet AI</string>
 </resources>

@@ -79,6 +79,14 @@ data class HabitItem(
         get() = todayCount >= targetCount
 }
 
+data class CustomSkillItem(
+    val id: Long,
+    val triggerPhrase: String,
+    val actionType: String,
+    val actionValue: String,
+    val createdAt: Long,
+)
+
 object HabitStreakLogic {
     fun dayKey(millis: Long): String {
         val cal = Calendar.getInstance().apply { timeInMillis = millis }
@@ -228,6 +236,17 @@ class ReetDatabase(context: Context) :
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS custom_skills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trigger_phrase TEXT NOT NULL,
+                action_type TEXT NOT NULL,
+                action_value TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -235,7 +254,7 @@ class ReetDatabase(context: Context) :
             db.execSQL("ALTER TABLE sessions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE messages ADD COLUMN response_meta TEXT")
         }
-        if (oldVersion < 4) {
+        if (oldVersion < 5) {
             createProductivityTables(db)
         }
     }
@@ -852,8 +871,43 @@ class ReetDatabase(context: Context) :
         return CloudMergeResult(addedMemories, addedSessions, addedTasks, addedExpenses)
     }
 
+    fun listCustomSkills(): List<CustomSkillItem> {
+        val result = mutableListOf<CustomSkillItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, trigger_phrase, action_type, action_value, created_at FROM custom_skills ORDER BY id DESC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    CustomSkillItem(
+                        id = cursor.getLong(0),
+                        triggerPhrase = cursor.getString(1),
+                        actionType = cursor.getString(2),
+                        actionValue = cursor.getString(3),
+                        createdAt = cursor.getLong(4),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun addCustomSkill(triggerPhrase: String, actionType: String, actionValue: String): Long {
+        val values = ContentValues().apply {
+            put("trigger_phrase", triggerPhrase.trim())
+            put("action_type", actionType.trim())
+            put("action_value", actionValue.trim())
+            put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("custom_skills", null, values)
+    }
+
+    fun deleteCustomSkill(skillId: Long) {
+        writableDatabase.delete("custom_skills", "id = ?", arrayOf(skillId.toString()))
+    }
+
     companion object {
         private const val DB_NAME = "reet_assistant.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
     }
 }

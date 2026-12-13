@@ -127,6 +127,7 @@ import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.ReminderScheduler
+import com.reet.assistant.plugins.ShizukuStatus
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -172,8 +173,12 @@ fun ReetAppScreen(
     onRequestContactsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRunQuickPhoneAction: (String) -> Unit,
-    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, String, String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, String, String, String) -> Unit,
     onTestInstagramConnection: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
+    onAddCustomSkill: (String, String, String) -> Unit,
+    onDeleteCustomSkill: (Long) -> Unit,
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
@@ -447,6 +452,10 @@ fun ReetAppScreen(
                             onRunQuickPhoneAction = onRunQuickPhoneAction,
                             onSavePluginSettings = onSavePluginSettings,
                             onTestInstagramConnection = onTestInstagramConnection,
+                            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                            onRequestShizukuPermission = onRequestShizukuPermission,
+                            onAddCustomSkill = onAddCustomSkill,
+                            onDeleteCustomSkill = onDeleteCustomSkill,
                             onAddTask = onAddTask,
                             onToggleTaskDone = onToggleTaskDone,
                             onDeleteTask = onDeleteTask,
@@ -1479,8 +1488,12 @@ private fun SettingsHubView(
     onRequestContactsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRunQuickPhoneAction: (String) -> Unit,
-    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, String, String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, String, String, String) -> Unit,
     onTestInstagramConnection: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
+    onAddCustomSkill: (String, String, String) -> Unit,
+    onDeleteCustomSkill: (Long) -> Unit,
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
@@ -1571,6 +1584,10 @@ private fun SettingsHubView(
                 onRunQuickPhoneAction = onRunQuickPhoneAction,
                 onSavePluginSettings = onSavePluginSettings,
                 onTestInstagramConnection = onTestInstagramConnection,
+                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                onRequestShizukuPermission = onRequestShizukuPermission,
+                onAddCustomSkill = onAddCustomSkill,
+                onDeleteCustomSkill = onDeleteCustomSkill,
             )
 
             3 -> MemorySection(
@@ -2690,15 +2707,25 @@ private fun PluginsSection(
     state: ReetUiState,
     onRequestContactsPermission: () -> Unit,
     onRunQuickPhoneAction: (String) -> Unit,
-    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, String, String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, String, String, String) -> Unit,
     onTestInstagramConnection: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
+    onAddCustomSkill: (String, String, String) -> Unit,
+    onDeleteCustomSkill: (Long) -> Unit,
 ) {
     var enablePhone by remember(state.enablePhonePlugin) { mutableStateOf(state.enablePhonePlugin) }
     var enableIg by remember(state.enableInstagramPlugin) { mutableStateOf(state.enableInstagramPlugin) }
     var enableSearch by remember(state.enableWebSearch) { mutableStateOf(state.enableWebSearch) }
     var enableProductivity by remember(state.enableProductivityPlugin) { mutableStateOf(state.enableProductivityPlugin) }
+    var enableScreenControl by remember(state.enableScreenControlPlugin) { mutableStateOf(state.enableScreenControlPlugin) }
+    var enableUtilities by remember(state.enableUtilitiesPlugin) { mutableStateOf(state.enableUtilitiesPlugin) }
+    var defaultCity by remember(state.defaultCity) { mutableStateOf(state.defaultCity) }
     var igAccountId by remember(state.instagramAccountId) { mutableStateOf(state.instagramAccountId) }
     var igToken by remember(state.instagramAccessToken) { mutableStateOf(state.instagramAccessToken) }
+    var skillTrigger by remember { mutableStateOf("") }
+    var skillType by remember { mutableStateOf("open_app") }
+    var skillTarget by remember { mutableStateOf("") }
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -2708,6 +2735,86 @@ private fun PluginsSection(
             .padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Screen & Shizuku Control", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "App screen reading, auto-tap/scroll, screenshot, back/home + GitHub Shizuku ADB-level toggles.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = enableScreenControl, onCheckedChange = { enableScreenControl = it })
+                }
+                WaterDropButton(
+                    onClick = onOpenAccessibilitySettings,
+                    accent = !state.accessibilityEnabled,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (state.accessibilityEnabled) {
+                            "Accessibility Screen Agent: Active"
+                        } else {
+                            "Enable Reet Accessibility Control"
+                        },
+                        color = if (!state.accessibilityEnabled) Color.White else MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WaterDropButton(
+                        onClick = onRequestShizukuPermission,
+                        accent = state.shizukuStatus == ShizukuStatus.NEEDS_PERMISSION,
+                        modifier = Modifier.weight(1.3f),
+                    ) {
+                        val statusText = when (state.shizukuStatus) {
+                            ShizukuStatus.READY -> "Shizuku: ${state.shizukuPrivilegeLabel}"
+                            ShizukuStatus.NEEDS_PERMISSION -> "Grant Shizuku Access"
+                            ShizukuStatus.NOT_RUNNING -> "Shizuku: Not Running"
+                        }
+                        Text(
+                            text = statusText,
+                            color = if (state.shizukuStatus == ShizukuStatus.NEEDS_PERMISSION) Color.White else MaterialTheme.colorScheme.onBackground,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    WaterDropButton(
+                        onClick = { uriHandler.openUri(AppPreferences.SHIZUKU_DOWNLOAD_URL) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Get Shizuku", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Daily Utilities Pack (Zero API Key)", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Open-Meteo Weather, Frankfurter Currency Converter, Free Dictionary, Wikipedia & Math Calculator.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = enableUtilities, onCheckedChange = { enableUtilities = it })
+                }
+                OutlinedTextField(
+                    value = defaultCity,
+                    onValueChange = { defaultCity = it },
+                    label = { Text("Default City for Weather & Morning Routine") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.padding(14.dp),
@@ -2731,9 +2838,9 @@ private fun PluginsSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Daily Tasks & Expense Plugin", fontWeight = FontWeight.Bold)
+                    Text("Daily Tasks, Habits & Routines", fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Create scheduled reminder alerts and log daily expenses straight from chat.",
+                        text = "Reminders, Habit checkoffs, Expenses, aur Morning / Study / Night multi-step routines.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2751,7 +2858,7 @@ private fun PluginsSection(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Phone Control Plugin", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "Apps, Flashlight, Battery/RAM/Storage, Contacts, WhatsApp, Calendar, Alarm, Timer, Clipboard & Settings.",
+                            text = "All Installed Apps, Media & Volume, YouTube/Maps/Spotify, Contacts, WhatsApp, Alarm, Timer & Clipboard.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2776,7 +2883,7 @@ private fun PluginsSection(
                 }
 
                 Text(
-                    text = "Quick Test Buttons",
+                    text = "Quick Controls & Routines",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -2787,34 +2894,153 @@ private fun PluginsSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("routine_morning") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Morning Brief", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("routine_study") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Study Mode", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("routine_night") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Night Mode", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("media_toggle") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Play / Pause", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("vol_up") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Vol +", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("vol_down") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Vol -", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("read_screen") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Read Screen", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
+                        onClick = { onRunQuickPhoneAction("apps_list") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) { Text("Apps List", style = MaterialTheme.typography.labelMedium) }
+                    WaterDropButton(
                         onClick = { onRunQuickPhoneAction("status") },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text("Device Status", style = MaterialTheme.typography.labelMedium)
-                    }
+                    ) { Text("Device Status", style = MaterialTheme.typography.labelMedium) }
                     WaterDropButton(
                         onClick = { onRunQuickPhoneAction("flash_on") },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text("Flashlight ON", style = MaterialTheme.typography.labelMedium)
-                    }
+                    ) { Text("Flash ON", style = MaterialTheme.typography.labelMedium) }
                     WaterDropButton(
                         onClick = { onRunQuickPhoneAction("flash_off") },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text("Flashlight OFF", style = MaterialTheme.typography.labelMedium)
-                    }
+                    ) { Text("Flash OFF", style = MaterialTheme.typography.labelMedium) }
                     WaterDropButton(
                         onClick = { onRunQuickPhoneAction("wifi") },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text("Wi-Fi Panel", style = MaterialTheme.typography.labelMedium)
+                    ) { Text("Wi-Fi Panel", style = MaterialTheme.typography.labelMedium) }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Teach Reet Custom Skill", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Apna khud ka voice/chat shortcut banayein — trigger bolte hi Reet turant action chala degi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = skillTrigger,
+                    onValueChange = { skillTrigger = it },
+                    label = { Text("Trigger Phrase (e.g. office jao)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val types = listOf(
+                        "open_app" to "Open App",
+                        "open_url" to "Open URL",
+                        "routine" to "Routine",
+                        "prompt" to "AI Prompt",
+                    )
+                    for ((code, lbl) in types) {
+                        val active = skillType == code
+                        WaterDropButton(
+                            onClick = { skillType = code },
+                            accent = active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
-                    WaterDropButton(
-                        onClick = { onRunQuickPhoneAction("instagram") },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                }
+                OutlinedTextField(
+                    value = skillTarget,
+                    onValueChange = { skillTarget = it },
+                    label = {
+                        Text(
+                            when (skillType) {
+                                "open_app" -> "App Name (e.g. Paytm, Maps)"
+                                "open_url" -> "URL or Search (e.g. https://...)"
+                                "routine" -> "Routine: morning, study, night, music"
+                                else -> "Prompt Instruction"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                WaterDropButton(
+                    onClick = {
+                        onAddCustomSkill(skillTrigger, skillType, skillTarget)
+                        skillTrigger = ""
+                        skillTarget = ""
+                    },
+                    enabled = skillTrigger.isNotBlank() && skillTarget.isNotBlank(),
+                    accent = skillTrigger.isNotBlank() && skillTarget.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Save Custom Skill",
+                        color = if (skillTrigger.isNotBlank() && skillTarget.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                for (skill in state.customSkills) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Open Instagram", style = MaterialTheme.typography.labelMedium)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("\"${skill.triggerPhrase}\"", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = "${skill.actionType} -> ${skill.actionValue}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeleteCustomSkill(skill.id) },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete skill", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -2865,7 +3091,7 @@ private fun PluginsSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     WaterDropButton(
                         onClick = {
-                            onSavePluginSettings(enablePhone, enableIg, enableSearch, enableProductivity, igAccountId, igToken)
+                            onSavePluginSettings(enablePhone, enableIg, enableSearch, enableProductivity, enableScreenControl, enableUtilities, defaultCity, igAccountId, igToken)
                             onTestInstagramConnection()
                         },
                         enabled = igAccountId.isNotBlank() && igToken.isNotBlank(),
@@ -2874,7 +3100,7 @@ private fun PluginsSection(
                         Text("Test IG", fontWeight = FontWeight.SemiBold)
                     }
                     WaterDropButton(
-                        onClick = { onSavePluginSettings(enablePhone, enableIg, enableSearch, enableProductivity, igAccountId, igToken) },
+                        onClick = { onSavePluginSettings(enablePhone, enableIg, enableSearch, enableProductivity, enableScreenControl, enableUtilities, defaultCity, igAccountId, igToken) },
                         accent = true,
                         modifier = Modifier.weight(1f),
                     ) {

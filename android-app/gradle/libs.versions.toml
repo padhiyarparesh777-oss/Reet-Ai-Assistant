@@ -9,6 +9,7 @@ compose-bom = "2025.12.00"
 biometric = "1.4.0"
 pdfbox = "2.0.27.0"
 firebase-bom = "35.3.0"
+shizuku = "13.1.5"
 
 junit = "4.13.2"
 
@@ -28,6 +29,8 @@ pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebase-bom" }
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
 firebase-firestore = { group = "com.google.firebase", name = "firebase-firestore" }
+rikka-shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
+rikka-shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }

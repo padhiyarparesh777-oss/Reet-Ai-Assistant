@@ -134,4 +134,44 @@ object ProductivityPlugin {
             recentLines.ifBlank { "- None" },
         )
     }
+
+    fun addHabit(context: Context, title: String, targetPerDay: Int = 1): String {
+        val clean = title.trim()
+        if (clean.isEmpty()) return "Habit title cannot be empty."
+        val safeTarget = targetPerDay.coerceIn(1, 20)
+        val id = withDb(context) { db ->
+            db.addHabit(clean, safeTarget)
+        }
+        return "Added daily habit #$id '$clean' (target: $safeTarget/day)."
+    }
+
+    fun listHabits(context: Context): String {
+        val habits = withDb(context) { db -> db.listHabits() }
+        if (habits.isEmpty()) return "No daily habits added yet."
+        return habits.joinToString("\n") { h ->
+            val mark = if (h.isCompletedToday) "[Done]" else "[Open]"
+            "#${h.id} $mark ${h.title}: ${h.todayCount}/${h.targetCount} today (streak: ${h.streak}d)"
+        }
+    }
+
+    fun completeHabit(context: Context, queryOrId: String): String {
+        val clean = queryOrId.trim()
+        if (clean.isEmpty()) return "Specify habit title or ID."
+        return withDb(context) { db ->
+            val all = db.listHabits()
+            val idMatch = clean.removePrefix("#").toLongOrNull()
+            val target = if (idMatch != null) {
+                all.firstOrNull { it.id == idMatch }
+            } else {
+                all.firstOrNull { it.title.contains(clean, ignoreCase = true) }
+            } ?: return@withDb "No habit found matching '$clean'."
+            db.stepHabit(target.id)
+            val refreshed = db.listHabits().firstOrNull { it.id == target.id }
+            if (refreshed != null) {
+                "Updated habit '${refreshed.title}': ${refreshed.todayCount}/${refreshed.targetCount} today (streak: ${refreshed.streak}d)."
+            } else {
+                "Updated habit '${target.title}'."
+            }
+        }
+    }
 }
