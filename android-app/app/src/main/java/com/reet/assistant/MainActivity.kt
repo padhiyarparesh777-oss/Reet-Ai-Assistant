@@ -26,6 +26,8 @@ import com.reet.assistant.ui.ReetAppScreen
 import com.reet.assistant.ui.ReetTheme
 import com.reet.assistant.ui.ReetViewModel
 import com.reet.assistant.ui.resolveIsDarkGlass
+import com.reet.assistant.voice.WakeWordBus
+import com.reet.assistant.voice.WakeWordService
 import com.reet.assistant.widget.ReetWidgetProvider
 import kotlinx.coroutines.launch
 import java.io.File
@@ -103,9 +105,19 @@ class MainActivity : FragmentActivity() {
         viewModel.refreshNotificationPermission()
     }
 
+    private val wakePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        viewModel.refreshNotificationPermission()
+        viewModel.refreshAudioPermission(
+            startWakeIfGranted = results[Manifest.permission.RECORD_AUDIO] == true
+        )
+    }
+
     private val speechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        viewModel.notifyVoiceCaptureActive(false)
         if (result.resultCode == Activity.RESULT_OK) {
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()?.trim().orEmpty()
@@ -149,6 +161,15 @@ class MainActivity : FragmentActivity() {
             LaunchedEffect(Unit) {
                 viewModel.voiceAutoListenEvent.collect {
                     startSpeechRecognizer { spoken ->
+                        viewModel.sendMessage(spoken)
+                    }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                viewModel.wakePromptVoiceEvent.collect {
+                    startSpeechRecognizer { spoken ->
+                        viewModel.markNextVoiceReplySpeak()
                         viewModel.sendMessage(spoken)
                     }
                 }
@@ -230,11 +251,34 @@ class MainActivity : FragmentActivity() {
                     onRateMessage = viewModel::rateMessage,
                     onApplyPersona = viewModel::applyPersonaPreset,
                     onSelectThemeMode = viewModel::setThemeMode,
+                    onToggleWakeWord = { enabled ->
+                        if (enabled && !viewModel.hasAudioPermission()) {
+                            wakePermissionsLauncher.launch(
+                                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+                            )
+                        } else {
+                            viewModel.setWakeWordEnabled(enabled)
+                        }
+                    },
+                    onSaveWakeWordConfig = viewModel::updateWakeWordConfig,
                     onSaveSettings = viewModel::updateSettings,
                     onDismissBanner = viewModel::clearBanner,
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        WakeWordBus.setAppForeground(true)
+        if (viewModel.uiState.value.wakeWordEnabled && viewModel.hasAudioPermission() && !WakeWordBus.isServiceRunning.value) {
+            WakeWordService.start(this)
+        }
+    }
+
+    override fun onStop() {
+        WakeWordBus.setAppForeground(false)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -268,6 +312,7 @@ class MainActivity : FragmentActivity() {
 
     private fun startSpeechRecognizer(callback: (String) -> Unit) {
         pendingVoiceCallback = callback
+        viewModel.notifyVoiceCaptureActive(true)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
@@ -277,6 +322,7 @@ class MainActivity : FragmentActivity() {
             speechLauncher.launch(intent)
         } catch (_: Exception) {
             pendingVoiceCallback = null
+            viewModel.notifyVoiceCaptureActive(false)
             Toast.makeText(this, "Voice input app not available.", Toast.LENGTH_SHORT).show()
         }
     }

@@ -72,6 +72,22 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_INSTAGRAM_ACCESS_TOKEN, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_INSTAGRAM_ACCESS_TOKEN, value).apply()
 
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, value).apply()
+
+    var wakeWordPhrases: String
+        get() = prefs.getString(KEY_WAKE_WORD_PHRASES, DEFAULT_WAKE_PHRASES) ?: DEFAULT_WAKE_PHRASES
+        set(value) = prefs.edit().putString(KEY_WAKE_WORD_PHRASES, value.ifBlank { DEFAULT_WAKE_PHRASES }).apply()
+
+    var wakeWordCueEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD_CUE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_CUE_ENABLED, value).apply()
+
+    var wakeWordSmartMatch: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD_SMART_MATCH, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_SMART_MATCH, value).apply()
+
     companion object {
         private const val PREFS_NAME = "reet_ai_prefs"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
@@ -88,6 +104,12 @@ class AppPreferences(context: Context) {
         private const val KEY_SHOW_RESPONSE_META = "show_response_meta"
         private const val KEY_INSTAGRAM_ACCOUNT_ID = "instagram_account_id"
         private const val KEY_INSTAGRAM_ACCESS_TOKEN = "instagram_access_token"
+        private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+        private const val KEY_WAKE_WORD_PHRASES = "wake_word_phrases"
+        private const val KEY_WAKE_WORD_CUE_ENABLED = "wake_word_cue_enabled"
+        private const val KEY_WAKE_WORD_SMART_MATCH = "wake_word_smart_match"
+
+        const val DEFAULT_WAKE_PHRASES = "hello reet, hey reet, hi reet, ok reet, reet"
 
         const val GEMINI_API_KEY_URL = "https://aistudio.google.com/apikey"
         const val META_DEV_URL =

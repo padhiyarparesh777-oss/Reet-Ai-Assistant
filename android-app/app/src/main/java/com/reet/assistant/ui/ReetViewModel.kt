@@ -2,9 +2,21 @@ package com.reet.assistant.ui
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import com.reet.assistant.MainActivity
+import com.reet.assistant.R
+import com.reet.assistant.voice.WakeEvent
+import com.reet.assistant.voice.WakeWordBus
+import com.reet.assistant.voice.WakeWordService
+import com.reet.assistant.widget.ReetWidgetProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.reet.assistant.data.AppPreferences
@@ -87,6 +99,12 @@ data class ReetUiState(
     val showResponseMeta: Boolean = false,
     val contactsPermissionGranted: Boolean = false,
     val notificationsPermissionGranted: Boolean = false,
+    val audioPermissionGranted: Boolean = false,
+    val wakeWordEnabled: Boolean = false,
+    val wakeWordServiceRunning: Boolean = false,
+    val wakeWordPhrases: String = AppPreferences.DEFAULT_WAKE_PHRASES,
+    val wakeWordCueEnabled: Boolean = true,
+    val wakeWordSmartMatch: Boolean = true,
     val instagramAccountId: String = "",
     val instagramAccessToken: String = "",
     val trainingPairsCount: Int = 0,
@@ -105,9 +123,13 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private val _incomingDraftEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val incomingDraftEvent: SharedFlow<String> = _incomingDraftEvent.asSharedFlow()
 
+    private val _wakePromptVoiceEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val wakePromptVoiceEvent: SharedFlow<Unit> = _wakePromptVoiceEvent.asSharedFlow()
+
     private val voiceHelper = VoiceHelper(
         context = application,
         onSpeakingStateChanged = { isSpeaking ->
+            WakeWordBus.setTtsPaused(isSpeaking)
             if (!isSpeaking) {
                 _uiState.update { it.copy(speakingMessageId = null) }
             }
@@ -125,10 +147,31 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private var generationJob: Job? = null
     private var pendingTurnContext: PendingTurnContext? = null
     private var tempMessageSeq = -10L
+    private var speakNextReplyFromWake = false
 
     init {
         viewModelScope.launch {
             loadInitialData()
+        }
+        viewModelScope.launch {
+            WakeWordBus.isServiceRunning.collect { running ->
+                _uiState.update { it.copy(wakeWordServiceRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            WakeWordBus.serviceStoppedExternally.collect {
+                _uiState.update { it.copy(wakeWordEnabled = false) }
+            }
+        }
+        viewModelScope.launch {
+            WakeWordBus.serviceStatus.collect { msg ->
+                _uiState.update { it.copy(statusBanner = msg) }
+            }
+        }
+        viewModelScope.launch {
+            WakeWordBus.wakeEvents.collect { event ->
+                handleWakeEvent(event)
+            }
         }
     }
 
@@ -150,6 +193,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             Manifest.permission.READ_CONTACTS,
         ) == PackageManager.PERMISSION_GRANTED
         val hasNotifications = ReminderScheduler.hasNotificationPermission(getApplication())
+        val hasAudio = hasAudioPermission()
 
         _uiState.update {
             it.copy(
@@ -176,6 +220,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 showResponseMeta = prefs.showResponseMeta,
                 contactsPermissionGranted = hasContacts,
                 notificationsPermissionGranted = hasNotifications,
+                audioPermissionGranted = hasAudio,
+                wakeWordEnabled = prefs.wakeWordEnabled && hasAudio,
+                wakeWordPhrases = prefs.wakeWordPhrases,
+                wakeWordCueEnabled = prefs.wakeWordCueEnabled,
+                wakeWordSmartMatch = prefs.wakeWordSmartMatch,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
                 trainingPairsCount = pairsCount,
@@ -204,6 +253,136 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 statusBanner = if (granted) "Reminder notifications enabled!" else it.statusBanner,
             )
         }
+    }
+
+    fun hasAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun refreshAudioPermission(startWakeIfGranted: Boolean = false) {
+        val granted = hasAudioPermission()
+        _uiState.update { it.copy(audioPermissionGranted = granted) }
+        if (granted && startWakeIfGranted) {
+            setWakeWordEnabled(true)
+        } else if (!granted && _uiState.value.wakeWordEnabled) {
+            setWakeWordEnabled(false)
+        }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        if (enabled && !hasAudioPermission()) {
+            _uiState.update {
+                it.copy(
+                    wakeWordEnabled = false,
+                    statusBanner = "Allow Microphone permission to enable Wake Word.",
+                )
+            }
+            return
+        }
+        prefs.wakeWordEnabled = enabled
+        _uiState.update {
+            it.copy(
+                wakeWordEnabled = enabled,
+                statusBanner = if (enabled) {
+                    "Wake Word ON — say \"Hello Reet\" or \"Reet\"!"
+                } else {
+                    "Wake Word OFF."
+                },
+            )
+        }
+        if (enabled) {
+            WakeWordService.start(getApplication())
+        } else {
+            WakeWordService.stop(getApplication())
+        }
+    }
+
+    fun updateWakeWordConfig(
+        phrases: String,
+        cueEnabled: Boolean,
+        smartMatch: Boolean,
+    ) {
+        val cleanPhrases = phrases.trim().ifBlank { AppPreferences.DEFAULT_WAKE_PHRASES }
+        prefs.wakeWordPhrases = cleanPhrases
+        prefs.wakeWordCueEnabled = cueEnabled
+        prefs.wakeWordSmartMatch = smartMatch
+        _uiState.update {
+            it.copy(
+                wakeWordPhrases = cleanPhrases,
+                wakeWordCueEnabled = cueEnabled,
+                wakeWordSmartMatch = smartMatch,
+                statusBanner = "Wake Word settings saved!",
+            )
+        }
+    }
+
+    fun notifyVoiceCaptureActive(active: Boolean) {
+        WakeWordBus.setVoiceCapturePaused(active)
+    }
+
+    fun markNextVoiceReplySpeak() {
+        speakNextReplyFromWake = true
+    }
+
+    private fun handleWakeEvent(event: WakeEvent) {
+        val snap = _uiState.value
+        if (snap.isAppLocked || snap.isGenerating || snap.pendingAction != null) return
+
+        if (event.trailingCommand.isNotBlank()) {
+            speakNextReplyFromWake = true
+            sendMessage(event.trailingCommand)
+            return
+        }
+
+        if (WakeWordBus.isAppForeground) {
+            WakeWordBus.setVoiceCapturePaused(true)
+            if (prefs.wakeWordCueEnabled) {
+                voiceHelper.speakCueThen("Haan?", prefs.voiceRate) {
+                    _wakePromptVoiceEvent.tryEmit(Unit)
+                }
+            } else {
+                _wakePromptVoiceEvent.tryEmit(Unit)
+            }
+        } else {
+            postBackgroundWakeNotification()
+        }
+    }
+
+    private fun postBackgroundWakeNotification() {
+        val app = getApplication<Application>()
+        if (!ReminderScheduler.hasNotificationPermission(app)) return
+        val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "reet_wake_cue"
+        if (manager.getNotificationChannel(channelId) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    channelId,
+                    "Reet Wake Alerts",
+                    NotificationManager.IMPORTANCE_HIGH,
+                )
+            )
+        }
+        val launchIntent = Intent(app, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(ReetWidgetProvider.EXTRA_START_VOICE, true)
+        }
+        val pending = PendingIntent.getActivity(
+            app,
+            4099,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = Notification.Builder(app, channelId)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Reet heard you!")
+            .setContentText("Tap to speak your question to Reet AI")
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        manager.notify(4099, notification)
     }
 
     fun unlockApp() {
@@ -720,7 +899,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                if (_uiState.value.handsFreeVoice) {
+                val shouldSpeakReply = _uiState.value.handsFreeVoice || speakNextReplyFromWake
+                speakNextReplyFromWake = false
+                if (shouldSpeakReply) {
                     _uiState.update { it.copy(speakingMessageId = assistantMsgId) }
                     voiceHelper.speak(result.text, prefs.voiceRate)
                 }

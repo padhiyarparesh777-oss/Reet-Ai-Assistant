@@ -177,6 +177,8 @@ fun ReetAppScreen(
     onRateMessage: (Long, Int, String?) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
     onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
     onDismissBanner: () -> Unit,
 ) {
@@ -391,6 +393,8 @@ fun ReetAppScreen(
                             onActivateGeminiKey = onActivateGeminiKey,
                             onApplyPersona = onApplyPersona,
                             onSelectThemeMode = onSelectThemeMode,
+                            onToggleWakeWord = onToggleWakeWord,
+                            onSaveWakeWordConfig = onSaveWakeWordConfig,
                             onSaveSettings = onSaveSettings,
                             onUseShortcutPrompt = { prompt ->
                                 draftPrompt = prompt
@@ -490,6 +494,7 @@ private fun GlassTopHeader(
                     .background(
                         when {
                             state.isTemporaryChat -> MaterialTheme.colorScheme.secondary
+                            state.wakeWordEnabled && state.wakeWordServiceRunning -> Color(0xFF10B981)
                             state.isGeminiReady -> MaterialTheme.colorScheme.primary
                             else -> Color(0xFFF59E0B)
                         }
@@ -1344,6 +1349,8 @@ private fun SettingsHubView(
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
     onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
     onUseShortcutPrompt: (String) -> Unit,
     onUsePhotoCaptionShortcut: () -> Unit,
@@ -1401,6 +1408,8 @@ private fun SettingsHubView(
                 onActivateGeminiKey = onActivateGeminiKey,
                 onApplyPersona = onApplyPersona,
                 onSelectThemeMode = onSelectThemeMode,
+                onToggleWakeWord = onToggleWakeWord,
+                onSaveWakeWordConfig = onSaveWakeWordConfig,
                 onSaveSettings = onSaveSettings,
                 onUseShortcutPrompt = onUseShortcutPrompt,
                 onUsePhotoCaptionShortcut = onUsePhotoCaptionShortcut,
@@ -1444,6 +1453,8 @@ private fun GeneralSettingsSection(
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
     onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
     onUseShortcutPrompt: (String) -> Unit,
     onUsePhotoCaptionShortcut: () -> Unit,
@@ -1457,6 +1468,9 @@ private fun GeneralSettingsSection(
     var biometricLock by remember(state.biometricLockEnabled) { mutableStateOf(state.biometricLockEnabled) }
     var selectedTheme by remember(state.themeMode) { mutableStateOf(state.themeMode) }
     var showMeta by remember(state.showResponseMeta) { mutableStateOf(state.showResponseMeta) }
+    var wakePhrases by remember(state.wakeWordPhrases) { mutableStateOf(state.wakeWordPhrases) }
+    var wakeCue by remember(state.wakeWordCueEnabled) { mutableStateOf(state.wakeWordCueEnabled) }
+    var wakeSmart by remember(state.wakeWordSmartMatch) { mutableStateOf(state.wakeWordSmartMatch) }
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -1611,6 +1625,69 @@ private fun GeneralSettingsSection(
                         )
                     }
                     Switch(checked = biometricLock, onCheckedChange = { biometricLock = it })
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Wake Word (Hello Reet / Reet)", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (state.wakeWordServiceRunning) {
+                                "Listening active — say \"Hello Reet\" or \"Hello Reet + command\"."
+                            } else {
+                                "Hands-free wake detection via Android microphone service."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.wakeWordServiceRunning) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    Switch(
+                        checked = state.wakeWordEnabled,
+                        onCheckedChange = onToggleWakeWord,
+                    )
+                }
+                OutlinedTextField(
+                    value = wakePhrases,
+                    onValueChange = { wakePhrases = it },
+                    label = { Text("Wake Phrases (comma separated)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Speak 'Haan?' Reply Cue", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Speaks a quick cue before listening when you say only 'Hello Reet'.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = wakeCue, onCheckedChange = { wakeCue = it })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Smart Accent Match", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Matches close speech variants like 'Hello Read' or 'Hey Rit'.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = wakeSmart, onCheckedChange = { wakeSmart = it })
+                }
+                WaterDropButton(
+                    onClick = { onSaveWakeWordConfig(wakePhrases, wakeCue, wakeSmart) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save Wake Word Options", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
