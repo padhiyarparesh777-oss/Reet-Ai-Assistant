@@ -15,11 +15,14 @@ import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
 import com.reet.assistant.data.DocumentChunker
 import com.reet.assistant.data.DocumentProcessor
+import com.reet.assistant.data.ExpenseItem
+import com.reet.assistant.data.ExpenseStats
 import com.reet.assistant.data.MemoryEngine
 import com.reet.assistant.data.MemoryEntry
 import com.reet.assistant.data.MemoryItem
 import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.ReetDatabase
+import com.reet.assistant.data.TaskItem
 import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.CloudHybridClient
 import com.reet.assistant.engine.GeminiTurnResult
@@ -29,6 +32,7 @@ import com.reet.assistant.plugins.InstagramPlugin
 import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PhoneControlPlugin
 import com.reet.assistant.plugins.PluginRegistry
+import com.reet.assistant.plugins.ReminderScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,15 +52,20 @@ private data class PendingTurnContext(
     val sessionId: Long,
     val assistantMsgId: Long,
     val startedAt: Long,
+    val firstTurnTitlePrompt: String?,
     val result: GeminiTurnResult.NeedsConfirmation,
 )
 
 data class ReetUiState(
     val sessions: List<ChatSession> = emptyList(),
     val currentSessionId: Long = 0L,
+    val isTemporaryChat: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
     val citationsByMessage: Map<Long, List<WebCitation>> = emptyMap(),
     val memories: List<MemoryItem> = emptyList(),
+    val tasks: List<TaskItem> = emptyList(),
+    val expenses: List<ExpenseItem> = emptyList(),
+    val expenseStats: ExpenseStats = ExpenseStats(),
     val isGenerating: Boolean = false,
     val speakingMessageId: Long? = null,
     val attachedDoc: AttachedDocument? = null,
@@ -69,6 +78,7 @@ data class ReetUiState(
     val enablePhonePlugin: Boolean = true,
     val enableInstagramPlugin: Boolean = true,
     val enableWebSearch: Boolean = true,
+    val enableProductivityPlugin: Boolean = true,
     val handsFreeVoice: Boolean = false,
     val voiceRate: Float = 1.0f,
     val biometricLockEnabled: Boolean = false,
@@ -76,6 +86,7 @@ data class ReetUiState(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val showResponseMeta: Boolean = false,
     val contactsPermissionGranted: Boolean = false,
+    val notificationsPermissionGranted: Boolean = false,
     val instagramAccountId: String = "",
     val instagramAccessToken: String = "",
     val trainingPairsCount: Int = 0,
@@ -90,6 +101,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _voiceAutoListenEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val voiceAutoListenEvent: SharedFlow<Unit> = _voiceAutoListenEvent.asSharedFlow()
+
+    private val _incomingDraftEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val incomingDraftEvent: SharedFlow<String> = _incomingDraftEvent.asSharedFlow()
 
     private val voiceHelper = VoiceHelper(
         context = application,
@@ -110,6 +124,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
     private var generationJob: Job? = null
     private var pendingTurnContext: PendingTurnContext? = null
+    private var tempMessageSeq = -10L
 
     init {
         viewModelScope.launch {
@@ -120,30 +135,39 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun loadInitialData() = withContext(Dispatchers.IO) {
         var sessions = db.listSessions()
         if (sessions.isEmpty()) {
-            db.createSession("Reet Chat")
+            db.createSession("New Chat")
             sessions = db.listSessions()
         }
         val activeId = sessions.first().id
         val messages = db.getMessages(activeId)
         val memories = db.listMemories()
+        val tasks = db.listTasks(includeDone = true)
+        val expenses = db.listExpenses()
+        val expenseStats = db.getExpenseStats()
         val pairsCount = db.getTrainingPairs().size
         val hasContacts = ContextCompat.checkSelfPermission(
             getApplication(),
             Manifest.permission.READ_CONTACTS,
         ) == PackageManager.PERMISSION_GRANTED
+        val hasNotifications = ReminderScheduler.hasNotificationPermission(getApplication())
 
         _uiState.update {
             it.copy(
                 sessions = sessions,
                 currentSessionId = activeId,
+                isTemporaryChat = false,
                 messages = messages,
                 memories = memories,
+                tasks = tasks,
+                expenses = expenses,
+                expenseStats = expenseStats,
                 geminiApiKey = prefs.geminiApiKey,
                 geminiModel = prefs.geminiModel,
                 systemPrompt = prefs.systemPrompt,
                 enablePhonePlugin = prefs.enablePhonePlugin,
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
                 enableWebSearch = prefs.enableWebSearch,
+                enableProductivityPlugin = prefs.enableProductivityPlugin,
                 handsFreeVoice = prefs.handsFreeVoice,
                 voiceRate = prefs.voiceRate,
                 biometricLockEnabled = prefs.biometricLockEnabled,
@@ -151,6 +175,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 themeMode = AppThemeMode.fromPref(prefs.themeMode),
                 showResponseMeta = prefs.showResponseMeta,
                 contactsPermissionGranted = hasContacts,
+                notificationsPermissionGranted = hasNotifications,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
                 trainingPairsCount = pairsCount,
@@ -166,7 +191,17 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 contactsPermissionGranted = granted,
-                statusBanner = if (granted) "Contacts access granted! Now say 'Paresh ko call lagao'." else it.statusBanner,
+                statusBanner = if (granted) "Contacts access granted!" else it.statusBanner,
+            )
+        }
+    }
+
+    fun refreshNotificationPermission() {
+        val granted = ReminderScheduler.hasNotificationPermission(getApplication())
+        _uiState.update {
+            it.copy(
+                notificationsPermissionGranted = granted,
+                statusBanner = if (granted) "Reminder notifications enabled!" else it.statusBanner,
             )
         }
     }
@@ -189,20 +224,43 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     sessions = sessions,
                     currentSessionId = newId,
+                    isTemporaryChat = false,
                     messages = emptyList(),
                     pendingAction = null,
+                    statusBanner = null,
                 )
             }
         }
     }
 
+    fun startTemporaryChat() {
+        if (_uiState.value.isGenerating) return
+        pendingTurnContext = null
+        _uiState.update {
+            it.copy(
+                currentSessionId = -1L,
+                isTemporaryChat = true,
+                messages = emptyList(),
+                pendingAction = null,
+                citationsByMessage = emptyMap(),
+                statusBanner = "Private chat started (history & memory not saved).",
+            )
+        }
+    }
+
     fun selectSession(sessionId: Long) {
-        if (_uiState.value.isGenerating || sessionId == _uiState.value.currentSessionId) return
+        if (_uiState.value.isGenerating) return
+        if (!_uiState.value.isTemporaryChat && sessionId == _uiState.value.currentSessionId) return
         pendingTurnContext = null
         viewModelScope.launch {
             val msgs = withContext(Dispatchers.IO) { db.getMessages(sessionId) }
             _uiState.update {
-                it.copy(currentSessionId = sessionId, messages = msgs, pendingAction = null)
+                it.copy(
+                    currentSessionId = sessionId,
+                    isTemporaryChat = false,
+                    messages = msgs,
+                    pendingAction = null,
+                )
             }
         }
     }
@@ -239,7 +297,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val activeId = sessions.first().id
             val msgs = withContext(Dispatchers.IO) { db.getMessages(activeId) }
             _uiState.update {
-                it.copy(sessions = sessions, currentSessionId = activeId, messages = msgs)
+                it.copy(
+                    sessions = sessions,
+                    currentSessionId = activeId,
+                    isTemporaryChat = false,
+                    messages = msgs,
+                )
             }
         }
     }
@@ -254,7 +317,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         attachedDoc = doc,
-                        statusBanner = "Attached ${doc.name} (${doc.chunks.size} sections ready).",
+                        statusBanner = "Attached ${doc.name}.",
                     )
                 }
             } catch (e: Exception) {
@@ -278,7 +341,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         attachedImage = img,
-                        statusBanner = "Photo ready (${img.sizeKb} KB). Ask Reet anything about it!",
+                        statusBanner = "Photo ready (${img.sizeKb} KB).",
                     )
                 }
             } catch (e: Exception) {
@@ -303,6 +366,18 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun receiveSharedText(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val prompt = if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            "Isko summarize karke key points batao:\n$clean"
+        } else {
+            clean
+        }
+        _incomingDraftEvent.tryEmit(prompt)
+        _uiState.update { it.copy(statusBanner = "Shared content ready in composer.") }
+    }
+
     fun activateGeminiKey(apiKey: String) {
         val clean = apiKey.trim()
         if (clean.isEmpty()) {
@@ -313,7 +388,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 geminiApiKey = clean,
-                statusBanner = "Gemini AI, Vision, Web Search & Plugins activated!",
+                statusBanner = "Gemini AI activated!",
             )
         }
     }
@@ -325,11 +400,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 handsFreeVoice = next,
-                statusBanner = if (next) {
-                    "Hands-Free Voice Mode ON — replies will speak & auto-listen."
-                } else {
-                    "Hands-Free Voice Mode OFF."
-                },
+                statusBanner = if (next) "Hands-Free Voice ON." else "Hands-Free Voice OFF.",
             )
         }
     }
@@ -383,6 +454,17 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         if (lastMsg.role != "assistant") return
         val userMsg = msgs.dropLast(1).lastOrNull { it.role == "user" } ?: return
 
+        if (_uiState.value.isTemporaryChat) {
+            _uiState.update { it.copy(messages = msgs.dropLast(1)) }
+            executePromptTurn(
+                displayUserText = userMsg.content,
+                modelUserText = userMsg.content,
+                attachedImage = null,
+                addUserMessageToDb = false,
+            )
+            return
+        }
+
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 db.deleteMessage(lastMsg.id)
@@ -398,6 +480,23 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun makeStreamCallback(assistantMsgId: Long): suspend (String) -> Unit {
+        var lastEmitAt = 0L
+        return { partial ->
+            val now = System.currentTimeMillis()
+            if (now - lastEmitAt >= 45L) {
+                lastEmitAt = now
+                _uiState.update { state ->
+                    state.copy(
+                        messages = state.messages.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(content = partial) else msg
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     private fun executePromptTurn(
         displayUserText: String,
         modelUserText: String,
@@ -407,14 +506,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val stateSnapshot = _uiState.value
         if (stateSnapshot.geminiApiKey.isBlank()) {
             _uiState.update {
-                it.copy(statusBanner = "Get a free Gemini API key and paste it to activate Reet.")
+                it.copy(statusBanner = "Add your Gemini API key in Settings to start.")
             }
             return
         }
 
         generationJob = viewModelScope.launch {
             val startedAt = System.currentTimeMillis()
-            val sessionId = stateSnapshot.currentSessionId
+            val isTemp = stateSnapshot.isTemporaryChat
+            val sessionId = if (isTemp) -1L else stateSnapshot.currentSessionId
             val isFirstMessage = stateSnapshot.messages.isEmpty()
             val historyBeforeSend = if (addUserMessageToDb) {
                 stateSnapshot.messages
@@ -422,54 +522,77 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 stateSnapshot.messages.dropLast(1)
             }
 
-            val newlyLearned = mutableListOf<String>()
-            val relevantMemories = withContext(Dispatchers.IO) {
-                if (addUserMessageToDb) {
-                    db.addMessage(sessionId, "user", displayUserText)
-                    if (isFirstMessage) {
-                        db.updateSessionTitle(sessionId, displayUserText)
+            val assistantMsgId: Long
+            val relevantMemories: List<MemoryEntry>
+            var learnedBanner: String? = null
+
+            if (isTemp) {
+                relevantMemories = emptyList()
+                val userTempId = tempMessageSeq--
+                assistantMsgId = tempMessageSeq--
+                val nextMessages = buildList {
+                    addAll(stateSnapshot.messages)
+                    if (addUserMessageToDb) {
+                        add(ChatMessage(id = userTempId, sessionId = -1L, role = "user", content = displayUserText))
                     }
-                    val extracted = MemoryEngine.extractMemories(displayUserText)
-                    for (fact in extracted) {
-                        val saved = db.saveMemory(fact, MemoryEngine.extractKeywords(fact), "auto")
-                        if (saved) newlyLearned.add(fact)
-                    }
+                    add(ChatMessage(id = assistantMsgId, sessionId = -1L, role = "assistant", content = ""))
                 }
-                val allMems = db.listMemories()
-                val entries = allMems.map { MemoryEntry(it.id, it.fact, it.keywords, it.createdAt) }
-                MemoryEngine.retrieveRelevant(modelUserText, entries, limit = 6)
-            }
-
-            val assistantMsgId = withContext(Dispatchers.IO) {
-                db.addMessage(sessionId, "assistant", "")
-            }
-
-            val refreshedMemories = withContext(Dispatchers.IO) { db.listMemories() }
-            val refreshedSessions = withContext(Dispatchers.IO) { db.listSessions() }
-            val updatedMessages = withContext(Dispatchers.IO) { db.getMessages(sessionId) }
-
-            val learnedBanner = if (newlyLearned.isNotEmpty()) {
-                "Memory saved: ${newlyLearned.first()}"
+                _uiState.update {
+                    it.copy(
+                        messages = nextMessages,
+                        isGenerating = true,
+                        pendingAction = null,
+                    )
+                }
             } else {
-                null
-            }
+                val newlyLearned = mutableListOf<String>()
+                relevantMemories = withContext(Dispatchers.IO) {
+                    if (addUserMessageToDb) {
+                        db.addMessage(sessionId, "user", displayUserText)
+                        if (isFirstMessage) {
+                            db.updateSessionTitle(sessionId, displayUserText)
+                        }
+                        val extracted = MemoryEngine.extractMemories(displayUserText)
+                        for (fact in extracted) {
+                            val saved = db.saveMemory(fact, MemoryEngine.extractKeywords(fact), "auto")
+                            if (saved) newlyLearned.add(fact)
+                        }
+                    }
+                    val allMems = db.listMemories()
+                    val entries = allMems.map { MemoryEntry(it.id, it.fact, it.keywords, it.createdAt) }
+                    MemoryEngine.retrieveRelevant(modelUserText, entries, limit = 6)
+                }
 
-            _uiState.update {
-                it.copy(
-                    sessions = refreshedSessions,
-                    messages = updatedMessages,
-                    memories = refreshedMemories,
-                    isGenerating = true,
-                    pendingAction = null,
-                    statusBanner = learnedBanner,
-                )
+                assistantMsgId = withContext(Dispatchers.IO) {
+                    db.addMessage(sessionId, "assistant", "")
+                }
+
+                val refreshedMemories = withContext(Dispatchers.IO) { db.listMemories() }
+                val refreshedSessions = withContext(Dispatchers.IO) { db.listSessions() }
+                val updatedMessages = withContext(Dispatchers.IO) { db.getMessages(sessionId) }
+                if (newlyLearned.isNotEmpty()) {
+                    learnedBanner = "Memory saved: ${newlyLearned.first()}"
+                }
+
+                _uiState.update {
+                    it.copy(
+                        sessions = refreshedSessions,
+                        messages = updatedMessages,
+                        memories = refreshedMemories,
+                        isGenerating = true,
+                        pendingAction = null,
+                        statusBanner = learnedBanner,
+                    )
+                }
             }
 
             val activeTools = PluginRegistry.activeTools(
                 enablePhone = stateSnapshot.enablePhonePlugin,
                 enableInstagram = stateSnapshot.enableInstagramPlugin,
+                enableProductivity = stateSnapshot.enableProductivityPlugin,
             )
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
+            val titlePrompt = if (isFirstMessage && !isTemp && addUserMessageToDb) displayUserText else null
 
             try {
                 val turnResult = CloudHybridClient.generateWithPlugins(
@@ -484,10 +607,23 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     attachedImage = attachedImage,
                     activeTools = activeTools,
                     enableWebSearch = stateSnapshot.enableWebSearch,
+                    onPartialText = makeStreamCallback(assistantMsgId),
                 )
-                handleTurnResult(sessionId, assistantMsgId, startedAt, stateSnapshot.geminiModel, turnResult)
+                handleTurnResult(
+                    sessionId = sessionId,
+                    assistantMsgId = assistantMsgId,
+                    startedAt = startedAt,
+                    geminiModel = stateSnapshot.geminiModel,
+                    firstTurnTitlePrompt = titlePrompt,
+                    result = turnResult,
+                )
             } catch (_: CancellationException) {
-                finishAssistantMessage(sessionId, assistantMsgId, "(Stopped)", "Stopped", emptyList())
+                val currentPartial = _uiState.value.messages
+                    .firstOrNull { it.id == assistantMsgId }
+                    ?.content
+                    .orEmpty()
+                    .ifBlank { "(Stopped)" }
+                finishAssistantMessage(sessionId, assistantMsgId, currentPartial, "Stopped", emptyList())
             } catch (e: Exception) {
                 val errText = "Gemini error: ${e.message ?: "Request failed"}"
                 finishAssistantMessage(sessionId, assistantMsgId, errText, "Error", emptyList())
@@ -505,6 +641,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val activeTools = PluginRegistry.activeTools(
                 enablePhone = stateSnapshot.enablePhonePlugin,
                 enableInstagram = stateSnapshot.enableInstagramPlugin,
+                enableProductivity = stateSnapshot.enableProductivityPlugin,
             )
             try {
                 val nextResult = CloudHybridClient.resumeAfterConfirmation(
@@ -519,13 +656,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     activeTools = activeTools,
                     enableWebSearch = stateSnapshot.enableWebSearch,
                     toolsUsedSoFar = pendingCtx.result.toolsUsedSoFar,
+                    onPartialText = makeStreamCallback(pendingCtx.assistantMsgId),
                 )
                 handleTurnResult(
-                    pendingCtx.sessionId,
-                    pendingCtx.assistantMsgId,
-                    pendingCtx.startedAt,
-                    stateSnapshot.geminiModel,
-                    nextResult,
+                    sessionId = pendingCtx.sessionId,
+                    assistantMsgId = pendingCtx.assistantMsgId,
+                    startedAt = pendingCtx.startedAt,
+                    geminiModel = stateSnapshot.geminiModel,
+                    firstTurnTitlePrompt = pendingCtx.firstTurnTitlePrompt,
+                    result = nextResult,
                 )
             } catch (_: CancellationException) {
                 finishAssistantMessage(pendingCtx.sessionId, pendingCtx.assistantMsgId, "(Stopped)", "Stopped", emptyList())
@@ -546,6 +685,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         assistantMsgId: Long,
         startedAt: Long,
         geminiModel: String,
+        firstTurnTitlePrompt: String?,
         result: GeminiTurnResult,
     ) {
         when (result) {
@@ -565,16 +705,33 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     meta = "%.1fs • %s%s".format(sec, geminiModel, toolsSuffix),
                     citations = result.citations,
                 )
+                if (firstTurnTitlePrompt != null && sessionId > 0L) {
+                    val apiKey = _uiState.value.geminiApiKey
+                    viewModelScope.launch {
+                        val smartTitle = CloudHybridClient.generateSmartTitle(apiKey, firstTurnTitlePrompt, result.text)
+                        if (!smartTitle.isNullOrBlank()) {
+                            val updatedSessions = withContext(Dispatchers.IO) {
+                                if (db.listSessions().any { it.id == sessionId }) {
+                                    db.updateSessionTitle(sessionId, smartTitle)
+                                }
+                                db.listSessions()
+                            }
+                            _uiState.update { it.copy(sessions = updatedSessions) }
+                        }
+                    }
+                }
                 if (_uiState.value.handsFreeVoice) {
                     _uiState.update { it.copy(speakingMessageId = assistantMsgId) }
                     voiceHelper.speak(result.text, prefs.voiceRate)
                 }
             }
+
             is GeminiTurnResult.NeedsConfirmation -> {
                 pendingTurnContext = PendingTurnContext(
                     sessionId = sessionId,
                     assistantMsgId = assistantMsgId,
                     startedAt = startedAt,
+                    firstTurnTitlePrompt = firstTurnTitlePrompt,
                     result = result,
                 )
                 _uiState.update {
@@ -595,24 +752,47 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         citations: List<WebCitation>,
     ) {
         val clean = content.trim()
-        val latest = withContext(NonCancellable + Dispatchers.IO) {
-            db.updateMessageContent(messageId, clean, meta)
-            db.getMessages(sessionId)
+        val (latestMsgs, tasks, expenses, stats) = withContext(NonCancellable + Dispatchers.IO) {
+            val msgs = if (sessionId > 0L) {
+                db.updateMessageContent(messageId, clean, meta)
+                db.getMessages(sessionId)
+            } else {
+                null
+            }
+            Quad(
+                msgs,
+                db.listTasks(includeDone = true),
+                db.listExpenses(),
+                db.getExpenseStats(),
+            )
         }
         _uiState.update { state ->
+            val updatedMessages = latestMsgs ?: state.messages.map { msg ->
+                if (msg.id == messageId) msg.copy(content = clean, responseMeta = meta) else msg
+            }
             val updatedCitations = if (citations.isNotEmpty()) {
                 state.citationsByMessage + (messageId to citations)
             } else {
                 state.citationsByMessage
             }
             state.copy(
-                messages = latest,
+                messages = updatedMessages,
+                tasks = tasks,
+                expenses = expenses,
+                expenseStats = stats,
                 citationsByMessage = updatedCitations,
                 isGenerating = false,
                 pendingAction = null,
             )
         }
     }
+
+    private data class Quad<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+    )
 
     fun stopGenerating() {
         generationJob?.cancel()
@@ -651,12 +831,14 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         enablePhone: Boolean,
         enableInstagram: Boolean,
         enableWebSearch: Boolean,
+        enableProductivity: Boolean,
         igAccountId: String,
         igAccessToken: String,
     ) {
         prefs.enablePhonePlugin = enablePhone
         prefs.enableInstagramPlugin = enableInstagram
         prefs.enableWebSearch = enableWebSearch
+        prefs.enableProductivityPlugin = enableProductivity
         prefs.instagramAccountId = igAccountId.trim()
         prefs.instagramAccessToken = igAccessToken.trim()
 
@@ -665,6 +847,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 enablePhonePlugin = prefs.enablePhonePlugin,
                 enableInstagramPlugin = prefs.enableInstagramPlugin,
                 enableWebSearch = prefs.enableWebSearch,
+                enableProductivityPlugin = prefs.enableProductivityPlugin,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
                 statusBanner = "Plugin settings saved!",
@@ -690,6 +873,105 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(statusBanner = e.message ?: "Instagram connection failed.")
                 }
+            }
+        }
+    }
+
+    fun addManualTask(
+        title: String,
+        minutesFromNow: Int? = null,
+        hour: Int? = null,
+        minutes: Int? = null,
+        daysFromToday: Int? = null,
+    ) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val dueAt = ReminderScheduler.computeDueTimestamp(
+                minutesFromNow = minutesFromNow,
+                hour = hour,
+                minutes = minutes,
+                daysFromToday = daysFromToday,
+            )
+            val (taskId, refreshed) = withContext(Dispatchers.IO) {
+                val id = db.addTask(title = clean, dueAt = dueAt)
+                if (dueAt != null) {
+                    ReminderScheduler.scheduleReminder(getApplication(), id, clean, "", dueAt)
+                }
+                id to db.listTasks(includeDone = true)
+            }
+            _uiState.update {
+                it.copy(
+                    tasks = refreshed,
+                    statusBanner = if (dueAt != null) {
+                        "Task #$taskId scheduled for ${ReminderScheduler.formatTimestamp(dueAt)}."
+                    } else {
+                        "Task added."
+                    },
+                )
+            }
+        }
+    }
+
+    fun toggleTaskDone(task: TaskItem) {
+        val nextDone = !task.isDone
+        viewModelScope.launch {
+            val refreshed = withContext(Dispatchers.IO) {
+                db.setTaskDone(task.id, nextDone)
+                if (nextDone) {
+                    ReminderScheduler.cancelReminder(getApplication(), task.id)
+                } else if (task.dueAt != null && task.dueAt > System.currentTimeMillis()) {
+                    ReminderScheduler.scheduleReminder(getApplication(), task.id, task.title, task.notes, task.dueAt)
+                }
+                db.listTasks(includeDone = true)
+            }
+            _uiState.update { it.copy(tasks = refreshed) }
+        }
+    }
+
+    fun deleteTask(taskId: Long) {
+        viewModelScope.launch {
+            val refreshed = withContext(Dispatchers.IO) {
+                ReminderScheduler.cancelReminder(getApplication(), taskId)
+                db.deleteTask(taskId)
+                db.listTasks(includeDone = true)
+            }
+            _uiState.update { it.copy(tasks = refreshed) }
+        }
+    }
+
+    fun addManualExpense(amountText: String, category: String, note: String) {
+        val amount = amountText.trim().toDoubleOrNull()
+        if (amount == null || amount <= 0.0) {
+            _uiState.update { it.copy(statusBanner = "Enter a valid positive amount.") }
+            return
+        }
+        viewModelScope.launch {
+            val (expenses, stats) = withContext(Dispatchers.IO) {
+                db.addExpense(amount = amount, category = category, note = note)
+                db.listExpenses() to db.getExpenseStats()
+            }
+            _uiState.update {
+                it.copy(
+                    expenses = expenses,
+                    expenseStats = stats,
+                    statusBanner = "Expense logged.",
+                )
+            }
+        }
+    }
+
+    fun deleteExpense(expenseId: Long) {
+        viewModelScope.launch {
+            val (expenses, stats) = withContext(Dispatchers.IO) {
+                db.deleteExpense(expenseId)
+                db.listExpenses() to db.getExpenseStats()
+            }
+            _uiState.update {
+                it.copy(
+                    expenses = expenses,
+                    expenseStats = stats,
+                )
             }
         }
     }
@@ -720,6 +1002,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun rateMessage(messageId: Long, feedback: Int, correctedReply: String? = null) {
+        if (_uiState.value.isTemporaryChat || _uiState.value.currentSessionId <= 0L) {
+            _uiState.update {
+                it.copy(statusBanner = "Temporary private chats aren't saved for training.")
+            }
+            return
+        }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 db.setMessageFeedback(messageId, feedback, correctedReply)
@@ -800,7 +1088,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val sessions = db.listSessions()
         val withMessages = sessions.map { it to db.getMessages(it.id) }
         val memories = db.listMemories()
-        BackupManager.buildBackupJson(prefs.systemPrompt, memories, withMessages)
+        val tasks = db.listTasks(includeDone = true)
+        val expenses = db.listExpenses(limit = 500)
+        BackupManager.buildBackupJson(prefs.systemPrompt, memories, withMessages, tasks, expenses)
     }
 
     fun restoreBackupUri(uri: Uri) {
@@ -834,9 +1124,13 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun buildSessionMarkdownExport(): String {
-        val currentTitle = _uiState.value.sessions
-            .firstOrNull { it.id == _uiState.value.currentSessionId }
-            ?.title ?: "Reet Chat"
+        val currentTitle = if (_uiState.value.isTemporaryChat) {
+            "Private Chat"
+        } else {
+            _uiState.value.sessions
+                .firstOrNull { it.id == _uiState.value.currentSessionId }
+                ?.title ?: "Reet Chat"
+        }
         val sb = StringBuilder("# $currentTitle\n\n")
         for (msg in _uiState.value.messages) {
             val label = if (msg.role == "user") "**You**" else "**Reet**"

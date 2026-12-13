@@ -8,11 +8,13 @@ import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PluginRegistry
 import com.reet.assistant.plugins.PluginToolSpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.coroutines.coroutineContext
 
 data class WebCitation(
     val title: String,
@@ -33,6 +35,62 @@ sealed class GeminiTurnResult {
     ) : GeminiTurnResult()
 }
 
+internal data class ParsedSseChunk(
+    val textDelta: String = "",
+    val functionCall: JSONObject? = null,
+    val rawParts: List<JSONObject> = emptyList(),
+    val citations: List<WebCitation> = emptyList(),
+)
+
+internal object GeminiSseParser {
+    fun parseChunkJson(rawJson: String): ParsedSseChunk {
+        val root = JSONObject(rawJson)
+        val candidates = root.optJSONArray("candidates") ?: return ParsedSseChunk()
+        if (candidates.length() == 0) return ParsedSseChunk()
+        val firstCandidate = candidates.optJSONObject(0) ?: return ParsedSseChunk()
+
+        val citations = extractCitations(firstCandidate)
+        val contentObj = firstCandidate.optJSONObject("content") ?: return ParsedSseChunk(citations = citations)
+        val parts = contentObj.optJSONArray("parts") ?: return ParsedSseChunk(citations = citations)
+
+        val deltaBuilder = StringBuilder()
+        var functionCallObj: JSONObject? = null
+        val rawParts = mutableListOf<JSONObject>()
+
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            rawParts.add(part)
+            if (part.has("functionCall") && functionCallObj == null) {
+                functionCallObj = part.optJSONObject("functionCall")
+            } else if (part.has("text") && !part.optBoolean("thought", false)) {
+                deltaBuilder.append(part.optString("text", ""))
+            }
+        }
+
+        return ParsedSseChunk(
+            textDelta = deltaBuilder.toString(),
+            functionCall = functionCallObj,
+            rawParts = rawParts,
+            citations = citations,
+        )
+    }
+
+    fun extractCitations(candidateObj: JSONObject): List<WebCitation> {
+        val grounding = candidateObj.optJSONObject("groundingMetadata") ?: return emptyList()
+        val chunks = grounding.optJSONArray("groundingChunks") ?: return emptyList()
+        val out = mutableListOf<WebCitation>()
+        for (i in 0 until chunks.length()) {
+            val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+            val uri = web.optString("uri", "").trim()
+            val title = web.optString("title", "Source").trim()
+            if (uri.startsWith("http")) {
+                out.add(WebCitation(title = title.ifBlank { uri }, url = uri))
+            }
+        }
+        return out.take(4)
+    }
+}
+
 object CloudHybridClient {
     suspend fun generateWithPlugins(
         context: Context,
@@ -46,6 +104,7 @@ object CloudHybridClient {
         attachedImage: AttachedImage?,
         activeTools: List<PluginToolSpec>,
         enableWebSearch: Boolean,
+        onPartialText: (suspend (String) -> Unit)? = null,
     ): GeminiTurnResult {
         val contents = JSONArray()
         for (msg in history.takeLast(8)) {
@@ -97,6 +156,7 @@ object CloudHybridClient {
             activeTools = activeTools,
             enableWebSearch = enableWebSearch,
             toolsUsed = mutableListOf(),
+            onPartialText = onPartialText,
         )
     }
 
@@ -112,6 +172,7 @@ object CloudHybridClient {
         activeTools: List<PluginToolSpec>,
         enableWebSearch: Boolean,
         toolsUsedSoFar: List<String>,
+        onPartialText: (suspend (String) -> Unit)? = null,
     ): GeminiTurnResult {
         val toolsUsed = toolsUsedSoFar.toMutableList()
         val outcome = if (approved) {
@@ -158,7 +219,54 @@ object CloudHybridClient {
             activeTools = activeTools,
             enableWebSearch = enableWebSearch,
             toolsUsed = toolsUsed,
+            onPartialText = onPartialText,
         )
+    }
+
+    suspend fun generateSmartTitle(
+        apiKey: String,
+        userMessage: String,
+        assistantReply: String,
+    ): String? {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return null
+        return try {
+            val contents = JSONArray().put(
+                JSONObject().apply {
+                    put("role", "user")
+                    put(
+                        "parts",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "text",
+                                "Write a short 2 to 5 word title summarizing this chat. Reply with ONLY the title and no quotes or trailing punctuation.\nUser: ${
+                                    userMessage.take(220)
+                                }\nAssistant: ${assistantReply.take(220)}"
+                            )
+                        )
+                    )
+                }
+            )
+            val responseJson = callGeminiApi(
+                apiKey = cleanKey,
+                modelName = AppPreferences.DEFAULT_GEMINI_MODEL,
+                systemPrompt = "You generate crisp 2-5 word chat titles.",
+                contents = contents,
+                toolsJson = null,
+                timeoutMs = 15_000,
+            )
+            val parsed = GeminiSseParser.parseChunkJson(responseJson.toString())
+            val title = parsed.textDelta
+                .lineSequence()
+                .firstOrNull()
+                .orEmpty()
+                .trim()
+                .trim('"', '\'', '.', ':', '-', '*')
+                .take(44)
+            title.ifBlank { null }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private suspend fun runToolLoop(
@@ -171,46 +279,42 @@ object CloudHybridClient {
         activeTools: List<PluginToolSpec>,
         enableWebSearch: Boolean,
         toolsUsed: MutableList<String>,
+        onPartialText: (suspend (String) -> Unit)?,
     ): GeminiTurnResult {
         val toolsCombined = buildToolsPayload(activeTools, enableWebSearch)
         val toolsFunctionsOnly = buildToolsPayload(activeTools, includeSearch = false)
         val collectedCitations = linkedMapOf<String, WebCitation>()
 
         repeat(5) {
-            val responseJson = try {
-                callGeminiApi(apiKey, modelName, systemPrompt, contents, toolsCombined)
+            val stepResult = try {
+                streamGeminiTurn(
+                    apiKey = apiKey,
+                    modelName = modelName,
+                    systemPrompt = systemPrompt,
+                    contents = contents,
+                    toolsJson = toolsCombined,
+                    onPartialText = onPartialText,
+                )
             } catch (e: IllegalStateException) {
                 if (enableWebSearch && activeTools.isNotEmpty() && e.message?.contains("(400)") == true) {
-                    callGeminiApi(apiKey, modelName, systemPrompt, contents, toolsFunctionsOnly)
+                    streamGeminiTurn(
+                        apiKey = apiKey,
+                        modelName = modelName,
+                        systemPrompt = systemPrompt,
+                        contents = contents,
+                        toolsJson = toolsFunctionsOnly,
+                        onPartialText = onPartialText,
+                    )
                 } else {
                     throw e
                 }
             }
 
-            val candidates = responseJson.optJSONArray("candidates")
-                ?: throw IllegalStateException("Empty response from Gemini API.")
-            val firstCandidate = candidates.getJSONObject(0)
-            extractCitations(firstCandidate).forEach { collectedCitations[it.url] = it }
+            stepResult.citations.forEach { collectedCitations[it.url] = it }
 
-            val contentObj = firstCandidate.getJSONObject("content")
-            val parts = contentObj.optJSONArray("parts") ?: JSONArray()
-
-            var functionCallObj: JSONObject? = null
-            val textBuilder = StringBuilder()
-
-            for (i in 0 until parts.length()) {
-                val part = parts.getJSONObject(i)
-                if (part.has("functionCall")) {
-                    functionCallObj = part.getJSONObject("functionCall")
-                    break
-                }
-                if (part.has("text")) {
-                    textBuilder.append(part.optString("text", ""))
-                }
-            }
-
+            val functionCallObj = stepResult.functionCall
             if (functionCallObj == null) {
-                val finalReply = textBuilder.toString().trim()
+                val finalReply = stepResult.fullText.trim()
                 if (finalReply.isEmpty()) {
                     throw IllegalStateException("Gemini returned an empty reply.")
                 }
@@ -230,7 +334,15 @@ object CloudHybridClient {
                 argsMap[key] = argsJson.opt(key)?.toString().orEmpty()
             }
 
-            contents.put(contentObj)
+            val modelContentObj = JSONObject().apply {
+                put("role", "model")
+                val partsArray = JSONArray()
+                for (p in stepResult.rawParts) {
+                    partsArray.put(p)
+                }
+                put("parts", partsArray)
+            }
+            contents.put(modelContentObj)
 
             val spec = PluginRegistry.findSpec(toolName)
             if (spec?.requiresConfirmation == true) {
@@ -275,19 +387,104 @@ object CloudHybridClient {
         )
     }
 
-    private fun extractCitations(candidateObj: JSONObject): List<WebCitation> {
-        val grounding = candidateObj.optJSONObject("groundingMetadata") ?: return emptyList()
-        val chunks = grounding.optJSONArray("groundingChunks") ?: return emptyList()
-        val out = mutableListOf<WebCitation>()
-        for (i in 0 until chunks.length()) {
-            val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
-            val uri = web.optString("uri", "").trim()
-            val title = web.optString("title", "Source").trim()
-            if (uri.startsWith("http")) {
-                out.add(WebCitation(title = title.ifBlank { uri }, url = uri))
+    private data class StreamedStepResult(
+        val fullText: String,
+        val functionCall: JSONObject?,
+        val rawParts: List<JSONObject>,
+        val citations: List<WebCitation>,
+    )
+
+    private suspend fun streamGeminiTurn(
+        apiKey: String,
+        modelName: String,
+        systemPrompt: String,
+        contents: JSONArray,
+        toolsJson: JSONArray?,
+        onPartialText: (suspend (String) -> Unit)?,
+    ): StreamedStepResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        require(cleanKey.isNotEmpty()) { "Add a Gemini API key to activate Reet." }
+
+        val endpoint =
+            "https://generativelanguage.googleapis.com/v1beta/models/${modelName.trim()}:streamGenerateContent?alt=sse&key=$cleanKey"
+
+        val payload = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            )
+            put("contents", contents)
+            if (toolsJson != null) {
+                put("tools", toolsJson)
             }
         }
-        return out.take(4)
+
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "text/event-stream")
+        }
+
+        val textBuilder = StringBuilder()
+        var functionCallObj: JSONObject? = null
+        val rawParts = mutableListOf<JSONObject>()
+        val citations = linkedMapOf<String, WebCitation>()
+
+        try {
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                throw IllegalStateException("Cloud API error ($code): ${errBody.take(260)}")
+            }
+
+            suspend fun flushSseBuffer(chunkStr: String) {
+                val trimmed = chunkStr.trim()
+                if (trimmed.isEmpty() || trimmed == "[DONE]") return
+                val parsed = GeminiSseParser.parseChunkJson(trimmed)
+                parsed.citations.forEach { citations[it.url] = it }
+                rawParts.addAll(parsed.rawParts)
+                if (functionCallObj == null && parsed.functionCall != null) {
+                    functionCallObj = parsed.functionCall
+                }
+                if (parsed.textDelta.isNotEmpty()) {
+                    textBuilder.append(parsed.textDelta)
+                    onPartialText?.invoke(textBuilder.toString())
+                }
+            }
+
+            conn.inputStream.bufferedReader().use { reader ->
+                val dataBuffer = StringBuilder()
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) {
+                        if (dataBuffer.isNotEmpty()) {
+                            flushSseBuffer(dataBuffer.toString())
+                            dataBuffer.clear()
+                        }
+                    } else if (line.startsWith("data:")) {
+                        if (dataBuffer.isNotEmpty()) dataBuffer.append('\n')
+                        dataBuffer.append(line.removePrefix("data:").trim())
+                    }
+                }
+                if (dataBuffer.isNotEmpty()) {
+                    flushSseBuffer(dataBuffer.toString())
+                }
+            }
+
+            StreamedStepResult(
+                fullText = textBuilder.toString(),
+                functionCall = functionCallObj,
+                rawParts = rawParts,
+                citations = citations.values.toList(),
+            )
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun buildToolsPayload(
@@ -341,6 +538,7 @@ object CloudHybridClient {
         systemPrompt: String,
         contents: JSONArray,
         toolsJson: JSONArray?,
+        timeoutMs: Int = 45_000,
     ): JSONObject = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         require(cleanKey.isNotEmpty()) { "Add a Gemini API key to activate Reet." }
@@ -361,8 +559,8 @@ object CloudHybridClient {
 
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 45_000
+            connectTimeout = 15_000
+            readTimeout = timeoutMs
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }

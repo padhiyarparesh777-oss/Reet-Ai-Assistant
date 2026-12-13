@@ -40,6 +40,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ENABLE_WEB_SEARCH, true)
         set(value) = prefs.edit().putBoolean(KEY_ENABLE_WEB_SEARCH, value).apply()
 
+    var enableProductivityPlugin: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_PRODUCTIVITY_PLUGIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_PRODUCTIVITY_PLUGIN, value).apply()
+
     var handsFreeVoice: Boolean
         get() = prefs.getBoolean(KEY_HANDS_FREE_VOICE, false)
         set(value) = prefs.edit().putBoolean(KEY_HANDS_FREE_VOICE, value).apply()
@@ -76,6 +80,7 @@ class AppPreferences(context: Context) {
         private const val KEY_ENABLE_PHONE_PLUGIN = "enable_phone_plugin"
         private const val KEY_ENABLE_INSTAGRAM_PLUGIN = "enable_instagram_plugin"
         private const val KEY_ENABLE_WEB_SEARCH = "enable_web_search"
+        private const val KEY_ENABLE_PRODUCTIVITY_PLUGIN = "enable_productivity_plugin"
         private const val KEY_HANDS_FREE_VOICE = "hands_free_voice"
         private const val KEY_VOICE_RATE = "voice_rate"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock"

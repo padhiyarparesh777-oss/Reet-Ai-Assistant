@@ -97,6 +97,12 @@ class MainActivity : FragmentActivity() {
         viewModel.refreshContactsPermission()
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshNotificationPermission()
+    }
+
     private val speechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -116,6 +122,7 @@ class MainActivity : FragmentActivity() {
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
+        handleIncomingIntent(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -159,6 +166,7 @@ class MainActivity : FragmentActivity() {
             ReetTheme(themeMode = uiState.themeMode) {
                 ReetAppScreen(
                     state = uiState,
+                    incomingDraftFlow = viewModel.incomingDraftEvent,
                     onRequestBiometricUnlock = ::launchBiometricPrompt,
                     onActivateGeminiKey = viewModel::activateGeminiKey,
                     onSendMessage = viewModel::sendMessage,
@@ -179,6 +187,7 @@ class MainActivity : FragmentActivity() {
                     onClearAttachment = viewModel::clearAttachment,
                     onReadClipboardPrompt = viewModel::readClipboardPrompt,
                     onNewChat = viewModel::startNewChat,
+                    onStartTemporaryChat = viewModel::startTemporaryChat,
                     onSelectSession = viewModel::selectSession,
                     onTogglePinSession = viewModel::togglePinSession,
                     onRenameSession = viewModel::renameSession,
@@ -196,9 +205,17 @@ class MainActivity : FragmentActivity() {
                     onRequestContactsPermission = {
                         contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                     },
+                    onRequestNotificationPermission = {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
                     onRunQuickPhoneAction = viewModel::runQuickPhoneAction,
                     onSavePluginSettings = viewModel::savePluginSettings,
                     onTestInstagramConnection = viewModel::testInstagramConnection,
+                    onAddTask = viewModel::addManualTask,
+                    onToggleTaskDone = viewModel::toggleTaskDone,
+                    onDeleteTask = viewModel::deleteTask,
+                    onAddExpense = viewModel::addManualExpense,
+                    onDeleteExpense = viewModel::deleteExpense,
                     onAddMemory = viewModel::addManualMemory,
                     onDeleteMemory = viewModel::deleteMemory,
                     onExportTrainingJsonl = {
@@ -218,6 +235,35 @@ class MainActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+        if (intent.getBooleanExtra(ReetWidgetProvider.EXTRA_START_VOICE, false) && !viewModel.uiState.value.isAppLocked) {
+            intent.removeExtra(ReetWidgetProvider.EXTRA_START_VOICE)
+            startSpeechRecognizer { spoken ->
+                viewModel.sendMessage(spoken)
+            }
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        if (streamUri != null) {
+            if (intent.type?.startsWith("image/") == true) {
+                viewModel.attachImageUri(streamUri, "shared")
+            } else {
+                viewModel.attachDocumentUri(streamUri)
+            }
+        }
+        if (!sharedText.isNullOrBlank()) {
+            viewModel.receiveSharedText(sharedText)
+        }
+        intent.action = null
     }
 
     private fun startSpeechRecognizer(callback: (String) -> Unit) {

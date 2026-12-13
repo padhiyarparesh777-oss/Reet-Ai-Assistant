@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.util.Calendar
 
 data class ChatSession(
     val id: Long,
@@ -30,6 +31,30 @@ data class MemoryItem(
     val keywords: String,
     val source: String,
     val createdAt: Long,
+)
+
+data class TaskItem(
+    val id: Long,
+    val title: String,
+    val notes: String,
+    val dueAt: Long?,
+    val isDone: Boolean,
+    val createdAt: Long,
+)
+
+data class ExpenseItem(
+    val id: Long,
+    val amount: Double,
+    val category: String,
+    val note: String,
+    val createdAt: Long,
+)
+
+data class ExpenseStats(
+    val todayTotal: Double = 0.0,
+    val monthTotal: Double = 0.0,
+    val categoryTotals: Map<String, Double> = emptyMap(),
+    val count: Int = 0,
 )
 
 class ReetDatabase(context: Context) :
@@ -78,12 +103,42 @@ class ReetDatabase(context: Context) :
             )
             """.trimIndent()
         )
+        createProductivityTables(db)
+    }
+
+    private fun createProductivityTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                due_at INTEGER,
+                is_done INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                amount REAL NOT NULL,
+                category TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE messages ADD COLUMN response_meta TEXT")
+        }
+        if (oldVersion < 3) {
+            createProductivityTables(db)
         }
     }
 
@@ -249,6 +304,140 @@ class ReetDatabase(context: Context) :
         writableDatabase.delete("memories", "id = ?", arrayOf(memoryId.toString()))
     }
 
+    fun addTask(title: String, notes: String = "", dueAt: Long? = null): Long {
+        val clean = title.trim()
+        require(clean.isNotEmpty()) { "Task title cannot be empty." }
+        val values = ContentValues().apply {
+            put("title", clean)
+            put("notes", notes.trim())
+            if (dueAt != null) put("due_at", dueAt) else putNull("due_at")
+            put("is_done", 0)
+            put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("tasks", null, values)
+    }
+
+    fun listTasks(includeDone: Boolean = true): List<TaskItem> {
+        val result = mutableListOf<TaskItem>()
+        val where = if (includeDone) "" else "WHERE is_done = 0"
+        readableDatabase.rawQuery(
+            """
+            SELECT id, title, notes, due_at, is_done, created_at
+            FROM tasks $where
+            ORDER BY is_done ASC, COALESCE(due_at, 9999999999999) ASC, id DESC
+            """.trimIndent(),
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    TaskItem(
+                        id = cursor.getLong(0),
+                        title = cursor.getString(1),
+                        notes = cursor.getString(2).orEmpty(),
+                        dueAt = if (cursor.isNull(3)) null else cursor.getLong(3),
+                        isDone = cursor.getInt(4) == 1,
+                        createdAt = cursor.getLong(5),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun setTaskDone(taskId: Long, done: Boolean) {
+        val values = ContentValues().apply {
+            put("is_done", if (done) 1 else 0)
+        }
+        writableDatabase.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+    }
+
+    fun deleteTask(taskId: Long) {
+        writableDatabase.delete("tasks", "id = ?", arrayOf(taskId.toString()))
+    }
+
+    fun addExpense(
+        amount: Double,
+        category: String = "General",
+        note: String = "",
+        createdAt: Long = System.currentTimeMillis(),
+    ): Long {
+        require(amount > 0.0) { "Expense amount must be positive." }
+        val values = ContentValues().apply {
+            put("amount", amount)
+            put("category", category.trim().ifBlank { "General" })
+            put("note", note.trim())
+            put("created_at", createdAt)
+        }
+        return writableDatabase.insert("expenses", null, values)
+    }
+
+    fun listExpenses(limit: Int = 60): List<ExpenseItem> {
+        val result = mutableListOf<ExpenseItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, amount, category, note, created_at FROM expenses ORDER BY created_at DESC, id DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ExpenseItem(
+                        id = cursor.getLong(0),
+                        amount = cursor.getDouble(1),
+                        category = cursor.getString(2),
+                        note = cursor.getString(3).orEmpty(),
+                        createdAt = cursor.getLong(4),
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun deleteExpense(expenseId: Long) {
+        writableDatabase.delete("expenses", "id = ?", arrayOf(expenseId.toString()))
+    }
+
+    fun getExpenseStats(): ExpenseStats {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayStart = cal.timeInMillis
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        val monthStart = cal.timeInMillis
+
+        var todayTotal = 0.0
+        var monthTotal = 0.0
+        var count = 0
+        val categories = linkedMapOf<String, Double>()
+
+        readableDatabase.rawQuery(
+            "SELECT amount, category, created_at FROM expenses WHERE created_at >= ? ORDER BY created_at DESC",
+            arrayOf(monthStart.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val amt = cursor.getDouble(0)
+                val cat = cursor.getString(1)
+                val ts = cursor.getLong(2)
+                monthTotal += amt
+                count++
+                if (ts >= todayStart) {
+                    todayTotal += amt
+                }
+                categories[cat] = (categories[cat] ?: 0.0) + amt
+            }
+        }
+        return ExpenseStats(
+            todayTotal = todayTotal,
+            monthTotal = monthTotal,
+            categoryTotals = categories.entries
+                .sortedByDescending { it.value }
+                .associate { it.key to it.value },
+            count = count,
+        )
+    }
+
     fun getTrainingPairs(): List<Pair<String, String>> {
         val sessions = listSessions()
         val pairs = mutableListOf<Pair<String, String>>()
@@ -309,6 +498,25 @@ class ReetDatabase(context: Context) :
                     }
                 }
             }
+            for (task in payload.tasks) {
+                val tValues = ContentValues().apply {
+                    put("title", task.title)
+                    put("notes", task.notes)
+                    if (task.dueAt != null) put("due_at", task.dueAt) else putNull("due_at")
+                    put("is_done", if (task.isDone) 1 else 0)
+                    put("created_at", task.createdAt)
+                }
+                db.insert("tasks", null, tValues)
+            }
+            for (exp in payload.expenses) {
+                val eValues = ContentValues().apply {
+                    put("amount", exp.amount)
+                    put("category", exp.category)
+                    put("note", exp.note)
+                    put("created_at", exp.createdAt)
+                }
+                db.insert("expenses", null, eValues)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -318,6 +526,6 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_assistant.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

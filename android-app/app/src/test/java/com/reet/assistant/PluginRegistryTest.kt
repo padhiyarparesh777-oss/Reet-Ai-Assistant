@@ -20,6 +20,16 @@ class PluginRegistryTest {
 
         val none = PluginRegistry.activeTools(enablePhone = false, enableInstagram = false)
         assertEquals(0, none.size)
+
+        val productivityOnly = PluginRegistry.activeTools(
+            enablePhone = false,
+            enableInstagram = false,
+            enableProductivity = true,
+        )
+        assertTrue(productivityOnly.all { it.category == "productivity" })
+        assertNotNull(productivityOnly.firstOrNull { it.name == "add_task_reminder" })
+        assertNotNull(productivityOnly.firstOrNull { it.name == "log_expense" })
+        assertNotNull(productivityOnly.firstOrNull { it.name == "get_expense_summary" })
     }
 
     @Test

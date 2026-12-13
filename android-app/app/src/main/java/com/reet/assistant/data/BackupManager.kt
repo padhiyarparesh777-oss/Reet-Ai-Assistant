@@ -26,11 +26,28 @@ data class BackupMemoryRecord(
     val source: String,
 )
 
+data class BackupTaskRecord(
+    val title: String,
+    val notes: String,
+    val dueAt: Long?,
+    val isDone: Boolean,
+    val createdAt: Long,
+)
+
+data class BackupExpenseRecord(
+    val amount: Double,
+    val category: String,
+    val note: String,
+    val createdAt: Long,
+)
+
 data class BackupPayload(
     val version: Int,
     val systemPrompt: String?,
     val memories: List<BackupMemoryRecord>,
     val sessions: List<BackupSessionRecord>,
+    val tasks: List<BackupTaskRecord> = emptyList(),
+    val expenses: List<BackupExpenseRecord> = emptyList(),
 )
 
 object BackupManager {
@@ -38,6 +55,8 @@ object BackupManager {
         systemPrompt: String,
         memories: List<MemoryItem>,
         sessionsWithMessages: List<Pair<ChatSession, List<ChatMessage>>>,
+        tasks: List<TaskItem> = emptyList(),
+        expenses: List<ExpenseItem> = emptyList(),
     ): String {
         val memArray = JSONArray()
         for (mem in memories) {
@@ -76,12 +95,39 @@ object BackupManager {
             )
         }
 
+        val taskArray = JSONArray()
+        for (task in tasks) {
+            taskArray.put(
+                JSONObject().apply {
+                    put("title", task.title)
+                    put("notes", task.notes)
+                    if (task.dueAt != null) put("dueAt", task.dueAt)
+                    put("isDone", task.isDone)
+                    put("createdAt", task.createdAt)
+                }
+            )
+        }
+
+        val expenseArray = JSONArray()
+        for (exp in expenses) {
+            expenseArray.put(
+                JSONObject().apply {
+                    put("amount", exp.amount)
+                    put("category", exp.category)
+                    put("note", exp.note)
+                    put("createdAt", exp.createdAt)
+                }
+            )
+        }
+
         return JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("exportedAt", System.currentTimeMillis())
             put("systemPrompt", systemPrompt)
             put("memories", memArray)
             put("sessions", sessionArray)
+            put("tasks", taskArray)
+            put("expenses", expenseArray)
         }.toString(2)
     }
 
@@ -136,11 +182,48 @@ object BackupManager {
             )
         }
 
+        val taskList = mutableListOf<BackupTaskRecord>()
+        val taskArr = root.optJSONArray("tasks") ?: JSONArray()
+        for (i in 0 until taskArr.length()) {
+            val t = taskArr.getJSONObject(i)
+            val title = t.optString("title", "").trim()
+            if (title.isNotEmpty()) {
+                taskList.add(
+                    BackupTaskRecord(
+                        title = title,
+                        notes = t.optString("notes", ""),
+                        dueAt = if (t.has("dueAt") && !t.isNull("dueAt")) t.optLong("dueAt") else null,
+                        isDone = t.optBoolean("isDone", false),
+                        createdAt = t.optLong("createdAt", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+
+        val expenseList = mutableListOf<BackupExpenseRecord>()
+        val expArr = root.optJSONArray("expenses") ?: JSONArray()
+        for (i in 0 until expArr.length()) {
+            val e = expArr.getJSONObject(i)
+            val amt = e.optDouble("amount", 0.0)
+            if (amt > 0.0) {
+                expenseList.add(
+                    BackupExpenseRecord(
+                        amount = amt,
+                        category = e.optString("category", "General"),
+                        note = e.optString("note", ""),
+                        createdAt = e.optLong("createdAt", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+
         return BackupPayload(
             version = version,
             systemPrompt = sysPrompt,
             memories = memList,
             sessions = sessionList,
+            tasks = taskList,
+            expenses = expenseList,
         )
     }
 }

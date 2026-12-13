@@ -189,15 +189,73 @@ object PluginRegistry {
         ),
     )
 
-    fun activeTools(enablePhone: Boolean, enableInstagram: Boolean): List<PluginToolSpec> {
+    val PRODUCTIVITY_TOOLS = listOf(
+        PluginToolSpec(
+            name = "add_task_reminder",
+            category = "productivity",
+            description = "Save a personal task, note, or scheduled notification reminder (use minutes_from_now or 24-hour hour/minutes/days_from_today).",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("title", "STRING", "Short task or reminder title"),
+                ToolParamSpec("notes", "STRING", "Optional details", required = false),
+                ToolParamSpec("minutes_from_now", "INTEGER", "Minutes from now if relative reminder (e.g. 20)", required = false),
+                ToolParamSpec("hour", "INTEGER", "Reminder hour 0-23 if time specified", required = false),
+                ToolParamSpec("minutes", "INTEGER", "Reminder minutes 0-59", required = false),
+                ToolParamSpec("days_from_today", "INTEGER", "0 for today, 1 for tomorrow, etc.", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "list_tasks",
+            category = "productivity",
+            description = "List saved tasks and scheduled reminders.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("include_completed", "BOOLEAN", "true to include done tasks", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "complete_task",
+            category = "productivity",
+            description = "Mark a saved task or reminder as completed by its ID or title.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("query_or_id", "STRING", "Task ID number or partial title"),
+            ),
+        ),
+        PluginToolSpec(
+            name = "log_expense",
+            category = "productivity",
+            description = "Record a daily expense (amount, category like Food/Travel/Bills/Shopping, optional note) and return updated totals.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("amount", "NUMBER", "Amount spent"),
+                ToolParamSpec("category", "STRING", "Category e.g. Food, Travel, Bills, Shopping, General", required = false),
+                ToolParamSpec("note", "STRING", "Short note about expense", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "get_expense_summary",
+            category = "productivity",
+            description = "Get today's and this month's total spending, category breakdown, and recent expenses.",
+            requiresConfirmation = false,
+            params = emptyList(),
+        ),
+    )
+
+    fun activeTools(
+        enablePhone: Boolean,
+        enableInstagram: Boolean,
+        enableProductivity: Boolean = false,
+    ): List<PluginToolSpec> {
         val list = mutableListOf<PluginToolSpec>()
         if (enablePhone) list.addAll(PHONE_TOOLS)
         if (enableInstagram) list.addAll(INSTAGRAM_TOOLS)
+        if (enableProductivity) list.addAll(PRODUCTIVITY_TOOLS)
         return list
     }
 
     fun findSpec(toolName: String): PluginToolSpec? {
-        return (PHONE_TOOLS + INSTAGRAM_TOOLS).firstOrNull { it.name == toolName }
+        return (PHONE_TOOLS + INSTAGRAM_TOOLS + PRODUCTIVITY_TOOLS).firstOrNull { it.name == toolName }
     }
 
     fun buildActionSummary(toolName: String, args: Map<String, String>): String {
@@ -283,6 +341,30 @@ object PluginRegistry {
                 args["caption"].orEmpty(),
                 prefs.instagramAccessToken,
             )
+            "add_task_reminder" -> ProductivityPlugin.addTaskReminder(
+                context = context,
+                title = args["title"].orEmpty(),
+                notes = args["notes"].orEmpty(),
+                minutesFromNow = args["minutes_from_now"]?.toIntOrNull(),
+                hour = args["hour"]?.toIntOrNull(),
+                minutes = args["minutes"]?.toIntOrNull(),
+                daysFromToday = args["days_from_today"]?.toIntOrNull(),
+            )
+            "list_tasks" -> ProductivityPlugin.listTasks(
+                context = context,
+                includeCompleted = args["include_completed"]?.equals("true", ignoreCase = true) == true,
+            )
+            "complete_task" -> ProductivityPlugin.completeTask(
+                context = context,
+                queryOrId = args["query_or_id"].orEmpty(),
+            )
+            "log_expense" -> ProductivityPlugin.logExpense(
+                context = context,
+                amount = args["amount"]?.toDoubleOrNull() ?: 0.0,
+                category = args["category"].orEmpty(),
+                note = args["note"].orEmpty(),
+            )
+            "get_expense_summary" -> ProductivityPlugin.getExpenseSummary(context)
             else -> "Unknown plugin tool '$toolName'."
         }
     }

@@ -30,14 +30,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -50,10 +54,12 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -61,6 +67,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -98,28 +105,38 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
 import com.reet.assistant.data.PersonaPreset
+import com.reet.assistant.data.TaskItem
 import com.reet.assistant.engine.WebCitation
+import com.reet.assistant.plugins.ReminderScheduler
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private val QUICK_PROMPT_SHORTCUTS = listOf(
     "Live News" to "Aaj ki top India aur technology news web search karke batao.",
     "Phone Status" to "Mere phone ki battery, RAM, aur free storage check karo.",
     "Flashlight ON" to "Mere phone ki flashlight ON kar do.",
-    "6:30 AM Alarm" to "Subah 6:30 AM ka alarm set kar do.",
+    "Task / Reminder" to "20 minute baad paani peene ka reminder set karo.",
+    "Log Expense" to "Aaj 120rs chai aur snacks expense me likh do.",
     "IG Stats" to "Mere Instagram profile stats aur latest 3 posts dikhao.",
     "What do you know?" to "Mere baare mein abhi tak aapko kya-kya yaad hai?",
 )
 
+private val EXPENSE_CATEGORIES = listOf("Food", "Travel", "Bills", "Shopping", "General")
+
 @Composable
 fun ReetAppScreen(
     state: ReetUiState,
+    incomingDraftFlow: SharedFlow<String>,
     onRequestBiometricUnlock: () -> Unit,
     onActivateGeminiKey: (String) -> Unit,
     onSendMessage: (String) -> Unit,
@@ -136,15 +153,22 @@ fun ReetAppScreen(
     onClearAttachment: () -> Unit,
     onReadClipboardPrompt: () -> String,
     onNewChat: () -> Unit,
+    onStartTemporaryChat: () -> Unit,
     onSelectSession: (Long) -> Unit,
     onTogglePinSession: (Long, Boolean) -> Unit,
     onRenameSession: (Long, String) -> Unit,
     onDeleteSession: (Long) -> Unit,
     onShareCurrentChat: () -> Unit,
     onRequestContactsPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onRunQuickPhoneAction: (String) -> Unit,
-    onSavePluginSettings: (Boolean, Boolean, Boolean, String, String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, String, String) -> Unit,
     onTestInstagramConnection: () -> Unit,
+    onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
+    onToggleTaskDone: (TaskItem) -> Unit,
+    onDeleteTask: (Long) -> Unit,
+    onAddExpense: (String, String, String) -> Unit,
+    onDeleteExpense: (Long) -> Unit,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onExportTrainingJsonl: () -> Unit,
@@ -208,6 +232,19 @@ fun ReetAppScreen(
     var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
     var draftPrompt by remember { mutableStateOf("") }
 
+    LaunchedEffect(Unit) {
+        incomingDraftFlow.collect { sharedPrompt ->
+            draftPrompt = sharedPrompt
+            selectedTab = 0
+        }
+    }
+
+    LaunchedEffect(state.attachedImage, state.attachedDoc) {
+        if (state.attachedImage != null || state.attachedDoc != null) {
+            selectedTab = 0
+        }
+    }
+
     val mainTabs = listOf(
         WaterTabItem("chat", "Chat", Icons.Rounded.AutoAwesome),
         WaterTabItem("settings", "Settings", Icons.Rounded.Tune),
@@ -220,8 +257,14 @@ fun ReetAppScreen(
                 ChatHistoryDrawer(
                     sessions = state.sessions,
                     currentSessionId = state.currentSessionId,
+                    isTemporaryChat = state.isTemporaryChat,
                     onNewChat = {
                         onNewChat()
+                        selectedTab = 0
+                        scope.launch { drawerState.close() }
+                    },
+                    onStartTemporaryChat = {
+                        onStartTemporaryChat()
                         selectedTab = 0
                         scope.launch { drawerState.close() }
                     },
@@ -357,10 +400,20 @@ fun ReetAppScreen(
                                 selectedTab = 0
                                 onPickGalleryImage()
                             },
+                            onStartTemporaryChatShortcut = {
+                                onStartTemporaryChat()
+                                selectedTab = 0
+                            },
                             onRequestContactsPermission = onRequestContactsPermission,
+                            onRequestNotificationPermission = onRequestNotificationPermission,
                             onRunQuickPhoneAction = onRunQuickPhoneAction,
                             onSavePluginSettings = onSavePluginSettings,
                             onTestInstagramConnection = onTestInstagramConnection,
+                            onAddTask = onAddTask,
+                            onToggleTaskDone = onToggleTaskDone,
+                            onDeleteTask = onDeleteTask,
+                            onAddExpense = onAddExpense,
+                            onDeleteExpense = onDeleteExpense,
                             onAddMemory = onAddMemory,
                             onDeleteMemory = onDeleteMemory,
                             onExportTrainingJsonl = onExportTrainingJsonl,
@@ -435,9 +488,22 @@ private fun GlassTopHeader(
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(
-                        if (state.isGeminiReady) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)
+                        when {
+                            state.isTemporaryChat -> MaterialTheme.colorScheme.secondary
+                            state.isGeminiReady -> MaterialTheme.colorScheme.primary
+                            else -> Color(0xFFF59E0B)
+                        }
                     )
             )
+            if (state.isTemporaryChat) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Private",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
 
         WaterDropButton(
@@ -468,7 +534,9 @@ private fun GlassTopHeader(
 private fun ChatHistoryDrawer(
     sessions: List<ChatSession>,
     currentSessionId: Long,
+    isTemporaryChat: Boolean,
     onNewChat: () -> Unit,
+    onStartTemporaryChat: () -> Unit,
     onSelectSession: (Long) -> Unit,
     onTogglePin: (Long, Boolean) -> Unit,
     onRequestRename: (ChatSession) -> Unit,
@@ -485,7 +553,7 @@ private fun ChatHistoryDrawer(
 
     ModalDrawerSheet(
         drawerContainerColor = glass.drawerContainer,
-        modifier = Modifier.width(300.dp),
+        modifier = Modifier.width(305.dp),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
@@ -497,14 +565,35 @@ private fun ChatHistoryDrawer(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WaterDropButton(
                     onClick = onNewChat,
-                    accent = true,
+                    accent = !isTemporaryChat,
                     modifier = Modifier.weight(1f),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Rounded.Add,
+                            null,
+                            tint = if (!isTemporaryChat) Color.White else MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("New Chat", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "New Chat",
+                            color = if (!isTemporaryChat) Color.White else MaterialTheme.colorScheme.onBackground,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
+                }
+                WaterDropButton(
+                    onClick = onStartTemporaryChat,
+                    accent = isTemporaryChat,
+                    contentPadding = PaddingValues(11.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.VisibilityOff,
+                        contentDescription = "Private chat",
+                        tint = if (isTemporaryChat) Color.White else MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
                 WaterDropButton(
                     onClick = onShareCurrentChat,
@@ -563,7 +652,7 @@ private fun ChatHistoryDrawer(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(filtered, key = { it.id }) { session ->
-                val isCurrent = session.id == currentSessionId
+                val isCurrent = !isTemporaryChat && session.id == currentSessionId
                 LiquidGlassSurface(
                     shape = RoundedCornerShape(16.dp),
                     tint = if (isCurrent) glass.userBubbleTint else null,
@@ -654,9 +743,15 @@ private fun ChatView(
     val glass = LocalGlassPalette.current
     var attachTrayOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
+    LaunchedEffect(state.messages.size) {
         if (state.messages.isNotEmpty()) {
             listState.animateScrollToItem(state.messages.lastIndex)
+        }
+    }
+
+    LaunchedEffect(state.messages.lastOrNull()?.content?.length) {
+        if (state.messages.isNotEmpty() && state.isGenerating) {
+            listState.scrollToItem(state.messages.lastIndex)
         }
     }
 
@@ -679,13 +774,13 @@ private fun ChatView(
                 ) {
                     LiquidGlassSurface(
                         shape = CircleShape,
-                        tint = glass.bannerTint,
+                        tint = if (state.isTemporaryChat) glass.attachmentTint else glass.bannerTint,
                         elevation = 12.dp,
                         modifier = Modifier.size(66.dp),
                     ) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
-                                Icons.Rounded.AutoAwesome,
+                                imageVector = if (state.isTemporaryChat) Icons.Rounded.VisibilityOff else Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(30.dp),
@@ -693,7 +788,7 @@ private fun ChatView(
                         }
                     }
                     Text(
-                        text = "Reet AI",
+                        text = if (state.isTemporaryChat) "Private Chat" else "Reet AI",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -752,6 +847,7 @@ private fun ChatView(
                         isSpeaking = state.speakingMessageId == msg.id,
                         showRegenerate = isLastAssistant && !state.isGenerating && state.pendingAction == null,
                         showResponseMeta = state.showResponseMeta,
+                        allowRating = !state.isTemporaryChat,
                         onToggleSpeak = { onToggleSpeak(msg) },
                         onRegenerate = onRegenerateLast,
                         onEditUserMessage = { onInputChange(msg.content) },
@@ -961,7 +1057,6 @@ private fun ChatView(
             }
         }
 
-        // Minimal floating glass composer bar
         LiquidGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1077,6 +1172,7 @@ private fun ChatBubble(
     isSpeaking: Boolean,
     showRegenerate: Boolean,
     showResponseMeta: Boolean,
+    allowRating: Boolean,
     onToggleSpeak: () -> Unit,
     onRegenerate: () -> Unit,
     onEditUserMessage: () -> Unit,
@@ -1203,35 +1299,37 @@ private fun ChatBubble(
                         Icon(Icons.Rounded.Refresh, "Regenerate", modifier = Modifier.size(15.dp))
                     }
                 }
-                IconButton(
-                    onClick = { onRate(1) },
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.ThumbUp,
-                        "Good reply",
-                        tint = if (message.feedback == 1) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onCorrect,
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.ThumbDown,
-                        "Fix reply",
-                        tint = if (message.feedback == -1) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(15.dp),
-                    )
+                if (allowRating) {
+                    IconButton(
+                        onClick = { onRate(1) },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.ThumbUp,
+                            "Good reply",
+                            tint = if (message.feedback == 1) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onCorrect,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.ThumbDown,
+                            "Fix reply",
+                            tint = if (message.feedback == -1) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1249,18 +1347,32 @@ private fun SettingsHubView(
     onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
     onUseShortcutPrompt: (String) -> Unit,
     onUsePhotoCaptionShortcut: () -> Unit,
+    onStartTemporaryChatShortcut: () -> Unit,
     onRequestContactsPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onRunQuickPhoneAction: (String) -> Unit,
-    onSavePluginSettings: (Boolean, Boolean, Boolean, String, String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, String, String) -> Unit,
     onTestInstagramConnection: () -> Unit,
+    onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
+    onToggleTaskDone: (TaskItem) -> Unit,
+    onDeleteTask: (Long) -> Unit,
+    onAddExpense: (String, String, String) -> Unit,
+    onDeleteExpense: (Long) -> Unit,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onExportTrainingJsonl: () -> Unit,
     onExportFullBackup: () -> Unit,
     onRestoreFullBackup: () -> Unit,
 ) {
+    val pendingTasksCount = state.tasks.count { !it.isDone }
     val subTabs = listOf(
         WaterTabItem("general", "General", Icons.Rounded.Tune),
+        WaterTabItem(
+            "daily",
+            "Daily",
+            Icons.Rounded.Checklist,
+            badge = if (pendingTasksCount > 0) "$pendingTasksCount" else null,
+        ),
         WaterTabItem("plugins", "Plugins", Icons.Rounded.Extension),
         WaterTabItem(
             "memory",
@@ -1292,9 +1404,20 @@ private fun SettingsHubView(
                 onSaveSettings = onSaveSettings,
                 onUseShortcutPrompt = onUseShortcutPrompt,
                 onUsePhotoCaptionShortcut = onUsePhotoCaptionShortcut,
+                onStartTemporaryChatShortcut = onStartTemporaryChatShortcut,
             )
 
-            1 -> PluginsSection(
+            1 -> DailyOrganizerSection(
+                state = state,
+                onRequestNotificationPermission = onRequestNotificationPermission,
+                onAddTask = onAddTask,
+                onToggleTaskDone = onToggleTaskDone,
+                onDeleteTask = onDeleteTask,
+                onAddExpense = onAddExpense,
+                onDeleteExpense = onDeleteExpense,
+            )
+
+            2 -> PluginsSection(
                 state = state,
                 onRequestContactsPermission = onRequestContactsPermission,
                 onRunQuickPhoneAction = onRunQuickPhoneAction,
@@ -1302,7 +1425,7 @@ private fun SettingsHubView(
                 onTestInstagramConnection = onTestInstagramConnection,
             )
 
-            2 -> MemorySection(
+            3 -> MemorySection(
                 state = state,
                 onAddMemory = onAddMemory,
                 onDeleteMemory = onDeleteMemory,
@@ -1324,6 +1447,7 @@ private fun GeneralSettingsSection(
     onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
     onUseShortcutPrompt: (String) -> Unit,
     onUsePhotoCaptionShortcut: () -> Unit,
+    onStartTemporaryChatShortcut: () -> Unit,
 ) {
     var systemPrompt by remember(state.systemPrompt) { mutableStateOf(state.systemPrompt) }
     var apiKey by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
@@ -1405,7 +1529,7 @@ private fun GeneralSettingsSection(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Gemini AI Setup", fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "1 tap mein Google AI Studio se free key banayein aur niche paste karein — Vision, Web Search, Phone Control & IG plugins turant chal jayenge.",
+                    text = "1 tap mein Google AI Studio se free key banayein aur niche paste karein — Streaming Chat, Vision, Web Search, Tasks, Phone Control & IG plugins chal jayenge.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1558,7 +1682,7 @@ private fun GeneralSettingsSection(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Quick Prompt Shortcuts", fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "Tap any shortcut below to jump back to Chat with it pre-filled.",
+                    text = "Tap any shortcut to jump back to Chat ready to go.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1566,6 +1690,20 @@ private fun GeneralSettingsSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    WaterDropButton(
+                        onClick = onStartTemporaryChatShortcut,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Private Chat",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                     WaterDropButton(
                         onClick = onUsePhotoCaptionShortcut,
                         accent = true,
@@ -1598,10 +1736,310 @@ private fun GeneralSettingsSection(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("About Reet AI", fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "Photo Vision, PDF Reader, Live Web Search, Phone Control, Instagram Graph API, Voice Chat, Personal Memory & JSONL Learning Export.",
+                    text = "Streaming Replies, Share-to-Reet from any app, Photo Vision, PDF Reader, Live Web Search, Reminders & Expense Tracker, Phone Control, Instagram Graph API, Voice Chat, Private Mode & Memory Export.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun DailyOrganizerSection(
+    state: ReetUiState,
+    onRequestNotificationPermission: () -> Unit,
+    onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
+    onToggleTaskDone: (TaskItem) -> Unit,
+    onDeleteTask: (Long) -> Unit,
+    onAddExpense: (String, String, String) -> Unit,
+    onDeleteExpense: (Long) -> Unit,
+) {
+    var taskTitle by remember { mutableStateOf("") }
+    var reminderChoice by remember { mutableIntStateOf(0) } // 0=none, 1=15m, 2=1h, 3=Tomorrow 9AM
+
+    var expAmount by remember { mutableStateOf("") }
+    var expCategory by remember { mutableStateOf("Food") }
+    var expNote by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (!state.notificationsPermissionGranted) {
+            WaterDropButton(
+                onClick = onRequestNotificationPermission,
+                accent = true,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Notifications, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Allow Reminder Notifications", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Tasks & Reminders Card
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Tasks & Reminders (${state.tasks.count { !it.isDone }} pending)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                OutlinedTextField(
+                    value = taskTitle,
+                    onValueChange = { taskTitle = it },
+                    label = { Text("Add task or reminder...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val chips = listOf(0 to "No alarm", 1 to "In 15m", 2 to "In 1h", 3 to "Tomorrow 9AM")
+                    for ((idx, label) in chips) {
+                        val active = reminderChoice == idx
+                        WaterDropButton(
+                            onClick = { reminderChoice = idx },
+                            accent = active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                WaterDropButton(
+                    onClick = {
+                        when (reminderChoice) {
+                            1 -> onAddTask(taskTitle, 15, null, null, null)
+                            2 -> onAddTask(taskTitle, 60, null, null, null)
+                            3 -> onAddTask(taskTitle, null, 9, 0, 1)
+                            else -> onAddTask(taskTitle, null, null, null, null)
+                        }
+                        taskTitle = ""
+                        reminderChoice = 0
+                    },
+                    enabled = taskTitle.isNotBlank(),
+                    accent = taskTitle.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Add Task",
+                        color = if (taskTitle.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                if (state.tasks.isEmpty()) {
+                    Text(
+                        text = "No tasks yet. You can also ask Reet in Chat to set reminders!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    for (task in state.tasks.take(25)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleTaskDone(task) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (task.isDone) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = "Toggle done",
+                                tint = if (task.isDone) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = task.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textDecoration = if (task.isDone) TextDecoration.LineThrough else null,
+                                    color = if (task.isDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                                )
+                                task.dueAt?.let { due ->
+                                    Text(
+                                        text = ReminderScheduler.formatTimestamp(due),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onDeleteTask(task.id) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete task", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expense Tracker Card
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Expense Tracker",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                        elevation = 2.dp,
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("Today", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = String.format(Locale.getDefault(), "%.2f", state.expenseStats.todayTotal),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                        elevation = 2.dp,
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("This Month", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = String.format(Locale.getDefault(), "%.2f", state.expenseStats.monthTotal),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = expAmount,
+                        onValueChange = { expAmount = it },
+                        label = { Text("Amount") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = expNote,
+                        onValueChange = { expNote = it },
+                        label = { Text("Note") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1.4f),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (cat in EXPENSE_CATEGORIES) {
+                        val active = expCategory == cat
+                        WaterDropButton(
+                            onClick = { expCategory = cat },
+                            accent = active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = cat,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                WaterDropButton(
+                    onClick = {
+                        onAddExpense(expAmount, expCategory, expNote)
+                        expAmount = ""
+                        expNote = ""
+                    },
+                    enabled = expAmount.isNotBlank(),
+                    accent = expAmount.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Log Expense",
+                        color = if (expAmount.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                for (exp in state.expenses.take(20)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = String.format(
+                                    Locale.getDefault(),
+                                    "%.2f • %s%s",
+                                    exp.amount,
+                                    exp.category,
+                                    if (exp.note.isNotBlank()) " (${exp.note})" else "",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = ReminderScheduler.formatTimestamp(exp.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeleteExpense(exp.id) },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete expense", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -1613,12 +2051,13 @@ private fun PluginsSection(
     state: ReetUiState,
     onRequestContactsPermission: () -> Unit,
     onRunQuickPhoneAction: (String) -> Unit,
-    onSavePluginSettings: (Boolean, Boolean, Boolean, String, String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, Boolean, Boolean, String, String) -> Unit,
     onTestInstagramConnection: () -> Unit,
 ) {
     var enablePhone by remember(state.enablePhonePlugin) { mutableStateOf(state.enablePhonePlugin) }
     var enableIg by remember(state.enableInstagramPlugin) { mutableStateOf(state.enableInstagramPlugin) }
     var enableSearch by remember(state.enableWebSearch) { mutableStateOf(state.enableWebSearch) }
+    var enableProductivity by remember(state.enableProductivityPlugin) { mutableStateOf(state.enableProductivityPlugin) }
     var igAccountId by remember(state.instagramAccountId) { mutableStateOf(state.instagramAccountId) }
     var igToken by remember(state.instagramAccessToken) { mutableStateOf(state.instagramAccessToken) }
     val uriHandler = LocalUriHandler.current
@@ -1644,6 +2083,23 @@ private fun PluginsSection(
                     )
                 }
                 Switch(checked = enableSearch, onCheckedChange = { enableSearch = it })
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Daily Tasks & Expense Plugin", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Create scheduled reminder alerts and log daily expenses straight from chat.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = enableProductivity, onCheckedChange = { enableProductivity = it })
             }
         }
 
@@ -1770,7 +2226,7 @@ private fun PluginsSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     WaterDropButton(
                         onClick = {
-                            onSavePluginSettings(enablePhone, enableIg, enableSearch, igAccountId, igToken)
+                            onSavePluginSettings(enablePhone, enableIg, enableSearch, enableProductivity, igAccountId, igToken)
                             onTestInstagramConnection()
                         },
                         enabled = igAccountId.isNotBlank() && igToken.isNotBlank(),
@@ -1779,7 +2235,7 @@ private fun PluginsSection(
                         Text("Test IG", fontWeight = FontWeight.SemiBold)
                     }
                     WaterDropButton(
-                        onClick = { onSavePluginSettings(enablePhone, enableIg, enableSearch, igAccountId, igToken) },
+                        onClick = { onSavePluginSettings(enablePhone, enableIg, enableSearch, enableProductivity, igAccountId, igToken) },
                         accent = true,
                         modifier = Modifier.weight(1f),
                     ) {
