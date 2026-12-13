@@ -92,11 +92,11 @@ class McpProtocolTest {
             data: {"jsonrpc":"2.0","id":2,"result":{"tools":[]}}
 
         """.trimIndent()
-        val extracted = McpSseHelper.extractJsonFromMcpHttpResponse(sse)
+        val extracted = McpSseHelper.extractJsonFromMcpResponse(sse)
         assertEquals("""{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}""", extracted)
 
         val plain = """{"jsonrpc":"2.0","id":1,"result":{}}"""
-        assertEquals(plain, McpSseHelper.extractJsonFromMcpHttpResponse(plain))
+        assertEquals(plain, McpSseHelper.extractJsonFromMcpResponse(plain))
     }
 
     @Test
