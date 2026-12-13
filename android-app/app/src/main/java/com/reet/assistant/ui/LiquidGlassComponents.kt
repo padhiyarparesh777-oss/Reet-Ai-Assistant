@@ -35,9 +35,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -114,7 +116,9 @@ fun LiquidGlassBackground(
                 center = Offset(w * (0.28f + 0.20f * driftB), h * (0.82f - 0.08f * driftA)),
             )
         }
-        content()
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+            content()
+        }
     }
 }
 
@@ -159,8 +163,11 @@ fun LiquidGlassSurface(
                 ),
                 shape = shape,
             ),
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+            content()
+        }
+    }
 }
 
 @Composable
@@ -207,6 +214,12 @@ fun WaterDropButton(
         )
     )
 
+    val fgColor = if (accent) {
+        Color.White
+    } else {
+        glass.buttonText.copy(alpha = if (enabled) 1f else 0.55f)
+    }
+
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -231,7 +244,9 @@ fun WaterDropButton(
             .padding(contentPadding),
         contentAlignment = Alignment.Center,
     ) {
-        content()
+        CompositionLocalProvider(LocalContentColor provides fgColor) {
+            content()
+        }
     }
 }
 
@@ -309,7 +324,7 @@ fun WaterDropBottomBar(
                         label = "tab-item-scale",
                     )
                     val contentColor = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
+                        if (glass.isDark) Color(0xFF7DD3FC) else MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     }

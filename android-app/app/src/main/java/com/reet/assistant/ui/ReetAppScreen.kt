@@ -287,6 +287,7 @@ fun ReetAppScreen(
         ) {
             Scaffold(
                 containerColor = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onBackground,
                 topBar = {
                     GlassTopHeader(
                         state = state,
@@ -558,6 +559,7 @@ private fun ChatHistoryDrawer(
 
     ModalDrawerSheet(
         drawerContainerColor = glass.drawerContainer,
+        drawerContentColor = MaterialTheme.colorScheme.onBackground,
         modifier = Modifier.width(305.dp),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -2451,9 +2453,13 @@ private fun CorrectionDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
     var edited by remember { mutableStateOf(initialReply) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = glass.drawerContainer,
+        titleContentColor = MaterialTheme.colorScheme.onBackground,
+        textContentColor = MaterialTheme.colorScheme.onBackground,
         title = { Text("Teach Reet Better Answer") },
         text = {
             OutlinedTextField(
@@ -2486,9 +2492,13 @@ private fun RenameChatDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
     var title by remember { mutableStateOf(currentTitle) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = glass.drawerContainer,
+        titleContentColor = MaterialTheme.colorScheme.onBackground,
+        textContentColor = MaterialTheme.colorScheme.onBackground,
         title = { Text("Rename Chat") },
         text = {
             OutlinedTextField(

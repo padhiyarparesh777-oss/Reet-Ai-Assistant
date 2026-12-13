@@ -1,6 +1,7 @@
 package com.reet.assistant.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -98,14 +99,14 @@ val DarkGlassPalette = ReetGlassPalette(
     glassBorderEnd = Color(0xFF38BDF8).copy(alpha = 0.42f),
     buttonTop = Color(0xFF1E293B).copy(alpha = 0.90f),
     buttonBottom = Color(0xFF0F172A).copy(alpha = 0.76f),
-    buttonText = Color(0xFFF1F5F9),
+    buttonText = Color.White,
     waterTabActiveTop = Color(0xFF1E3A5F).copy(alpha = 0.94f),
     waterTabActiveBottom = Color(0xFF0C4A6E).copy(alpha = 0.86f),
     userBubbleTint = Color(0xFF0C4A6E),
-    userBubbleText = Color(0xFFE0F2FE),
+    userBubbleText = Color.White,
     assistantBubbleTint = Color(0xFF1E293B),
     bannerTint = Color(0xFF0C4A6E),
-    bannerText = Color(0xFFE0F2FE),
+    bannerText = Color.White,
     confirmTint = Color(0xFF451A03),
     confirmTitle = Color(0xFFFDE68A),
     confirmBody = Color(0xFFFEF3C7),
@@ -145,12 +146,12 @@ private val ReetDarkGlassColors = darkColorScheme(
     secondaryContainer = Color(0xFF134E4A),
     onSecondaryContainer = Color(0xFFCCFBF1),
     background = Color(0xFF070D19),
-    onBackground = Color(0xFFF1F5F9),
+    onBackground = Color.White,
     surface = Color(0xFF0F172A),
-    onSurface = Color(0xFFF8FAFC),
+    onSurface = Color.White,
     surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF334155),
+    onSurfaceVariant = Color(0xFFCBD5E1),
+    outline = Color(0xFF64748B),
     error = Color(0xFFF87171),
 )
 
@@ -173,9 +174,10 @@ fun ReetTheme(
     val colorScheme = if (isDark) ReetDarkGlassColors else ReetWhiteGlassColors
 
     CompositionLocalProvider(LocalGlassPalette provides palette) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            content = content,
-        )
+        MaterialTheme(colorScheme = colorScheme) {
+            CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground) {
+                content()
+            }
+        }
     }
 }
