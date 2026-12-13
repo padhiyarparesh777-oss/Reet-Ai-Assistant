@@ -248,15 +248,18 @@ fun WaterDropBottomBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val glass = LocalGlassPalette.current
+    val outerPadding = if (compact) PaddingValues(horizontal = 0.dp, vertical = 4.dp) else PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+    val barHeight = if (compact) 48.dp else 60.dp
     LiquidGlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .height(64.dp),
-        shape = RoundedCornerShape(32.dp),
-        elevation = 14.dp,
+            .padding(outerPadding)
+            .height(barHeight),
+        shape = RoundedCornerShape(30.dp),
+        elevation = if (compact) 6.dp else 14.dp,
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -301,7 +304,7 @@ fun WaterDropBottomBar(
                 items.forEachIndexed { index, item ->
                     val isSelected = index == selectedIndex
                     val scale by animateFloatAsState(
-                        targetValue = if (isSelected) 1.05f else 0.96f,
+                        targetValue = if (isSelected) 1.04f else 0.96f,
                         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                         label = "tab-item-scale",
                     )
@@ -311,7 +314,7 @@ fun WaterDropBottomBar(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     }
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -325,35 +328,71 @@ fun WaterDropBottomBar(
                                 indication = null,
                                 onClick = { onSelect(index) },
                             ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = item.icon,
-                                contentDescription = item.label,
-                                tint = contentColor,
-                                modifier = Modifier.size(19.dp),
-                            )
-                            if (!item.badge.isNullOrBlank()) {
-                                Spacer(Modifier.width(3.dp))
+                        if (compact) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = item.icon,
+                                    contentDescription = item.label,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = item.badge,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = contentColor,
-                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!item.badge.isNullOrBlank()) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = item.badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = contentColor,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.label,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                    if (!item.badge.isNullOrBlank()) {
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            text = item.badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = contentColor,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = contentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }

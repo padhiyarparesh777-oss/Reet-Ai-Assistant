@@ -1,11 +1,15 @@
 package com.reet.assistant.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,14 +41,12 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -106,7 +108,7 @@ import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.engine.WebCitation
 import kotlinx.coroutines.launch
 
-private val STARTER_PROMPTS = listOf(
+private val QUICK_PROMPT_SHORTCUTS = listOf(
     "Live News" to "Aaj ki top India aur technology news web search karke batao.",
     "Phone Status" to "Mere phone ki battery, RAM, aur free storage check karo.",
     "Flashlight ON" to "Mere phone ki flashlight ON kar do.",
@@ -151,8 +153,7 @@ fun ReetAppScreen(
     onRateMessage: (Long, Int, String?) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
-    onToggleQuickTheme: (Boolean) -> Unit,
-    onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode) -> Unit,
+    onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
     onDismissBanner: () -> Unit,
 ) {
     val glass = LocalGlassPalette.current
@@ -163,28 +164,23 @@ fun ReetAppScreen(
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(28.dp),
+                        .padding(32.dp),
                 ) {
                     Column(
                         modifier = Modifier.padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Icon(
                             Icons.Rounded.Lock,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(40.dp),
                         )
                         Text(
-                            text = "Reet AI Locked",
+                            text = "Reet AI",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Apni private chats aur Memory Bank unlock karne ke liye Fingerprint ya Device PIN verify karein.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         WaterDropButton(
                             onClick = onRequestBiometricUnlock,
@@ -194,7 +190,7 @@ fun ReetAppScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.Fingerprint, null, tint = Color.White, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Unlock Reet AI", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("Unlock", color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -207,19 +203,13 @@ fun ReetAppScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
+    var settingsSubTab by remember { mutableIntStateOf(0) }
     var correctionTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
     var draftPrompt by remember { mutableStateOf("") }
 
-    val tabItems = listOf(
+    val mainTabs = listOf(
         WaterTabItem("chat", "Chat", Icons.Rounded.AutoAwesome),
-        WaterTabItem(
-            "memory",
-            "Memory",
-            Icons.Rounded.Psychology,
-            badge = if (state.memories.isNotEmpty()) "${state.memories.size}" else null,
-        ),
-        WaterTabItem("plugins", "Plugins", Icons.Rounded.Extension),
         WaterTabItem("settings", "Settings", Icons.Rounded.Tune),
     )
 
@@ -256,19 +246,17 @@ fun ReetAppScreen(
                     GlassTopHeader(
                         state = state,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
-                        onToggleQuickTheme = { onToggleQuickTheme(glass.isDark) },
                         onToggleHandsFree = onToggleHandsFree,
                         onNewChat = {
                             onNewChat()
                             selectedTab = 0
                         },
-                        onTapStatus = { selectedTab = if (state.isGeminiReady) 2 else 3 },
                     )
                 },
                 bottomBar = {
                     Column(modifier = Modifier.navigationBarsPadding()) {
                         WaterDropBottomBar(
-                            items = tabItems,
+                            items = mainTabs,
                             selectedIndex = selectedTab,
                             onSelect = { selectedTab = it },
                         )
@@ -284,21 +272,23 @@ fun ReetAppScreen(
                         LiquidGlassSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(18.dp),
                             tint = glass.bannerTint,
-                            alphaTop = 0.90f,
-                            alphaBottom = 0.72f,
+                            alphaTop = 0.88f,
+                            alphaBottom = 0.70f,
                             elevation = 4.dp,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = banner,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = glass.bannerText,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(
@@ -321,7 +311,10 @@ fun ReetAppScreen(
                             state = state,
                             input = draftPrompt,
                             onInputChange = { draftPrompt = it },
-                            onActivateGeminiKey = onActivateGeminiKey,
+                            onOpenSetupInSettings = {
+                                settingsSubTab = 0
+                                selectedTab = 1
+                            },
                             onSendMessage = { msg ->
                                 draftPrompt = ""
                                 onSendMessage(msg)
@@ -347,26 +340,32 @@ fun ReetAppScreen(
                             onRateMessage = onRateMessage,
                             onRequestCorrection = { correctionTarget = it },
                         )
-                        1 -> MemoryView(
+
+                        1 -> SettingsHubView(
                             state = state,
+                            subTab = settingsSubTab,
+                            onSelectSubTab = { settingsSubTab = it },
+                            onActivateGeminiKey = onActivateGeminiKey,
+                            onApplyPersona = onApplyPersona,
+                            onSelectThemeMode = onSelectThemeMode,
+                            onSaveSettings = onSaveSettings,
+                            onUseShortcutPrompt = { prompt ->
+                                draftPrompt = prompt
+                                selectedTab = 0
+                            },
+                            onUsePhotoCaptionShortcut = {
+                                selectedTab = 0
+                                onPickGalleryImage()
+                            },
+                            onRequestContactsPermission = onRequestContactsPermission,
+                            onRunQuickPhoneAction = onRunQuickPhoneAction,
+                            onSavePluginSettings = onSavePluginSettings,
+                            onTestInstagramConnection = onTestInstagramConnection,
                             onAddMemory = onAddMemory,
                             onDeleteMemory = onDeleteMemory,
                             onExportTrainingJsonl = onExportTrainingJsonl,
                             onExportFullBackup = onExportFullBackup,
                             onRestoreFullBackup = onRestoreFullBackup,
-                        )
-                        2 -> PluginsView(
-                            state = state,
-                            onRequestContactsPermission = onRequestContactsPermission,
-                            onRunQuickPhoneAction = onRunQuickPhoneAction,
-                            onSavePluginSettings = onSavePluginSettings,
-                            onTestInstagramConnection = onTestInstagramConnection,
-                        )
-                        3 -> SettingsView(
-                            state = state,
-                            onApplyPersona = onApplyPersona,
-                            onSelectThemeMode = onSelectThemeMode,
-                            onSaveSettings = onSaveSettings,
                         )
                     }
                 }
@@ -401,12 +400,9 @@ fun ReetAppScreen(
 private fun GlassTopHeader(
     state: ReetUiState,
     onOpenDrawer: () -> Unit,
-    onToggleQuickTheme: () -> Unit,
     onToggleHandsFree: () -> Unit,
     onNewChat: () -> Unit,
-    onTapStatus: () -> Unit,
 ) {
-    val glass = LocalGlassPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -421,47 +417,28 @@ private fun GlassTopHeader(
             Icon(Icons.Rounded.Menu, contentDescription = "Menu", modifier = Modifier.size(20.dp))
         }
 
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
 
-        Column(modifier = Modifier.weight(1f)) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = "Reet AI",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
-            val sub = if (state.isGeminiReady) {
-                val active = buildList {
-                    if (state.enableWebSearch) add("Web")
-                    if (state.enablePhonePlugin) add("Phone")
-                    if (state.enableInstagramPlugin) add("IG")
-                }
-                if (active.isNotEmpty()) "${state.geminiModel} • ${active.joinToString("+")}" else state.geminiModel
-            } else {
-                "Liquid Glass Assistant"
-            }
-            Text(
-                text = sub,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Spacer(Modifier.width(7.dp))
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (state.isGeminiReady) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)
+                    )
             )
         }
-
-        WaterDropButton(
-            onClick = onToggleQuickTheme,
-            contentPadding = PaddingValues(10.dp),
-        ) {
-            Icon(
-                imageVector = if (glass.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                contentDescription = "Switch theme",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-
-        Spacer(Modifier.width(6.dp))
 
         WaterDropButton(
             onClick = onToggleHandsFree,
@@ -470,28 +447,13 @@ private fun GlassTopHeader(
         ) {
             Icon(
                 Icons.Rounded.GraphicEq,
-                contentDescription = "Hands-free voice mode",
+                contentDescription = "Voice mode",
                 tint = if (state.handsFreeVoice) Color.White else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
 
-        Spacer(Modifier.width(6.dp))
-
-        WaterDropButton(
-            onClick = onTapStatus,
-            accent = state.isGeminiReady,
-            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
-        ) {
-            Text(
-                text = if (state.isGeminiReady) "Plugins" else "Add Key",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (state.isGeminiReady) Color.White else MaterialTheme.colorScheme.primary,
-            )
-        }
-
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(8.dp))
 
         WaterDropButton(
             onClick = onNewChat,
@@ -523,18 +485,13 @@ private fun ChatHistoryDrawer(
 
     ModalDrawerSheet(
         drawerContainerColor = glass.drawerContainer,
-        modifier = Modifier.width(310.dp),
+        modifier = Modifier.width(300.dp),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "Reet AI",
-                style = MaterialTheme.typography.headlineSmall,
+                text = "Chats",
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "Liquid Glass Personal Assistant",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -584,7 +541,7 @@ private fun ChatHistoryDrawer(
                         decorationBox = { inner ->
                             if (query.isEmpty()) {
                                 Text(
-                                    "Search chats...",
+                                    "Search...",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -597,7 +554,7 @@ private fun ChatHistoryDrawer(
             }
         }
 
-        HorizontalDivider(color = glass.glassBorderStart.copy(alpha = 0.6f))
+        HorizontalDivider(color = glass.glassBorderStart.copy(alpha = 0.5f))
 
         LazyColumn(
             modifier = Modifier
@@ -677,7 +634,7 @@ private fun ChatView(
     state: ReetUiState,
     input: String,
     onInputChange: (String) -> Unit,
-    onActivateGeminiKey: (String) -> Unit,
+    onOpenSetupInSettings: () -> Unit,
     onSendMessage: (String) -> Unit,
     onStopGenerating: () -> Unit,
     onRegenerateLast: () -> Unit,
@@ -694,9 +651,8 @@ private fun ChatView(
     onRequestCorrection: (ChatMessage) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    val uriHandler = LocalUriHandler.current
     val glass = LocalGlassPalette.current
-    var inlineKey by remember { mutableStateOf("") }
+    var attachTrayOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
         if (state.messages.isNotEmpty()) {
@@ -709,73 +665,23 @@ private fun ChatView(
             .fillMaxSize()
             .imePadding()
     ) {
-        if (!state.isGeminiReady) {
-            LiquidGlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(24.dp),
-                elevation = 10.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Quick Start: Connect Gemini AI",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "1 tap mein Google AI Studio se free key banayein aur niche paste karein — Vision, Web Search, Phone Control & IG plugins turant chal jayenge.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    WaterDropButton(
-                        onClick = { uriHandler.openUri(AppPreferences.GEMINI_API_KEY_URL) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("1. Get Free Gemini API Key", fontWeight = FontWeight.SemiBold)
-                    }
-                    OutlinedTextField(
-                        value = inlineKey,
-                        onValueChange = { inlineKey = it },
-                        label = { Text("2. Paste Gemini API Key here") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    WaterDropButton(
-                        onClick = { onActivateGeminiKey(inlineKey) },
-                        enabled = inlineKey.isNotBlank(),
-                        accent = inlineKey.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "3. Activate Reet AI",
-                            color = if (inlineKey.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-        }
-
         if (state.messages.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                     LiquidGlassSurface(
                         shape = CircleShape,
                         tint = glass.bannerTint,
                         elevation = 12.dp,
-                        modifier = Modifier.size(64.dp),
+                        modifier = Modifier.size(66.dp),
                     ) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
@@ -786,53 +692,49 @@ private fun ChatView(
                             )
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "Namaste! Main Reet hoon.",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "Reet AI",
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Photo Vision, PDF Reader, Live Web Search, Phone Control, Voice Chat & Memory — sab taiyaar hai.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    if (!state.isGeminiReady) {
                         WaterDropButton(
-                            onClick = onPickGalleryImage,
-                            accent = true,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                            onClick = onOpenSetupInSettings,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                         ) {
                             Text(
-                                text = "Photo -> IG Caption",
-                                color = Color.White,
+                                text = "Add Gemini Key in Settings",
                                 style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                        }
-                        for ((label, template) in STARTER_PROMPTS) {
-                            WaterDropButton(
-                                onClick = { onInputChange(template) },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
                         }
                     }
                 }
             }
         } else {
+            if (!state.isGeminiReady) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WaterDropButton(
+                        onClick = onOpenSetupInSettings,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = "Add Gemini Key in Settings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -849,6 +751,7 @@ private fun ChatView(
                         citations = state.citationsByMessage[msg.id].orEmpty(),
                         isSpeaking = state.speakingMessageId == msg.id,
                         showRegenerate = isLastAssistant && !state.isGenerating && state.pendingAction == null,
+                        showResponseMeta = state.showResponseMeta,
                         onToggleSpeak = { onToggleSpeak(msg) },
                         onRegenerate = onRegenerateLast,
                         onEditUserMessage = { onInputChange(msg.content) },
@@ -881,7 +784,7 @@ private fun ChatView(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Confirm Plugin Action",
+                            text = "Confirm Action",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = glass.confirmTitle,
@@ -903,7 +806,7 @@ private fun ChatView(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Approve & Run", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("Allow", color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }
                         WaterDropButton(
@@ -917,99 +820,152 @@ private fun ChatView(
             }
         }
 
-        // Attachment & Clipboard row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            state.attachedImage?.let { img ->
-                LiquidGlassSurface(
-                    shape = RoundedCornerShape(16.dp),
-                    tint = glass.userBubbleTint,
-                    elevation = 4.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+        if (state.attachedImage != null || state.attachedDoc != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                state.attachedImage?.let { img ->
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        tint = glass.userBubbleTint,
+                        elevation = 4.dp,
                     ) {
-                        Image(
-                            bitmap = img.previewBitmap.asImageBitmap(),
-                            contentDescription = "Attached photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "${img.sizeKb} KB",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = "Remove photo",
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { onClearImage() },
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Image(
+                                bitmap = img.previewBitmap.asImageBitmap(),
+                                contentDescription = "Attached photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "${img.sizeKb} KB",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Remove photo",
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onClearImage() },
+                            )
+                        }
                     }
                 }
-            }
 
-            state.attachedDoc?.let { doc ->
-                LiquidGlassSurface(
-                    shape = CircleShape,
-                    tint = glass.attachmentTint,
-                    elevation = 4.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                state.attachedDoc?.let { doc ->
+                    LiquidGlassSurface(
+                        shape = CircleShape,
+                        tint = glass.attachmentTint,
+                        elevation = 4.dp,
                     ) {
-                        Icon(Icons.Rounded.AttachFile, null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "${doc.name} (${doc.chunks.size} parts)",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = "Remove attachment",
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { onClearAttachment() },
-                        )
-                    }
-                }
-            }
-
-            if (input.isEmpty() && state.attachedDoc == null && state.attachedImage == null && !state.isGenerating) {
-                WaterDropButton(
-                    onClick = onPasteClipboard,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.ContentPaste, null, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Ask Clipboard", style = MaterialTheme.typography.labelSmall)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.AttachFile, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = doc.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Remove attachment",
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onClearAttachment() },
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Floating glass composer bar
+        AnimatedVisibility(visible = attachTrayOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WaterDropButton(
+                    onClick = {
+                        attachTrayOpen = false
+                        onTakeCameraPhoto()
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.PhotoCamera, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Camera", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                WaterDropButton(
+                    onClick = {
+                        attachTrayOpen = false
+                        onPickGalleryImage()
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Image, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Photo", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                WaterDropButton(
+                    onClick = {
+                        attachTrayOpen = false
+                        onAttachDocument()
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.AttachFile, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("File", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                WaterDropButton(
+                    onClick = {
+                        attachTrayOpen = false
+                        onPasteClipboard()
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.ContentPaste, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Clipboard", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        // Minimal floating glass composer bar
         LiquidGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             shape = RoundedCornerShape(28.dp),
             alphaTop = 0.90f,
             alphaBottom = 0.72f,
@@ -1019,62 +975,30 @@ private fun ChatView(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = onTakeCameraPhoto,
-                    modifier = Modifier.size(32.dp),
+                WaterDropButton(
+                    onClick = { attachTrayOpen = !attachTrayOpen },
+                    accent = attachTrayOpen,
+                    contentPadding = PaddingValues(9.dp),
                 ) {
                     Icon(
-                        Icons.Rounded.PhotoCamera,
-                        contentDescription = "Camera",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-
-                IconButton(
-                    onClick = onPickGalleryImage,
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.Image,
-                        contentDescription = "Gallery image",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-
-                IconButton(
-                    onClick = onAttachDocument,
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.AttachFile,
-                        contentDescription = "Attach PDF or document",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-
-                IconButton(
-                    onClick = onStartVoiceInput,
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.Mic,
-                        contentDescription = "Voice input",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(19.dp),
+                        imageVector = if (attachTrayOpen) Icons.Rounded.Close else Icons.Rounded.Add,
+                        contentDescription = "Attach",
+                        tint = if (attachTrayOpen) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
 
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     BasicTextField(
                         value = input,
-                        onValueChange = onInputChange,
+                        onValueChange = {
+                            if (attachTrayOpen) attachTrayOpen = false
+                            onInputChange(it)
+                        },
                         maxLines = 4,
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -1094,6 +1018,20 @@ private fun ChatView(
                     )
                 }
 
+                IconButton(
+                    onClick = onStartVoiceInput,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Mic,
+                        contentDescription = "Voice",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+
+                Spacer(Modifier.width(4.dp))
+
                 if (state.isGenerating) {
                     WaterDropButton(
                         onClick = onStopGenerating,
@@ -1111,7 +1049,10 @@ private fun ChatView(
                     val canSend = (input.isNotBlank() || state.attachedDoc != null || state.attachedImage != null) &&
                         state.pendingAction == null
                     WaterDropButton(
-                        onClick = { onSendMessage(input.trim()) },
+                        onClick = {
+                            attachTrayOpen = false
+                            onSendMessage(input.trim())
+                        },
                         enabled = canSend,
                         accent = canSend,
                         contentPadding = PaddingValues(10.dp),
@@ -1135,6 +1076,7 @@ private fun ChatBubble(
     citations: List<WebCitation>,
     isSpeaking: Boolean,
     showRegenerate: Boolean,
+    showResponseMeta: Boolean,
     onToggleSpeak: () -> Unit,
     onRegenerate: () -> Unit,
     onEditUserMessage: () -> Unit,
@@ -1172,7 +1114,7 @@ private fun ChatBubble(
                     )
                 } else {
                     MarkdownMessageText(
-                        markdown = message.content.ifBlank { "Thinking..." },
+                        markdown = message.content.ifBlank { "..." },
                         textColor = MaterialTheme.colorScheme.onBackground,
                     )
                 }
@@ -1202,12 +1144,12 @@ private fun ChatBubble(
                 if (!message.correctedReply.isNullOrBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Saved ideal reply: ${message.correctedReply}",
+                        text = "Ideal: ${message.correctedReply}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary,
                     )
                 }
-                if (!isUser && !message.responseMeta.isNullOrBlank()) {
+                if (showResponseMeta && !isUser && !message.responseMeta.isNullOrBlank()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = message.responseMeta,
@@ -1297,7 +1239,377 @@ private fun ChatBubble(
 }
 
 @Composable
-private fun PluginsView(
+private fun SettingsHubView(
+    state: ReetUiState,
+    subTab: Int,
+    onSelectSubTab: (Int) -> Unit,
+    onActivateGeminiKey: (String) -> Unit,
+    onApplyPersona: (PersonaPreset) -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
+    onUseShortcutPrompt: (String) -> Unit,
+    onUsePhotoCaptionShortcut: () -> Unit,
+    onRequestContactsPermission: () -> Unit,
+    onRunQuickPhoneAction: (String) -> Unit,
+    onSavePluginSettings: (Boolean, Boolean, Boolean, String, String) -> Unit,
+    onTestInstagramConnection: () -> Unit,
+    onAddMemory: (String) -> Unit,
+    onDeleteMemory: (Long) -> Unit,
+    onExportTrainingJsonl: () -> Unit,
+    onExportFullBackup: () -> Unit,
+    onRestoreFullBackup: () -> Unit,
+) {
+    val subTabs = listOf(
+        WaterTabItem("general", "General", Icons.Rounded.Tune),
+        WaterTabItem("plugins", "Plugins", Icons.Rounded.Extension),
+        WaterTabItem(
+            "memory",
+            "Memory",
+            Icons.Rounded.Psychology,
+            badge = if (state.memories.isNotEmpty()) "${state.memories.size}" else null,
+        ),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+    ) {
+        WaterDropBottomBar(
+            items = subTabs,
+            selectedIndex = subTab,
+            onSelect = onSelectSubTab,
+            compact = true,
+        )
+        Spacer(Modifier.height(6.dp))
+
+        when (subTab) {
+            0 -> GeneralSettingsSection(
+                state = state,
+                onActivateGeminiKey = onActivateGeminiKey,
+                onApplyPersona = onApplyPersona,
+                onSelectThemeMode = onSelectThemeMode,
+                onSaveSettings = onSaveSettings,
+                onUseShortcutPrompt = onUseShortcutPrompt,
+                onUsePhotoCaptionShortcut = onUsePhotoCaptionShortcut,
+            )
+
+            1 -> PluginsSection(
+                state = state,
+                onRequestContactsPermission = onRequestContactsPermission,
+                onRunQuickPhoneAction = onRunQuickPhoneAction,
+                onSavePluginSettings = onSavePluginSettings,
+                onTestInstagramConnection = onTestInstagramConnection,
+            )
+
+            2 -> MemorySection(
+                state = state,
+                onAddMemory = onAddMemory,
+                onDeleteMemory = onDeleteMemory,
+                onExportTrainingJsonl = onExportTrainingJsonl,
+                onExportFullBackup = onExportFullBackup,
+                onRestoreFullBackup = onRestoreFullBackup,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GeneralSettingsSection(
+    state: ReetUiState,
+    onActivateGeminiKey: (String) -> Unit,
+    onApplyPersona: (PersonaPreset) -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
+    onUseShortcutPrompt: (String) -> Unit,
+    onUsePhotoCaptionShortcut: () -> Unit,
+) {
+    var systemPrompt by remember(state.systemPrompt) { mutableStateOf(state.systemPrompt) }
+    var apiKey by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
+    var modelName by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
+    var handsFree by remember(state.handsFreeVoice) { mutableStateOf(state.handsFreeVoice) }
+    var voiceRate by remember(state.voiceRate) { mutableFloatStateOf(state.voiceRate) }
+    var biometricLock by remember(state.biometricLockEnabled) { mutableStateOf(state.biometricLockEnabled) }
+    var selectedTheme by remember(state.themeMode) { mutableStateOf(state.themeMode) }
+    var showMeta by remember(state.showResponseMeta) { mutableStateOf(state.showResponseMeta) }
+    val uriHandler = LocalUriHandler.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Liquid Glass Theme",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (mode in AppThemeMode.entries) {
+                val active = selectedTheme == mode
+                WaterDropButton(
+                    onClick = {
+                        selectedTheme = mode
+                        onSelectThemeMode(mode)
+                    },
+                    accent = active,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = mode.label,
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Gemini Model",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (option in AppPreferences.GEMINI_MODEL_CHOICES) {
+                val active = modelName == option.id
+                WaterDropButton(
+                    onClick = { modelName = option.id },
+                    accent = active,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = option.label,
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Gemini AI Setup", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "1 tap mein Google AI Studio se free key banayein aur niche paste karein — Vision, Web Search, Phone Control & IG plugins turant chal jayenge.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                WaterDropButton(
+                    onClick = { uriHandler.openUri(AppPreferences.GEMINI_API_KEY_URL) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Get Free Gemini API Key (Google AI Studio)", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("Gemini API Key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                if (apiKey.isNotBlank() && apiKey.trim() != state.geminiApiKey) {
+                    WaterDropButton(
+                        onClick = { onActivateGeminiKey(apiKey) },
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Activate Key Now", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedTextField(
+                    value = modelName,
+                    onValueChange = { modelName = it },
+                    label = { Text("Custom Gemini Model ID") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hands-Free Voice Conversation", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Auto-speaks replies & restarts Mic after speaking.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = handsFree, onCheckedChange = { handsFree = it })
+                }
+                Text(
+                    text = "Voice Speed: %.2fx".format(voiceRate),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Slider(
+                    value = voiceRate,
+                    onValueChange = { voiceRate = it },
+                    valueRange = 0.75f..1.5f,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Show Model Info in Chat", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Display model tag, latency & mode under replies.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = showMeta, onCheckedChange = { showMeta = it })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Fingerprint / PIN App Lock", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Protects your chats & personal memories on startup.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = biometricLock, onCheckedChange = { biometricLock = it })
+                }
+            }
+        }
+
+        Text(
+            text = "Personality Modes",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (preset in AppPreferences.PERSONA_PRESETS) {
+                val active = systemPrompt.trim() == preset.prompt.trim()
+                WaterDropButton(
+                    onClick = {
+                        systemPrompt = preset.prompt
+                        onApplyPersona(preset)
+                    },
+                    accent = active,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = preset.label,
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                OutlinedTextField(
+                    value = systemPrompt,
+                    onValueChange = { systemPrompt = it },
+                    label = { Text("Reet System Prompt") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    shape = RoundedCornerShape(16.dp),
+                )
+            }
+        }
+
+        WaterDropButton(
+            onClick = {
+                onSaveSettings(
+                    systemPrompt,
+                    apiKey,
+                    modelName,
+                    handsFree,
+                    voiceRate,
+                    biometricLock,
+                    selectedTheme,
+                    showMeta,
+                )
+            },
+            accent = true,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Save Settings", color = Color.White, fontWeight = FontWeight.Bold)
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Quick Prompt Shortcuts", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "Tap any shortcut below to jump back to Chat with it pre-filled.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WaterDropButton(
+                        onClick = onUsePhotoCaptionShortcut,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "Photo -> IG Caption",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    for ((label, template) in QUICK_PROMPT_SHORTCUTS) {
+                        WaterDropButton(
+                            onClick = { onUseShortcutPrompt(template) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("About Reet AI", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "Photo Vision, PDF Reader, Live Web Search, Phone Control, Instagram Graph API, Voice Chat, Personal Memory & JSONL Learning Export.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun PluginsSection(
     state: ReetUiState,
     onRequestContactsPermission: () -> Unit,
     onRunQuickPhoneAction: (String) -> Unit,
@@ -1315,7 +1627,7 @@ private fun PluginsView(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1361,7 +1673,7 @@ private fun PluginsView(
                         text = if (state.contactsPermissionGranted) {
                             "Contacts Permission: Granted"
                         } else {
-                            "Grant Contacts Permission (For Call/WhatsApp by Name)"
+                            "Grant Contacts Permission (Call/WhatsApp by Name)"
                         },
                         color = if (!state.contactsPermissionGranted) Color.White else MaterialTheme.colorScheme.secondary,
                         fontWeight = FontWeight.SemiBold,
@@ -1481,7 +1793,7 @@ private fun PluginsView(
 }
 
 @Composable
-private fun MemoryView(
+private fun MemorySection(
     state: ReetUiState,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
@@ -1494,7 +1806,7 @@ private fun MemoryView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(vertical = 6.dp)
     ) {
         LiquidGlassSurface(
             modifier = Modifier.fillMaxWidth(),
@@ -1597,217 +1909,6 @@ private fun MemoryView(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SettingsView(
-    state: ReetUiState,
-    onApplyPersona: (PersonaPreset) -> Unit,
-    onSelectThemeMode: (AppThemeMode) -> Unit,
-    onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode) -> Unit,
-) {
-    var systemPrompt by remember(state.systemPrompt) { mutableStateOf(state.systemPrompt) }
-    var apiKey by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
-    var modelName by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
-    var handsFree by remember(state.handsFreeVoice) { mutableStateOf(state.handsFreeVoice) }
-    var voiceRate by remember(state.voiceRate) { mutableFloatStateOf(state.voiceRate) }
-    var biometricLock by remember(state.biometricLockEnabled) { mutableStateOf(state.biometricLockEnabled) }
-    var selectedTheme by remember(state.themeMode) { mutableStateOf(state.themeMode) }
-    val uriHandler = LocalUriHandler.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = "Liquid Glass Theme",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (mode in AppThemeMode.entries) {
-                val active = selectedTheme == mode
-                WaterDropButton(
-                    onClick = {
-                        selectedTheme = mode
-                        onSelectThemeMode(mode)
-                    },
-                    accent = active,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                ) {
-                    Text(
-                        text = mode.label,
-                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-        Text(
-            text = "Gemini Model",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (option in AppPreferences.GEMINI_MODEL_CHOICES) {
-                val active = modelName == option.id
-                WaterDropButton(
-                    onClick = { modelName = option.id },
-                    accent = active,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                ) {
-                    Text(
-                        text = option.label,
-                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-
-        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Gemini API Key", fontWeight = FontWeight.SemiBold)
-                WaterDropButton(
-                    onClick = { uriHandler.openUri(AppPreferences.GEMINI_API_KEY_URL) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Get Free Gemini API Key (Google AI Studio)", fontWeight = FontWeight.SemiBold)
-                }
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("Paste Gemini API Key") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                )
-                OutlinedTextField(
-                    value = modelName,
-                    onValueChange = { modelName = it },
-                    label = { Text("Custom Gemini Model ID") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                )
-            }
-        }
-
-        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Hands-Free Voice Conversation", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "Auto-speaks replies & restarts Mic after speaking.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = handsFree, onCheckedChange = { handsFree = it })
-                }
-                Text(
-                    text = "Voice Speed: %.2fx".format(voiceRate),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                Slider(
-                    value = voiceRate,
-                    onValueChange = { voiceRate = it },
-                    valueRange = 0.75f..1.5f,
-                )
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Fingerprint / PIN App Lock", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "Protects your chats & personal memories on startup.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = biometricLock, onCheckedChange = { biometricLock = it })
-                }
-            }
-        }
-
-        Text(
-            text = "Personality Modes",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (preset in AppPreferences.PERSONA_PRESETS) {
-                val active = systemPrompt.trim() == preset.prompt.trim()
-                WaterDropButton(
-                    onClick = {
-                        systemPrompt = preset.prompt
-                        onApplyPersona(preset)
-                    },
-                    accent = active,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = preset.label,
-                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-
-        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                OutlinedTextField(
-                    value = systemPrompt,
-                    onValueChange = { systemPrompt = it },
-                    label = { Text("Reet System Prompt") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 3,
-                    shape = RoundedCornerShape(16.dp),
-                )
-            }
-        }
-
-        WaterDropButton(
-            onClick = {
-                onSaveSettings(
-                    systemPrompt,
-                    apiKey,
-                    modelName,
-                    handsFree,
-                    voiceRate,
-                    biometricLock,
-                    selectedTheme,
-                )
-            },
-            accent = true,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Save Settings", color = Color.White, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(12.dp))
     }
 }
 

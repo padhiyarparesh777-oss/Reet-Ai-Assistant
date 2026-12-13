@@ -56,6 +56,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_THEME_MODE, "system") ?: "system"
         set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
 
+    var showResponseMeta: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_RESPONSE_META, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_RESPONSE_META, value).apply()
+
     var instagramAccountId: String
         get() = prefs.getString(KEY_INSTAGRAM_ACCOUNT_ID, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_INSTAGRAM_ACCOUNT_ID, value).apply()
@@ -76,6 +80,7 @@ class AppPreferences(context: Context) {
         private const val KEY_VOICE_RATE = "voice_rate"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_SHOW_RESPONSE_META = "show_response_meta"
         private const val KEY_INSTAGRAM_ACCOUNT_ID = "instagram_account_id"
         private const val KEY_INSTAGRAM_ACCESS_TOKEN = "instagram_access_token"
 

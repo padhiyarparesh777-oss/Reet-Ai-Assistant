@@ -213,7 +213,6 @@ class MainActivity : FragmentActivity() {
                     onRateMessage = viewModel::rateMessage,
                     onApplyPersona = viewModel::applyPersonaPreset,
                     onSelectThemeMode = viewModel::setThemeMode,
-                    onToggleQuickTheme = viewModel::toggleQuickTheme,
                     onSaveSettings = viewModel::updateSettings,
                     onDismissBanner = viewModel::clearBanner,
                 )

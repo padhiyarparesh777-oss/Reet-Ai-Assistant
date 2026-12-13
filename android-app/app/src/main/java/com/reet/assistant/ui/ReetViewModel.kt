@@ -74,6 +74,7 @@ data class ReetUiState(
     val biometricLockEnabled: Boolean = false,
     val isAppLocked: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val showResponseMeta: Boolean = false,
     val contactsPermissionGranted: Boolean = false,
     val instagramAccountId: String = "",
     val instagramAccessToken: String = "",
@@ -148,6 +149,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 biometricLockEnabled = prefs.biometricLockEnabled,
                 isAppLocked = prefs.biometricLockEnabled,
                 themeMode = AppThemeMode.fromPref(prefs.themeMode),
+                showResponseMeta = prefs.showResponseMeta,
                 contactsPermissionGranted = hasContacts,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
@@ -745,11 +747,6 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(themeMode = mode) }
     }
 
-    fun toggleQuickTheme(currentlyDark: Boolean) {
-        val next = if (currentlyDark) AppThemeMode.LIGHT else AppThemeMode.DARK
-        setThemeMode(next)
-    }
-
     fun applyPersonaPreset(preset: PersonaPreset) {
         prefs.systemPrompt = preset.prompt
         _uiState.update {
@@ -768,6 +765,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         voiceRate: Float,
         biometricLock: Boolean,
         themeMode: AppThemeMode,
+        showResponseMeta: Boolean,
     ) {
         prefs.systemPrompt = systemPrompt.trim().ifBlank { AppPreferences.DEFAULT_SYSTEM_PROMPT }
         prefs.geminiApiKey = geminiApiKey.trim()
@@ -776,6 +774,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         prefs.voiceRate = voiceRate
         prefs.biometricLockEnabled = biometricLock
         prefs.themeMode = themeMode.prefValue
+        prefs.showResponseMeta = showResponseMeta
 
         _uiState.update {
             it.copy(
@@ -786,6 +785,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 voiceRate = prefs.voiceRate,
                 biometricLockEnabled = prefs.biometricLockEnabled,
                 themeMode = themeMode,
+                showResponseMeta = showResponseMeta,
                 statusBanner = "Settings saved!",
             )
         }
