@@ -37,12 +37,14 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -148,9 +150,12 @@ fun ReetAppScreen(
     onRestoreFullBackup: () -> Unit,
     onRateMessage: (Long, Int, String?) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
-    onSaveSettings: (String, String, String, Boolean, Float, Boolean) -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onToggleQuickTheme: (Boolean) -> Unit,
+    onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode) -> Unit,
     onDismissBanner: () -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
     if (state.isAppLocked) {
         LiquidGlassBackground {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -251,6 +256,7 @@ fun ReetAppScreen(
                     GlassTopHeader(
                         state = state,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onToggleQuickTheme = { onToggleQuickTheme(glass.isDark) },
                         onToggleHandsFree = onToggleHandsFree,
                         onNewChat = {
                             onNewChat()
@@ -280,7 +286,7 @@ fun ReetAppScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(18.dp),
-                            tint = Color(0xFFE0F2FE),
+                            tint = glass.bannerTint,
                             alphaTop = 0.90f,
                             alphaBottom = 0.72f,
                             elevation = 4.dp,
@@ -292,7 +298,7 @@ fun ReetAppScreen(
                                 Text(
                                     text = banner,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF0C4A6E),
+                                    color = glass.bannerText,
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(
@@ -303,7 +309,7 @@ fun ReetAppScreen(
                                         Icons.Rounded.Close,
                                         contentDescription = "Dismiss",
                                         modifier = Modifier.size(16.dp),
-                                        tint = Color(0xFF0C4A6E),
+                                        tint = glass.bannerText,
                                     )
                                 }
                             }
@@ -359,6 +365,7 @@ fun ReetAppScreen(
                         3 -> SettingsView(
                             state = state,
                             onApplyPersona = onApplyPersona,
+                            onSelectThemeMode = onSelectThemeMode,
                             onSaveSettings = onSaveSettings,
                         )
                     }
@@ -394,10 +401,12 @@ fun ReetAppScreen(
 private fun GlassTopHeader(
     state: ReetUiState,
     onOpenDrawer: () -> Unit,
+    onToggleQuickTheme: () -> Unit,
     onToggleHandsFree: () -> Unit,
     onNewChat: () -> Unit,
     onTapStatus: () -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -439,6 +448,20 @@ private fun GlassTopHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+
+        WaterDropButton(
+            onClick = onToggleQuickTheme,
+            contentPadding = PaddingValues(10.dp),
+        ) {
+            Icon(
+                imageVector = if (glass.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                contentDescription = "Switch theme",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+
+        Spacer(Modifier.width(6.dp))
 
         WaterDropButton(
             onClick = onToggleHandsFree,
@@ -490,6 +513,7 @@ private fun ChatHistoryDrawer(
     onDeleteSession: (Long) -> Unit,
     onShareCurrentChat: () -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
     var query by remember { mutableStateOf("") }
     val filtered = remember(sessions, query) {
         if (query.isBlank()) sessions else sessions.filter {
@@ -498,7 +522,7 @@ private fun ChatHistoryDrawer(
     }
 
     ModalDrawerSheet(
-        drawerContainerColor = Color(0xFFF6FAFF).copy(alpha = 0.96f),
+        drawerContainerColor = glass.drawerContainer,
         modifier = Modifier.width(310.dp),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -573,7 +597,7 @@ private fun ChatHistoryDrawer(
             }
         }
 
-        HorizontalDivider(color = Color.White.copy(alpha = 0.8f))
+        HorizontalDivider(color = glass.glassBorderStart.copy(alpha = 0.6f))
 
         LazyColumn(
             modifier = Modifier
@@ -585,9 +609,9 @@ private fun ChatHistoryDrawer(
                 val isCurrent = session.id == currentSessionId
                 LiquidGlassSurface(
                     shape = RoundedCornerShape(16.dp),
-                    tint = if (isCurrent) Color(0xFFDDF3FF) else Color.White,
-                    alphaTop = if (isCurrent) 0.90f else 0.65f,
-                    alphaBottom = if (isCurrent) 0.70f else 0.45f,
+                    tint = if (isCurrent) glass.userBubbleTint else null,
+                    alphaTop = if (isCurrent) 0.90f else 0.72f,
+                    alphaBottom = if (isCurrent) 0.70f else 0.50f,
                     elevation = if (isCurrent) 4.dp else 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -671,6 +695,7 @@ private fun ChatView(
 ) {
     val listState = rememberLazyListState()
     val uriHandler = LocalUriHandler.current
+    val glass = LocalGlassPalette.current
     var inlineKey by remember { mutableStateOf("") }
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
@@ -748,7 +773,7 @@ private fun ChatView(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LiquidGlassSurface(
                         shape = CircleShape,
-                        tint = Color(0xFFE0F2FE),
+                        tint = glass.bannerTint,
                         elevation = 12.dp,
                         modifier = Modifier.size(64.dp),
                     ) {
@@ -841,7 +866,7 @@ private fun ChatView(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(22.dp),
-                tint = Color(0xFFFEF3C7),
+                tint = glass.confirmTint,
                 alphaTop = 0.94f,
                 alphaBottom = 0.78f,
                 elevation = 10.dp,
@@ -851,7 +876,7 @@ private fun ChatView(
                         Icon(
                             Icons.Rounded.Bolt,
                             contentDescription = null,
-                            tint = Color(0xFFB45309),
+                            tint = glass.confirmTitle,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
@@ -859,14 +884,14 @@ private fun ChatView(
                             text = "Confirm Plugin Action",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF78350F),
+                            color = glass.confirmTitle,
                         )
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = pending.summary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF451A03),
+                        color = glass.confirmBody,
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -904,7 +929,7 @@ private fun ChatView(
             state.attachedImage?.let { img ->
                 LiquidGlassSurface(
                     shape = RoundedCornerShape(16.dp),
-                    tint = Color(0xFFDDF3FF),
+                    tint = glass.userBubbleTint,
                     elevation = 4.dp,
                 ) {
                     Row(
@@ -940,7 +965,7 @@ private fun ChatView(
             state.attachedDoc?.let { doc ->
                 LiquidGlassSurface(
                     shape = CircleShape,
-                    tint = Color(0xFFCCFBF1),
+                    tint = glass.attachmentTint,
                     elevation = 4.dp,
                 ) {
                     Row(
@@ -1119,6 +1144,7 @@ private fun ChatBubble(
     val isUser = message.role == "user"
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
+    val glass = LocalGlassPalette.current
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1131,7 +1157,7 @@ private fun ChatBubble(
                 bottomStart = if (isUser) 20.dp else 6.dp,
                 bottomEnd = if (isUser) 6.dp else 20.dp,
             ),
-            tint = if (isUser) Color(0xFFDDF3FF) else Color.White,
+            tint = if (isUser) glass.userBubbleTint else glass.assistantBubbleTint,
             alphaTop = if (isUser) 0.90f else 0.88f,
             alphaBottom = if (isUser) 0.72f else 0.66f,
             elevation = 6.dp,
@@ -1142,7 +1168,7 @@ private fun ChatBubble(
                     Text(
                         text = message.content,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF0C4A6E),
+                        color = glass.userBubbleText,
                     )
                 } else {
                     MarkdownMessageText(
@@ -1578,7 +1604,8 @@ private fun MemoryView(
 private fun SettingsView(
     state: ReetUiState,
     onApplyPersona: (PersonaPreset) -> Unit,
-    onSaveSettings: (String, String, String, Boolean, Float, Boolean) -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode) -> Unit,
 ) {
     var systemPrompt by remember(state.systemPrompt) { mutableStateOf(state.systemPrompt) }
     var apiKey by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
@@ -1586,6 +1613,7 @@ private fun SettingsView(
     var handsFree by remember(state.handsFreeVoice) { mutableStateOf(state.handsFreeVoice) }
     var voiceRate by remember(state.voiceRate) { mutableFloatStateOf(state.voiceRate) }
     var biometricLock by remember(state.biometricLockEnabled) { mutableStateOf(state.biometricLockEnabled) }
+    var selectedTheme by remember(state.themeMode) { mutableStateOf(state.themeMode) }
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -1595,6 +1623,36 @@ private fun SettingsView(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text(
+            text = "Liquid Glass Theme",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (mode in AppThemeMode.entries) {
+                val active = selectedTheme == mode
+                WaterDropButton(
+                    onClick = {
+                        selectedTheme = mode
+                        onSelectThemeMode(mode)
+                    },
+                    accent = active,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = mode.label,
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
         Text(
             text = "Gemini Model",
             style = MaterialTheme.typography.titleSmall,
@@ -1733,7 +1791,17 @@ private fun SettingsView(
         }
 
         WaterDropButton(
-            onClick = { onSaveSettings(systemPrompt, apiKey, modelName, handsFree, voiceRate, biometricLock) },
+            onClick = {
+                onSaveSettings(
+                    systemPrompt,
+                    apiKey,
+                    modelName,
+                    handsFree,
+                    voiceRate,
+                    biometricLock,
+                    selectedTheme,
+                )
+            },
             accent = true,
             modifier = Modifier.fillMaxWidth(),
         ) {

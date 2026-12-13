@@ -61,6 +61,7 @@ fun LiquidGlassBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
     val transition = rememberInfiniteTransition(label = "liquid-orbs")
     val driftA by transition.animateFloat(
         initialValue = 0f,
@@ -86,33 +87,29 @@ fun LiquidGlassBackground(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFFFFFFFF),
-                        Color(0xFFF3F8FF),
-                        Color(0xFFEEF6FD),
-                    )
+                    colors = listOf(glass.bgTop, glass.bgMid, glass.bgBottom)
                 )
             )
     ) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .blur(55.dp)
+                .blur(if (glass.isDark) 65.dp else 55.dp)
         ) {
             val w = size.width
             val h = size.height
             drawCircle(
-                color = Color(0xFFBAE6FD).copy(alpha = 0.55f),
+                color = glass.orbA,
                 radius = w * 0.45f,
                 center = Offset(w * (0.18f + 0.14f * driftA), h * (0.16f + 0.08f * driftB)),
             )
             drawCircle(
-                color = Color(0xFFDDD6FE).copy(alpha = 0.42f),
+                color = glass.orbB,
                 radius = w * 0.42f,
                 center = Offset(w * (0.85f - 0.16f * driftA), h * (0.42f + 0.10f * driftA)),
             )
             drawCircle(
-                color = Color(0xFFCCFBF1).copy(alpha = 0.55f),
+                color = glass.orbC,
                 radius = w * 0.48f,
                 center = Offset(w * (0.28f + 0.20f * driftB), h * (0.82f - 0.08f * driftA)),
             )
@@ -127,34 +124,37 @@ fun LiquidGlassSurface(
     shape: Shape = RoundedCornerShape(24.dp),
     alphaTop: Float = 0.84f,
     alphaBottom: Float = 0.58f,
-    tint: Color = Color.White,
+    tint: Color? = null,
     elevation: Dp = 10.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
+    val fillColors = if (tint != null) {
+        listOf(
+            tint.copy(alpha = alphaTop),
+            tint.copy(alpha = alphaBottom),
+        )
+    } else {
+        listOf(glass.glassTop, glass.glassBottom)
+    }
+
     Box(
         modifier = modifier
             .shadow(
                 elevation = elevation,
                 shape = shape,
-                ambientColor = Color(0xFF64748B).copy(alpha = 0.16f),
-                spotColor = Color(0xFF38BDF8).copy(alpha = 0.18f),
+                ambientColor = Color(0xFF0F172A).copy(alpha = if (glass.isDark) 0.45f else 0.16f),
+                spotColor = Color(0xFF38BDF8).copy(alpha = if (glass.isDark) 0.24f else 0.18f),
             )
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        tint.copy(alpha = alphaTop),
-                        tint.copy(alpha = alphaBottom),
-                    )
-                )
-            )
+            .background(Brush.verticalGradient(colors = fillColors))
             .border(
                 width = 1.2.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.98f),
-                        Color.White.copy(alpha = 0.42f),
-                        Color(0xFF93C5FD).copy(alpha = 0.48f),
+                        glass.glassBorderStart,
+                        glass.glassBorderMid,
+                        glass.glassBorderEnd,
                     )
                 ),
                 shape = shape,
@@ -172,6 +172,7 @@ fun WaterDropButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
     content: @Composable () -> Unit,
 ) {
+    val glass = LocalGlassPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -186,23 +187,23 @@ fun WaterDropButton(
     val bgBrush = if (accent) {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF38BDF8).copy(alpha = if (enabled) 0.92f else 0.45f),
-                Color(0xFF0284C7).copy(alpha = if (enabled) 0.95f else 0.45f),
+                Color(0xFF38BDF8).copy(alpha = if (enabled) 0.92f else 0.42f),
+                Color(0xFF0284C7).copy(alpha = if (enabled) 0.95f else 0.42f),
             )
         )
     } else {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = if (enabled) 0.92f else 0.55f),
-                Color(0xFFE0F2FE).copy(alpha = if (enabled) 0.72f else 0.40f),
+                glass.buttonTop.copy(alpha = if (enabled) glass.buttonTop.alpha else 0.45f),
+                glass.buttonBottom.copy(alpha = if (enabled) glass.buttonBottom.alpha else 0.35f),
             )
         )
     }
 
     val borderBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.98f),
-            if (accent) Color(0xFFBAE6FD).copy(alpha = 0.85f) else Color(0xFF93C5FD).copy(alpha = 0.55f),
+            glass.glassBorderStart,
+            if (accent) Color(0xFFBAE6FD).copy(alpha = 0.85f) else glass.glassBorderEnd,
         )
     )
 
@@ -215,8 +216,8 @@ fun WaterDropButton(
             .shadow(
                 elevation = if (enabled) 8.dp else 1.dp,
                 shape = CircleShape,
-                ambientColor = Color(0xFF0284C7).copy(alpha = 0.18f),
-                spotColor = Color(0xFF38BDF8).copy(alpha = 0.25f),
+                ambientColor = Color(0xFF0284C7).copy(alpha = 0.22f),
+                spotColor = Color(0xFF38BDF8).copy(alpha = 0.26f),
             )
             .clip(CircleShape)
             .background(bgBrush)
@@ -248,14 +249,13 @@ fun WaterDropBottomBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val glass = LocalGlassPalette.current
     LiquidGlassSurface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .height(64.dp),
         shape = RoundedCornerShape(32.dp),
-        alphaTop = 0.86f,
-        alphaBottom = 0.64f,
         elevation = 14.dp,
     ) {
         BoxWithConstraints(
@@ -273,7 +273,6 @@ fun WaterDropBottomBar(
                 label = "water-drop-tab",
             )
 
-            // Sliding translucent water droplet pill
             Box(
                 modifier = Modifier
                     .offset(x = indicatorOffset)
@@ -283,20 +282,17 @@ fun WaterDropBottomBar(
                     .shadow(
                         elevation = 6.dp,
                         shape = RoundedCornerShape(26.dp),
-                        spotColor = Color(0xFF0284C7).copy(alpha = 0.24f),
+                        spotColor = Color(0xFF38BDF8).copy(alpha = 0.28f),
                     )
                     .clip(RoundedCornerShape(26.dp))
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFFFFFFFF).copy(alpha = 0.96f),
-                                Color(0xFFDDF3FF).copy(alpha = 0.88f),
-                            )
+                            colors = listOf(glass.waterTabActiveTop, glass.waterTabActiveBottom)
                         )
                     )
                     .border(
                         width = 1.dp,
-                        color = Color.White.copy(alpha = 0.98f),
+                        color = glass.glassBorderStart,
                         shape = RoundedCornerShape(26.dp),
                     )
             )

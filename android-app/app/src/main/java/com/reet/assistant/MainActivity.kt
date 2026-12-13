@@ -25,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import com.reet.assistant.ui.ReetAppScreen
 import com.reet.assistant.ui.ReetTheme
 import com.reet.assistant.ui.ReetViewModel
+import com.reet.assistant.ui.resolveIsDarkGlass
 import com.reet.assistant.widget.ReetWidgetProvider
 import kotlinx.coroutines.launch
 import java.io.File
@@ -118,6 +119,19 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val isDarkGlass = resolveIsDarkGlass(uiState.themeMode)
+
+            LaunchedEffect(isDarkGlass) {
+                val barStyle = if (isDarkGlass) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+            }
 
             LaunchedEffect(uiState.isAppLocked) {
                 if (uiState.isAppLocked) {
@@ -142,7 +156,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            ReetTheme {
+            ReetTheme(themeMode = uiState.themeMode) {
                 ReetAppScreen(
                     state = uiState,
                     onRequestBiometricUnlock = ::launchBiometricPrompt,
@@ -198,6 +212,8 @@ class MainActivity : FragmentActivity() {
                     },
                     onRateMessage = viewModel::rateMessage,
                     onApplyPersona = viewModel::applyPersonaPreset,
+                    onSelectThemeMode = viewModel::setThemeMode,
+                    onToggleQuickTheme = viewModel::toggleQuickTheme,
                     onSaveSettings = viewModel::updateSettings,
                     onDismissBanner = viewModel::clearBanner,
                 )

@@ -52,6 +52,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)
         set(value) = prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, value).apply()
 
+    var themeMode: String
+        get() = prefs.getString(KEY_THEME_MODE, "system") ?: "system"
+        set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
+
     var instagramAccountId: String
         get() = prefs.getString(KEY_INSTAGRAM_ACCOUNT_ID, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_INSTAGRAM_ACCOUNT_ID, value).apply()
@@ -71,6 +75,7 @@ class AppPreferences(context: Context) {
         private const val KEY_HANDS_FREE_VOICE = "hands_free_voice"
         private const val KEY_VOICE_RATE = "voice_rate"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_INSTAGRAM_ACCOUNT_ID = "instagram_account_id"
         private const val KEY_INSTAGRAM_ACCESS_TOKEN = "instagram_access_token"
 

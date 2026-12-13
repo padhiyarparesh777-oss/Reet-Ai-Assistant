@@ -73,6 +73,7 @@ data class ReetUiState(
     val voiceRate: Float = 1.0f,
     val biometricLockEnabled: Boolean = false,
     val isAppLocked: Boolean = false,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val contactsPermissionGranted: Boolean = false,
     val instagramAccountId: String = "",
     val instagramAccessToken: String = "",
@@ -146,6 +147,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 voiceRate = prefs.voiceRate,
                 biometricLockEnabled = prefs.biometricLockEnabled,
                 isAppLocked = prefs.biometricLockEnabled,
+                themeMode = AppThemeMode.fromPref(prefs.themeMode),
                 contactsPermissionGranted = hasContacts,
                 instagramAccountId = prefs.instagramAccountId,
                 instagramAccessToken = prefs.instagramAccessToken,
@@ -738,6 +740,16 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setThemeMode(mode: AppThemeMode) {
+        prefs.themeMode = mode.prefValue
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun toggleQuickTheme(currentlyDark: Boolean) {
+        val next = if (currentlyDark) AppThemeMode.LIGHT else AppThemeMode.DARK
+        setThemeMode(next)
+    }
+
     fun applyPersonaPreset(preset: PersonaPreset) {
         prefs.systemPrompt = preset.prompt
         _uiState.update {
@@ -755,6 +767,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         handsFree: Boolean,
         voiceRate: Float,
         biometricLock: Boolean,
+        themeMode: AppThemeMode,
     ) {
         prefs.systemPrompt = systemPrompt.trim().ifBlank { AppPreferences.DEFAULT_SYSTEM_PROMPT }
         prefs.geminiApiKey = geminiApiKey.trim()
@@ -762,6 +775,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         prefs.handsFreeVoice = handsFree
         prefs.voiceRate = voiceRate
         prefs.biometricLockEnabled = biometricLock
+        prefs.themeMode = themeMode.prefValue
 
         _uiState.update {
             it.copy(
@@ -771,6 +785,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 handsFreeVoice = prefs.handsFreeVoice,
                 voiceRate = prefs.voiceRate,
                 biometricLockEnabled = prefs.biometricLockEnabled,
+                themeMode = themeMode,
                 statusBanner = "Settings saved!",
             )
         }

@@ -76,6 +76,7 @@ fun MarkdownMessageText(
 ) {
     val segments = MarkdownParser.splitSegments(markdown)
     val clipboard = LocalClipboardManager.current
+    val glass = LocalGlassPalette.current
 
     Column(
         modifier = modifier,
@@ -86,7 +87,7 @@ fun MarkdownMessageText(
                 is MarkdownSegment.TextBlock -> {
                     SelectionContainer {
                         Text(
-                            text = formatInlineMarkdown(segment.text),
+                            text = formatInlineMarkdown(segment.text, glass.inlineCodeBg),
                             style = MaterialTheme.typography.bodyMedium,
                             color = textColor,
                         )
@@ -124,14 +125,14 @@ fun MarkdownMessageText(
                                     Icon(
                                         Icons.Rounded.ContentCopy,
                                         contentDescription = "Copy code",
-                                        tint = Color(0xFF0F172A),
+                                        tint = glass.buttonText,
                                         modifier = Modifier.size(12.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = "Copy",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF0F172A),
+                                        color = glass.buttonText,
                                     )
                                 }
                             }
@@ -154,7 +155,7 @@ fun MarkdownMessageText(
     }
 }
 
-private fun formatInlineMarkdown(input: String): AnnotatedString {
+private fun formatInlineMarkdown(input: String, inlineCodeBg: Color): AnnotatedString {
     val tokenRegex = Regex("""(\*\*[^*]+\*\*|`[^`]+`)""")
     return buildAnnotatedString {
         var idx = 0
@@ -173,7 +174,7 @@ private fun formatInlineMarkdown(input: String): AnnotatedString {
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            background = Color(0xFFBAE6FD).copy(alpha = 0.45f),
+                            background = inlineCodeBg,
                             fontWeight = FontWeight.Medium,
                         )
                     ) {
