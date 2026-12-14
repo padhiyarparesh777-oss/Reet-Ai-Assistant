@@ -20,9 +20,10 @@ object GitHubPlugin {
         val candidate = rawInput.trim().ifBlank { fallbackDefault.trim() }
         if (candidate.isEmpty()) return ""
 
+        // Reject query and fragment parameters — these are not part of a repo slug
+        if (candidate.contains('?') || candidate.contains('#')) return ""
+
         var cleaned = candidate
-            .substringBefore('?')
-            .substringBefore('#')
             .removePrefix("https://github.com/")
             .removePrefix("http://github.com/")
             .removePrefix("github.com/")
