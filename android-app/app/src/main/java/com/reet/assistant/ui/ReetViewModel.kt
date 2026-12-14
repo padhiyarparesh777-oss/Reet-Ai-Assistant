@@ -52,10 +52,12 @@ import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.CouncilRosterBuilder
 import com.reet.assistant.engine.CustomProviderUrlHelper
 import com.reet.assistant.engine.DetectedApiKeys
+import com.reet.assistant.engine.FreeAgentRole
 import com.reet.assistant.engine.GeminiTurnResult
 import com.reet.assistant.engine.ImageGenClient
 import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.ImagePromptDetector
+import com.reet.assistant.engine.OpenSourceFreeClient
 import com.reet.assistant.engine.ParsedSquadRequest
 import com.reet.assistant.engine.PollinationsFreeClient
 import com.reet.assistant.engine.SquadAgentId
@@ -225,35 +227,29 @@ data class ReetUiState(
 
     val isAiReady: Boolean
         get() = when (resolvedProvider) {
-            AiProviderMode.FREE_CLOUD, AiProviderMode.AUTO -> true
-            AiProviderMode.GROQ -> groqApiKey.isNotBlank()
-            AiProviderMode.OPENROUTER -> openRouterApiKey.isNotBlank()
             AiProviderMode.CUSTOM -> activeCustomProvider != null
-            AiProviderMode.GEMINI -> geminiApiKey.isNotBlank()
-            AiProviderMode.COUNCIL -> CouncilRosterBuilder.buildMembers(
-                geminiKey = geminiApiKey,
-                geminiModel = geminiModel,
-                groqKey = groqApiKey,
-                openRouterKey = openRouterApiKey,
-                openRouterModel = openRouterModel,
-                groqModel = groqModel,
-                customProviders = customProviders,
-            ).size >= 2
+            else -> true
         }
 
     val activeProviderLabel: String
         get() = when (resolvedProvider) {
-            AiProviderMode.FREE_CLOUD -> "Free AI (GPT-6 Luna)"
-            AiProviderMode.GROQ -> "Friday • " + (
-                AppPreferences.GROQ_MODEL_CHOICES.firstOrNull { it.id == groqModel }?.label ?: groqModel
-                )
-            AiProviderMode.OPENROUTER -> "Jarvis • " + (
-                AppPreferences.OPENROUTER_MODEL_CHOICES.firstOrNull { it.id == openRouterModel }?.label ?: openRouterModel
-                )
+            AiProviderMode.FREE_CLOUD -> "Reet • Free Open AI"
+            AiProviderMode.GROQ -> if (groqApiKey.isNotBlank()) {
+                "Friday • " + (AppPreferences.GROQ_MODEL_CHOICES.firstOrNull { it.id == groqModel }?.label ?: groqModel)
+            } else {
+                "Friday • Llama 3.2 Free"
+            }
+            AiProviderMode.OPENROUTER -> if (openRouterApiKey.isNotBlank()) {
+                "Jarvis • " + (AppPreferences.OPENROUTER_MODEL_CHOICES.firstOrNull { it.id == openRouterModel }?.label ?: openRouterModel)
+            } else {
+                "Jarvis • DeepSeek V4 Free"
+            }
             AiProviderMode.CUSTOM -> "${activeCustomProvider?.name ?: "Custom"} • Custom Link"
-            AiProviderMode.GEMINI, AiProviderMode.AUTO -> "Reet • " + (
-                AppPreferences.GEMINI_MODEL_CHOICES.firstOrNull { it.id == geminiModel }?.label ?: geminiModel
-                )
+            AiProviderMode.GEMINI, AiProviderMode.AUTO -> if (geminiApiKey.isNotBlank()) {
+                "Reet • " + (AppPreferences.GEMINI_MODEL_CHOICES.firstOrNull { it.id == geminiModel }?.label ?: geminiModel)
+            } else {
+                "Reet • Free Open AI"
+            }
             AiProviderMode.COUNCIL -> {
                 val count = CouncilRosterBuilder.buildMembers(
                     geminiKey = geminiApiKey,
@@ -263,8 +259,9 @@ data class ReetUiState(
                     openRouterModel = openRouterModel,
                     groqModel = groqModel,
                     customProviders = customProviders,
+                    includeBuiltInFreeAgents = true,
                 ).size
-                if (count >= 2) "AI Council ($count AIs)" else "AI Council (Add 2+ AIs)"
+                "AI Council ($count AIs)"
             }
         }
 
@@ -1012,76 +1009,27 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             groqModel = state.groqModel,
             customProviders = state.customProviders,
             onlySquadEnabledCustom = (parsed.kind != SquadTurnKind.NAMED_DIRECT),
+            includeBuiltInFreeAgents = true,
         )
         val activeIds = membersList.map { it.agentId }.toSet()
 
         return when (parsed.kind) {
             SquadTurnKind.NAMED_DIRECT -> {
-                if (parsed.targets == listOf(SquadAgentId.REET)) {
-                    if (state.geminiApiKey.isBlank()) {
-                        "Reet (Gemini AI) ke liye Gemini Key (AIzaSy...) Chat box mein paste karein ya Settings mein add karein."
-                    } else {
-                        null
-                    }
-                } else {
-                    val missing = CouncilRosterBuilder.missingHintsForTargets(
-                        parsed.targets,
-                        state.geminiApiKey,
-                        state.groqApiKey,
-                        state.openRouterApiKey,
-                        state.customProviders,
-                    )
-                    if (parsed.targets.none { it in activeIds }) {
-                        "Is AI ko chalane ke liye setup karein: ${missing.joinToString(", ")}"
-                    } else {
-                        null
-                    }
-                }
-            }
-            SquadTurnKind.ALL_DIRECT -> {
-                if (membersList.isEmpty()) {
-                    "Kam se kam ek AI key ya Custom Provider Link Settings mein add karein."
+                if (parsed.targets == listOf(SquadAgentId.CUSTOM) && SquadAgentId.CUSTOM !in activeIds) {
+                    "Settings -> Custom AI Providers mein koi AI link add karein."
                 } else {
                     null
                 }
             }
-            SquadTurnKind.DISCUSS -> {
-                val eligibleCount = membersList.count {
-                    it.agentId in parsed.targets || (it.agentId == SquadAgentId.CUSTOM && it.customConfig?.includeInSquad == true)
-                }
-                if (eligibleCount < 2) {
-                    "Apas mein discuss karwane ke liye kam se kam 2 AIs (Reet/Friday/Jarvis ya Custom Link) add karein."
-                } else {
-                    null
-                }
-            }
+            SquadTurnKind.ALL_DIRECT -> null
+            SquadTurnKind.DISCUSS -> null
             SquadTurnKind.DEFAULT_SINGLE -> when (provider) {
-                AiProviderMode.GEMINI -> if (state.geminiApiKey.isBlank()) {
-                    "Add Reet's Gemini API key (AIzaSy...) in Chat or Settings, or switch AI Mode."
-                } else {
-                    null
-                }
-                AiProviderMode.GROQ -> if (state.groqApiKey.isBlank()) {
-                    "Add Friday's Groq API key (gsk_...) in Chat or Settings, or switch AI Mode."
-                } else {
-                    null
-                }
-                AiProviderMode.OPENROUTER -> if (state.openRouterApiKey.isBlank()) {
-                    "Add Jarvis's OpenRouter Free key (sk-or-v1-...) in Chat or Settings, or switch AI Mode."
-                } else {
-                    null
-                }
                 AiProviderMode.CUSTOM -> if (state.activeCustomProvider == null) {
                     "Settings -> Custom AI Providers mein koi AI link add karein."
                 } else {
                     null
                 }
-                AiProviderMode.COUNCIL -> if (membersList.size < 2) {
-                    "AI Council (Discuss) ke liye kam se kam 2 AIs add karein."
-                } else {
-                    null
-                }
-                AiProviderMode.AUTO, AiProviderMode.FREE_CLOUD -> null
+                else -> null
             }
         }
     }
@@ -1213,13 +1161,22 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val effectiveSingleProviderForLabel = if (reetForcedSingle) AiProviderMode.GEMINI else provider
+            val reetPreferredMode = if (stateSnapshot.geminiApiKey.isNotBlank()) AiProviderMode.GEMINI else AiProviderMode.FREE_CLOUD
+            val effectiveSingleProviderForLabel = if (reetForcedSingle) reetPreferredMode else provider
             val singleSpeaker = when {
                 runsLocalSkillDirectly -> Triple("Reet", "Local Tool", "reet")
                 imagePrompt != null -> Triple("Reet", "Free Image AI", "reet")
-                effectiveSingleProviderForLabel == AiProviderMode.FREE_CLOUD -> Triple("Reet", "Free AI", "reet")
-                effectiveSingleProviderForLabel == AiProviderMode.GROQ -> Triple("Friday", "Groq AI", "friday")
-                effectiveSingleProviderForLabel == AiProviderMode.OPENROUTER -> Triple("Jarvis", "OpenRouter Free", "jarvis")
+                effectiveSingleProviderForLabel == AiProviderMode.FREE_CLOUD -> Triple("Reet", "Open-Source Free", "reet")
+                effectiveSingleProviderForLabel == AiProviderMode.GROQ -> Triple(
+                    "Friday",
+                    if (stateSnapshot.groqApiKey.isNotBlank()) "Groq AI" else "Llama 3.2 Free",
+                    "friday",
+                )
+                effectiveSingleProviderForLabel == AiProviderMode.OPENROUTER -> Triple(
+                    "Jarvis",
+                    if (stateSnapshot.openRouterApiKey.isNotBlank()) "OpenRouter Free" else "DeepSeek V4 Free",
+                    "jarvis",
+                )
                 effectiveSingleProviderForLabel == AiProviderMode.CUSTOM -> Triple(
                     stateSnapshot.activeCustomProvider?.name ?: "Custom AI",
                     "Custom Link",
@@ -1329,21 +1286,29 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val effectiveSingleProvider = if (reetForcedSingle) AiProviderMode.GEMINI else provider
+            val effectiveSingleProvider = if (reetForcedSingle) {
+                if (stateSnapshot.geminiApiKey.isNotBlank()) AiProviderMode.GEMINI else AiProviderMode.FREE_CLOUD
+            } else {
+                provider
+            }
             val singlePrompt = when (effectiveSingleProvider) {
                 AiProviderMode.GROQ -> AppPreferences.buildSquadIdentityPrompt(
                     agentName = "Friday",
-                    engineLabel = "Groq AI",
+                    engineLabel = if (stateSnapshot.groqApiKey.isNotBlank()) "Groq AI" else "Llama 3.2 Open-Source Free",
                     nickname = stateSnapshot.companionNickname,
                 )
                 AiProviderMode.OPENROUTER -> AppPreferences.buildSquadIdentityPrompt(
                     agentName = "Jarvis",
-                    engineLabel = "OpenRouter Free",
+                    engineLabel = if (stateSnapshot.openRouterApiKey.isNotBlank()) "OpenRouter Free" else "DeepSeek V4 Open-Source Free",
                     nickname = stateSnapshot.companionNickname,
                 )
                 else -> AppPreferences.buildSquadIdentityPrompt(
                     agentName = "Reet",
-                    engineLabel = if (effectiveSingleProvider == AiProviderMode.FREE_CLOUD) "Free AI" else "Gemini AI",
+                    engineLabel = if (effectiveSingleProvider == AiProviderMode.FREE_CLOUD || stateSnapshot.geminiApiKey.isBlank()) {
+                        "Free Open-Source AI"
+                    } else {
+                        "Gemini AI"
+                    },
                     nickname = stateSnapshot.companionNickname,
                     basePrompt = stateSnapshot.systemPrompt,
                 )
@@ -1351,21 +1316,33 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val modelLabel = when {
                 runsLocalSkillDirectly -> "Local Skill"
                 imagePrompt != null -> "Free Image AI"
-                effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> "Free AI"
-                effectiveSingleProvider == AiProviderMode.GROQ -> "Friday • ${stateSnapshot.groqModel}"
-                effectiveSingleProvider == AiProviderMode.OPENROUTER -> "Jarvis • ${stateSnapshot.openRouterModel}"
+                effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> "Reet • Free Open AI"
+                effectiveSingleProvider == AiProviderMode.GROQ -> if (stateSnapshot.groqApiKey.isNotBlank()) {
+                    "Friday • ${stateSnapshot.groqModel}"
+                } else {
+                    "Friday • Llama 3.2 Free"
+                }
+                effectiveSingleProvider == AiProviderMode.OPENROUTER -> if (stateSnapshot.openRouterApiKey.isNotBlank()) {
+                    "Jarvis • ${stateSnapshot.openRouterModel}"
+                } else {
+                    "Jarvis • DeepSeek V4 Free"
+                }
                 else -> "Reet • ${stateSnapshot.geminiModel}"
             }
 
             try {
-                val reetPluginCtx = if (!runsLocalSkillDirectly && imagePrompt == null &&
-                    (effectiveSingleProvider == AiProviderMode.GEMINI || effectiveSingleProvider == AiProviderMode.FREE_CLOUD)
-                ) {
+                val activeAgentKey = when (effectiveSingleProvider) {
+                    AiProviderMode.GROQ -> AiPluginRecord.AGENT_FRIDAY
+                    AiProviderMode.OPENROUTER -> AiPluginRecord.AGENT_JARVIS
+                    AiProviderMode.CUSTOM -> AiPluginRecord.AGENT_CUSTOM
+                    else -> AiPluginRecord.AGENT_REET
+                }
+                val reetPluginCtx = if (!runsLocalSkillDirectly && imagePrompt == null) {
                     ModelPluginsExecutor.resolveForAgent(
                         context = getApplication(),
                         prefs = prefs,
                         plugins = stateSnapshot.aiPlugins,
-                        agentKey = AiPluginRecord.AGENT_REET,
+                        agentKey = activeAgentKey,
                         userText = effectiveUserPrompt,
                     )
                 } else {
@@ -1382,6 +1359,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     effectiveUserPrompt
                 }
 
+                var resolvedEngineNote: String? = null
+                val streamCb = makeStreamCallback(assistantMsgId, singleSpeaker)
                 val turnResult = when {
                     localMatch != null && runsLocalSkillDirectly -> {
                         val toolOutput = PluginRegistry.executeTool(
@@ -1397,7 +1376,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     imagePrompt != null -> {
-                        makeStreamCallback(assistantMsgId, singleSpeaker).invoke("Creating image for \"$imagePrompt\"...")
+                        streamCb.invoke("Creating image for \"$imagePrompt\"...")
                         val outFile = ImageGenClient.generateImageToLocalFile(getApplication(), imagePrompt)
                         val tag = ImageMessageParser.formatTag(outFile.absolutePath, imagePrompt)
                         GeminiTurnResult.FinalText(
@@ -1413,85 +1392,157 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             citations = emptyList(),
                         )
                     }
-                    effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> {
-                        PollinationsFreeClient.generateStreamingChat(
+                    effectiveSingleProvider == AiProviderMode.FREE_CLOUD ||
+                        (effectiveSingleProvider == AiProviderMode.GEMINI && stateSnapshot.geminiApiKey.isBlank() && attachedImage == null) -> {
+                        val freeRes = OpenSourceFreeClient.generateForRole(
+                            role = FreeAgentRole.REET,
                             systemPrompt = finalReetSys,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
                             userMessage = finalReetUser,
-                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
+                            onPartialText = streamCb,
                         )
+                        resolvedEngineNote = "Reet • ${freeRes.engineLabel}"
+                        GeminiTurnResult.FinalText(freeRes.text, reetPluginCtx.usedPluginNames, emptyList())
                     }
                     effectiveSingleProvider == AiProviderMode.GROQ -> {
-                        PollinationsFreeClient.generateGroqChat(
-                            apiKey = stateSnapshot.groqApiKey,
-                            modelName = stateSnapshot.groqModel,
-                            systemPrompt = singlePrompt,
-                            history = historyBeforeSend,
-                            memoryContext = memoryContext,
-                            userMessage = effectiveUserPrompt,
-                            onModelAutoSwitched = { newModel ->
-                                prefs.groqModel = newModel
-                                _uiState.update {
-                                    it.copy(
-                                        groqModel = newModel,
-                                        statusBanner = "Friday model auto-switched to: $newModel",
-                                    )
-                                }
-                            },
-                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
-                        )
+                        if (stateSnapshot.groqApiKey.isBlank()) {
+                            val freeRes = OpenSourceFreeClient.generateForRole(
+                                role = FreeAgentRole.FRIDAY,
+                                systemPrompt = finalReetSys,
+                                history = historyBeforeSend,
+                                memoryContext = memoryContext,
+                                userMessage = finalReetUser,
+                                onPartialText = streamCb,
+                            )
+                            resolvedEngineNote = "Friday • ${freeRes.engineLabel}"
+                            GeminiTurnResult.FinalText(freeRes.text, reetPluginCtx.usedPluginNames, emptyList())
+                        } else {
+                            try {
+                                PollinationsFreeClient.generateGroqChat(
+                                    apiKey = stateSnapshot.groqApiKey,
+                                    modelName = stateSnapshot.groqModel,
+                                    systemPrompt = finalReetSys,
+                                    history = historyBeforeSend,
+                                    memoryContext = memoryContext,
+                                    userMessage = finalReetUser,
+                                    onModelAutoSwitched = { newModel ->
+                                        prefs.groqModel = newModel
+                                        _uiState.update {
+                                            it.copy(
+                                                groqModel = newModel,
+                                                statusBanner = "Friday model auto-switched to: $newModel",
+                                            )
+                                        }
+                                    },
+                                    onPartialText = streamCb,
+                                )
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                val freeRes = OpenSourceFreeClient.generateForRole(
+                                    role = FreeAgentRole.FRIDAY,
+                                    systemPrompt = finalReetSys,
+                                    history = historyBeforeSend,
+                                    memoryContext = memoryContext,
+                                    userMessage = finalReetUser,
+                                    onPartialText = streamCb,
+                                )
+                                resolvedEngineNote = "Friday • ${freeRes.engineLabel}"
+                                GeminiTurnResult.FinalText(freeRes.text, reetPluginCtx.usedPluginNames, emptyList())
+                            }
+                        }
                     }
                     effectiveSingleProvider == AiProviderMode.OPENROUTER -> {
-                        PollinationsFreeClient.generateOpenRouterChat(
-                            apiKey = stateSnapshot.openRouterApiKey,
-                            modelName = stateSnapshot.openRouterModel,
-                            systemPrompt = singlePrompt,
-                            history = historyBeforeSend,
-                            memoryContext = memoryContext,
-                            userMessage = effectiveUserPrompt,
-                            onModelAutoSwitched = { newModel ->
-                                prefs.openRouterModel = newModel
-                                _uiState.update {
-                                    it.copy(
-                                        openRouterModel = newModel,
-                                        statusBanner = "Jarvis model auto-switched to: $newModel",
-                                    )
-                                }
-                            },
-                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
-                        )
+                        if (stateSnapshot.openRouterApiKey.isBlank()) {
+                            val freeRes = OpenSourceFreeClient.generateForRole(
+                                role = FreeAgentRole.JARVIS,
+                                systemPrompt = finalReetSys,
+                                history = historyBeforeSend,
+                                memoryContext = memoryContext,
+                                userMessage = finalReetUser,
+                                onPartialText = streamCb,
+                            )
+                            resolvedEngineNote = "Jarvis • ${freeRes.engineLabel}"
+                            GeminiTurnResult.FinalText(freeRes.text, reetPluginCtx.usedPluginNames, emptyList())
+                        } else {
+                            try {
+                                PollinationsFreeClient.generateOpenRouterChat(
+                                    apiKey = stateSnapshot.openRouterApiKey,
+                                    modelName = stateSnapshot.openRouterModel,
+                                    systemPrompt = finalReetSys,
+                                    history = historyBeforeSend,
+                                    memoryContext = memoryContext,
+                                    userMessage = finalReetUser,
+                                    onModelAutoSwitched = { newModel ->
+                                        prefs.openRouterModel = newModel
+                                        _uiState.update {
+                                            it.copy(
+                                                openRouterModel = newModel,
+                                                statusBanner = "Jarvis model auto-switched to: $newModel",
+                                            )
+                                        }
+                                    },
+                                    onPartialText = streamCb,
+                                )
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                val freeRes = OpenSourceFreeClient.generateForRole(
+                                    role = FreeAgentRole.JARVIS,
+                                    systemPrompt = finalReetSys,
+                                    history = historyBeforeSend,
+                                    memoryContext = memoryContext,
+                                    userMessage = finalReetUser,
+                                    onPartialText = streamCb,
+                                )
+                                resolvedEngineNote = "Jarvis • ${freeRes.engineLabel}"
+                                GeminiTurnResult.FinalText(freeRes.text, reetPluginCtx.usedPluginNames, emptyList())
+                            }
+                        }
                     }
                     else -> {
-                        CloudHybridClient.generateWithPlugins(
-                            context = getApplication(),
-                            prefs = prefs,
-                            apiKey = stateSnapshot.geminiApiKey,
-                            modelName = stateSnapshot.geminiModel,
-                            systemPrompt = finalReetSys,
-                            history = historyBeforeSend,
-                            memoryContext = memoryContext,
-                            userMessage = finalReetUser,
-                            attachedImage = attachedImage,
-                            activeTools = activeTools,
-                            enableWebSearch = stateSnapshot.enableWebSearch,
-                            onModelAutoSwitched = { newModel ->
-                                prefs.geminiModel = newModel
-                                _uiState.update {
-                                    it.copy(
-                                        geminiModel = newModel,
-                                        statusBanner = "Reet model auto-switched to: $newModel",
-                                    )
-                                }
-                            },
-                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
-                        )
+                        try {
+                            CloudHybridClient.generateWithPlugins(
+                                context = getApplication(),
+                                prefs = prefs,
+                                apiKey = stateSnapshot.geminiApiKey,
+                                modelName = stateSnapshot.geminiModel,
+                                systemPrompt = finalReetSys,
+                                history = historyBeforeSend,
+                                memoryContext = memoryContext,
+                                userMessage = finalReetUser,
+                                attachedImage = attachedImage,
+                                activeTools = activeTools,
+                                enableWebSearch = stateSnapshot.enableWebSearch,
+                                onModelAutoSwitched = { newModel ->
+                                    prefs.geminiModel = newModel
+                                    _uiState.update {
+                                        it.copy(
+                                            geminiModel = newModel,
+                                            statusBanner = "Reet model auto-switched to: $newModel",
+                                        )
+                                    }
+                                },
+                                onPartialText = streamCb,
+                            )
+                        } catch (e: Exception) {
+                            if (e is CancellationException || attachedImage != null) throw e
+                            val freeRes = OpenSourceFreeClient.generateForRole(
+                                role = FreeAgentRole.REET,
+                                systemPrompt = finalReetSys,
+                                history = historyBeforeSend,
+                                memoryContext = memoryContext,
+                                userMessage = finalReetUser,
+                                onPartialText = streamCb,
+                            )
+                            resolvedEngineNote = "Reet • ${freeRes.engineLabel}"
+                            GeminiTurnResult.FinalText(freeRes.text, reetPluginCtx.usedPluginNames, emptyList())
+                        }
                     }
                 }
-                val finalModelLabel = when {
+                val finalModelLabel = resolvedEngineNote ?: when {
                     runsLocalSkillDirectly -> "Local Skill"
                     imagePrompt != null -> "Free Image AI"
-                    effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> "Free AI"
+                    effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> "Reet • Free Open AI"
                     effectiveSingleProvider == AiProviderMode.GROQ -> "Friday • ${prefs.groqModel}"
                     effectiveSingleProvider == AiProviderMode.OPENROUTER -> "Jarvis • ${prefs.openRouterModel}"
                     else -> "Reet • ${prefs.geminiModel}"
@@ -1689,6 +1740,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         CouncilBackend.GEMINI -> _uiState.update {
                             it.copy(geminiModel = newModel, statusBanner = "Reet model auto-switched to: $newModel")
                         }
+                        CouncilBackend.FREE_OPEN -> Unit
                     }
                 },
                 onCreateBubble = { _, _, _, initialBody ->

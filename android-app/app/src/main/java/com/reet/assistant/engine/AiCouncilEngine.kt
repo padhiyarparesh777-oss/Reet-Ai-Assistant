@@ -307,6 +307,7 @@ enum class CouncilBackend {
     GEMINI,
     GROQ,
     OPENROUTER,
+    FREE_OPEN,
     CUSTOM,
 }
 
@@ -330,6 +331,7 @@ object CouncilRosterBuilder {
         groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
         customProviders: List<CustomProviderRecord> = emptyList(),
         onlySquadEnabledCustom: Boolean = true,
+        includeBuiltInFreeAgents: Boolean = false,
     ): List<CouncilMember> {
         val list = mutableListOf<CouncilMember>()
 
@@ -345,6 +347,17 @@ object CouncilRosterBuilder {
                     modelId = cleanGemini,
                 )
             )
+        } else if (includeBuiltInFreeAgents) {
+            list.add(
+                CouncilMember(
+                    agentId = SquadAgentId.REET,
+                    displayName = SquadAgentId.REET.displayName,
+                    roleLabel = "Free Open AI",
+                    accentKey = SquadAgentId.REET.accentKey,
+                    backend = CouncilBackend.FREE_OPEN,
+                    modelId = FreeOpenEngine.POLLINATIONS_FAST.displayLabel,
+                )
+            )
         }
         if (groqKey.isNotBlank()) {
             val cleanGroq = groqModel.trim().ifBlank { AppPreferences.DEFAULT_GROQ_MODEL }
@@ -358,6 +371,17 @@ object CouncilRosterBuilder {
                     modelId = cleanGroq,
                 )
             )
+        } else if (includeBuiltInFreeAgents) {
+            list.add(
+                CouncilMember(
+                    agentId = SquadAgentId.FRIDAY,
+                    displayName = SquadAgentId.FRIDAY.displayName,
+                    roleLabel = "Llama 3.2 Free",
+                    accentKey = SquadAgentId.FRIDAY.accentKey,
+                    backend = CouncilBackend.FREE_OPEN,
+                    modelId = FreeOpenEngine.LLAMA_3_2_3B.displayLabel,
+                )
+            )
         }
         if (openRouterKey.isNotBlank()) {
             val cleanOr = openRouterModel.trim().ifBlank { AppPreferences.DEFAULT_OPENROUTER_MODEL }
@@ -369,6 +393,17 @@ object CouncilRosterBuilder {
                     accentKey = SquadAgentId.JARVIS.accentKey,
                     backend = CouncilBackend.OPENROUTER,
                     modelId = cleanOr,
+                )
+            )
+        } else if (includeBuiltInFreeAgents) {
+            list.add(
+                CouncilMember(
+                    agentId = SquadAgentId.JARVIS,
+                    displayName = SquadAgentId.JARVIS.displayName,
+                    roleLabel = "DeepSeek V4 Free",
+                    accentKey = SquadAgentId.JARVIS.accentKey,
+                    backend = CouncilBackend.FREE_OPEN,
+                    modelId = FreeOpenEngine.DEEPSEEK_QWEN35_MAIN.displayLabel,
                 )
             )
         }
@@ -457,6 +492,7 @@ object AiCouncilEngine {
             groqModel = groqModel,
             customProviders = customProviders,
             onlySquadEnabledCustom = (kind != SquadTurnKind.NAMED_DIRECT),
+            includeBuiltInFreeAgents = true,
         )
 
         val targetOrder = if (requestedTargets.isNotEmpty()) requestedTargets else SquadAgentId.CORE_AGENTS
@@ -478,14 +514,11 @@ object AiCouncilEngine {
                 }
             }
         }
-        val missingCheckTargets = if (kind == SquadTurnKind.NAMED_DIRECT) targetOrder else SquadAgentId.CORE_AGENTS
-        val missingHints = CouncilRosterBuilder.missingHintsForTargets(
-            requestedTargets = missingCheckTargets,
-            geminiKey = geminiKey,
-            groqKey = groqKey,
-            openRouterKey = openRouterKey,
-            customProviders = customProviders,
-        )
+        val missingHints = if (targetOrder == listOf(SquadAgentId.CUSTOM) && activeMembers.isEmpty()) {
+            listOf(SquadAgentId.CUSTOM.missingKeyHint)
+        } else {
+            emptyList()
+        }
 
         require(activeMembers.isNotEmpty()) {
             "Requested AI active nahi hai. Pehle key paste karein:\n• ${missingHints.joinToString("\n• ")}"
@@ -791,60 +824,112 @@ object AiCouncilEngine {
             userPrompt
         }
 
+        val freeRole = when (member.agentId) {
+            SquadAgentId.JARVIS -> FreeAgentRole.JARVIS
+            SquadAgentId.FRIDAY -> FreeAgentRole.FRIDAY
+            else -> FreeAgentRole.REET
+        }
+
         return when (member.backend) {
-            CouncilBackend.GEMINI -> {
-                val res = CloudHybridClient.generateWithPlugins(
-                    context = context,
-                    prefs = prefs,
-                    apiKey = geminiKey,
-                    modelName = member.modelId,
+            CouncilBackend.FREE_OPEN -> {
+                OpenSourceFreeClient.generateForRole(
+                    role = freeRole,
                     systemPrompt = finalSystem,
                     history = history,
                     memoryContext = memoryContext,
                     userMessage = finalUserPrompt,
-                    attachedImage = null,
-                    activeTools = emptyList(),
-                    enableWebSearch = false,
-                    onModelAutoSwitched = { newModel ->
-                        prefs.geminiModel = newModel
-                        onModelAutoSwitched?.invoke(CouncilBackend.GEMINI, newModel, null)
-                    },
                     onPartialText = onPartial,
-                )
-                when (res) {
-                    is GeminiTurnResult.FinalText -> res.text
-                    is GeminiTurnResult.NeedsConfirmation -> res.pendingAction.summary
+                ).text
+            }
+            CouncilBackend.GEMINI -> {
+                try {
+                    val res = CloudHybridClient.generateWithPlugins(
+                        context = context,
+                        prefs = prefs,
+                        apiKey = geminiKey,
+                        modelName = member.modelId,
+                        systemPrompt = finalSystem,
+                        history = history,
+                        memoryContext = memoryContext,
+                        userMessage = finalUserPrompt,
+                        attachedImage = null,
+                        activeTools = emptyList(),
+                        enableWebSearch = false,
+                        onModelAutoSwitched = { newModel ->
+                            prefs.geminiModel = newModel
+                            onModelAutoSwitched?.invoke(CouncilBackend.GEMINI, newModel, null)
+                        },
+                        onPartialText = onPartial,
+                    )
+                    when (res) {
+                        is GeminiTurnResult.FinalText -> res.text
+                        is GeminiTurnResult.NeedsConfirmation -> res.pendingAction.summary
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    OpenSourceFreeClient.generateForRole(
+                        role = freeRole,
+                        systemPrompt = finalSystem,
+                        history = history,
+                        memoryContext = memoryContext,
+                        userMessage = finalUserPrompt,
+                        onPartialText = onPartial,
+                    ).text
                 }
             }
             CouncilBackend.GROQ -> {
-                PollinationsFreeClient.generateGroqChat(
-                    apiKey = groqKey,
-                    modelName = member.modelId,
-                    systemPrompt = finalSystem,
-                    history = history,
-                    memoryContext = memoryContext,
-                    userMessage = finalUserPrompt,
-                    onModelAutoSwitched = { newModel ->
-                        prefs.groqModel = newModel
-                        onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel, null)
-                    },
-                    onPartialText = onPartial,
-                ).text
+                try {
+                    PollinationsFreeClient.generateGroqChat(
+                        apiKey = groqKey,
+                        modelName = member.modelId,
+                        systemPrompt = finalSystem,
+                        history = history,
+                        memoryContext = memoryContext,
+                        userMessage = finalUserPrompt,
+                        onModelAutoSwitched = { newModel ->
+                            prefs.groqModel = newModel
+                            onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel, null)
+                        },
+                        onPartialText = onPartial,
+                    ).text
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    OpenSourceFreeClient.generateForRole(
+                        role = freeRole,
+                        systemPrompt = finalSystem,
+                        history = history,
+                        memoryContext = memoryContext,
+                        userMessage = finalUserPrompt,
+                        onPartialText = onPartial,
+                    ).text
+                }
             }
             CouncilBackend.OPENROUTER -> {
-                PollinationsFreeClient.generateOpenRouterChat(
-                    apiKey = openRouterKey,
-                    modelName = member.modelId,
-                    systemPrompt = finalSystem,
-                    history = history,
-                    memoryContext = memoryContext,
-                    userMessage = finalUserPrompt,
-                    onModelAutoSwitched = { newModel ->
-                        prefs.openRouterModel = newModel
-                        onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel, null)
-                    },
-                    onPartialText = onPartial,
-                ).text
+                try {
+                    PollinationsFreeClient.generateOpenRouterChat(
+                        apiKey = openRouterKey,
+                        modelName = member.modelId,
+                        systemPrompt = finalSystem,
+                        history = history,
+                        memoryContext = memoryContext,
+                        userMessage = finalUserPrompt,
+                        onModelAutoSwitched = { newModel ->
+                            prefs.openRouterModel = newModel
+                            onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel, null)
+                        },
+                        onPartialText = onPartial,
+                    ).text
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    OpenSourceFreeClient.generateForRole(
+                        role = freeRole,
+                        systemPrompt = finalSystem,
+                        history = history,
+                        memoryContext = memoryContext,
+                        userMessage = finalUserPrompt,
+                        onPartialText = onPartial,
+                    ).text
+                }
             }
             CouncilBackend.CUSTOM -> {
                 val cfg = requireNotNull(member.customConfig) { "Custom provider configuration missing." }

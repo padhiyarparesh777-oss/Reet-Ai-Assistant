@@ -8,9 +8,13 @@ import com.reet.assistant.engine.CouncilBackend
 import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.CouncilRosterBuilder
 import com.reet.assistant.engine.CustomProviderUrlHelper
+import com.reet.assistant.engine.FreeAgentRole
+import com.reet.assistant.engine.FreeOpenEngine
 import com.reet.assistant.engine.GeminiModelCatalog
+import com.reet.assistant.engine.GradioSseParser
 import com.reet.assistant.engine.OpenAiModelCatalog
 import com.reet.assistant.engine.OpenAiSseParser
+import com.reet.assistant.engine.OpenSourceFreeClient
 import com.reet.assistant.engine.SquadAgentId
 import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.SquadRequestRouter
@@ -381,5 +385,55 @@ class AiCouncilTest {
         assertEquals("Hello Tittu", parsed.cleanBody)
         assertEquals("[Friday]: Hello Tittu", CouncilMessageParser.formatForHistory(tagged))
         assertEquals("Plain message", CouncilMessageParser.formatForHistory("Plain message"))
+    }
+
+    @Test
+    fun parsesGradioSseOutputsAndCascadeRolesForZeroKeyFreeSquad() {
+        assertEquals("ev-987", GradioSseParser.extractEventId("""{"event_id":"ev-987"}"""))
+
+        val deepSeekChatbotData = """[[{"role":"assistant","content":"<think>check</think>\n2+2=4"}],null]"""
+        assertEquals("2+2=4", GradioSseParser.extractTextFromDataJson(deepSeekChatbotData))
+
+        val multiTurnChatbotData = """[[{"role":"user","content":"hi"},{"role":"assistant","content":"Hello Tittu!"}],null]"""
+        assertEquals("Hello Tittu!", GradioSseParser.extractTextFromDataJson(multiTurnChatbotData))
+
+        val llamaGenerateData = """["Llama 3.2 ready!",null]"""
+        assertEquals("Llama 3.2 ready!", GradioSseParser.extractTextFromDataJson(llamaGenerateData))
+
+        val gemma4DictData = """[{"reasoning":"","content":"Gemma 4 online"}]"""
+        assertEquals("Gemma 4 online", GradioSseParser.extractTextFromDataJson(gemma4DictData))
+
+        assertEquals("ZeroGPU worker busy", GradioSseParser.extractErrorFromDataJson("null"))
+        assertEquals("Quota exceeded", GradioSseParser.extractErrorFromDataJson("""{"error":"Quota exceeded"}"""))
+
+        val jarvisCascade = OpenSourceFreeClient.cascadeOrderForRole(FreeAgentRole.JARVIS, pollinationsCoolingDown = false)
+        assertEquals(FreeOpenEngine.DEEPSEEK_QWEN35_MAIN, jarvisCascade[0])
+        assertEquals(FreeOpenEngine.DEEPSEEK_QWEN35_MIRROR, jarvisCascade[1])
+
+        val fridayCascade = OpenSourceFreeClient.cascadeOrderForRole(FreeAgentRole.FRIDAY, pollinationsCoolingDown = false)
+        assertEquals(FreeOpenEngine.LLAMA_3_2_3B, fridayCascade[0])
+
+        val reetReadyCascade = OpenSourceFreeClient.cascadeOrderForRole(FreeAgentRole.REET, pollinationsCoolingDown = false)
+        assertEquals(FreeOpenEngine.POLLINATIONS_FAST, reetReadyCascade[0])
+        val reetCooldownCascade = OpenSourceFreeClient.cascadeOrderForRole(FreeAgentRole.REET, pollinationsCoolingDown = true)
+        assertFalse(reetCooldownCascade.any { it.isPollinations })
+        assertEquals(FreeOpenEngine.GEMMA_4_E4B, reetCooldownCascade[0])
+
+        val zeroKeySquad = CouncilRosterBuilder.buildMembers(
+            geminiKey = "",
+            geminiModel = AppPreferences.DEFAULT_GEMINI_MODEL,
+            groqKey = "",
+            openRouterKey = "",
+            includeBuiltInFreeAgents = true,
+        )
+        assertEquals(3, zeroKeySquad.size)
+        assertEquals(SquadAgentId.REET, zeroKeySquad[0].agentId)
+        assertEquals(CouncilBackend.FREE_OPEN, zeroKeySquad[0].backend)
+        assertEquals(SquadAgentId.FRIDAY, zeroKeySquad[1].agentId)
+        assertEquals(CouncilBackend.FREE_OPEN, zeroKeySquad[1].backend)
+        assertEquals("Llama 3.2 Free", zeroKeySquad[1].roleLabel)
+        assertEquals(SquadAgentId.JARVIS, zeroKeySquad[2].agentId)
+        assertEquals(CouncilBackend.FREE_OPEN, zeroKeySquad[2].backend)
+        assertEquals("DeepSeek V4 Free", zeroKeySquad[2].roleLabel)
     }
 }

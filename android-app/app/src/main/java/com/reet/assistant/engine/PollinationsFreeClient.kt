@@ -2,7 +2,10 @@ package com.reet.assistant.engine
 
 import com.reet.assistant.data.ChatMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,7 +100,7 @@ internal object OpenAiSseParser {
         return topContent?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    private class MiniJson(private val src: String) {
+    internal class MiniJson(private val src: String) {
         private var pos = 0
 
         companion object {
@@ -342,6 +345,22 @@ object PollinationsFreeClient {
     const val DEFAULT_FREE_MODEL = "openai-fast"
     const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
     const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+    private const val POLLINATIONS_COOLDOWN_MS = 46_000L
+    private val pollinationsMutex = Mutex()
+
+    @Volatile
+    private var pollinationsBlockedUntilMs: Long = 0L
+
+    fun isPollinationsCoolingDown(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs < pollinationsBlockedUntilMs
+
+    fun pollinationsCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long =
+        (pollinationsBlockedUntilMs - nowMs).coerceAtLeast(0L)
+
+    fun parseRetryAfterSeconds(rawBody: String): Long? {
+        val m = Regex("""retry\s+after\s+(\d+)\s*s""", RegexOption.IGNORE_CASE).find(rawBody)
+        return m?.groupValues?.getOrNull(1)?.toLongOrNull()
+    }
 
     suspend fun fetchAvailableGroqModels(apiKey: String): List<String> {
         val cleanKey = apiKey.trim()
@@ -391,18 +410,54 @@ object PollinationsFreeClient {
         memoryContext: String,
         userMessage: String,
         onPartialText: (suspend (String) -> Unit)? = null,
-    ): GeminiTurnResult.FinalText = streamOpenAiChat(
-        endpointUrl = POLLINATIONS_ENDPOINT_URL,
-        modelName = DEFAULT_FREE_MODEL,
-        apiKey = null,
-        includePrivateFlag = true,
-        providerLabel = "Free AI",
-        systemPrompt = systemPrompt,
-        history = history,
-        memoryContext = memoryContext,
-        userMessage = userMessage,
-        onPartialText = onPartialText,
-    )
+    ): GeminiTurnResult.FinalText = pollinationsMutex.withLock {
+        val result = streamOpenAiChat(
+            endpointUrl = POLLINATIONS_ENDPOINT_URL,
+            modelName = DEFAULT_FREE_MODEL,
+            apiKey = null,
+            includePrivateFlag = true,
+            providerLabel = "Free AI",
+            systemPrompt = systemPrompt,
+            history = history,
+            memoryContext = memoryContext,
+            userMessage = userMessage,
+            onPartialText = onPartialText,
+        )
+        pollinationsBlockedUntilMs = System.currentTimeMillis() + POLLINATIONS_COOLDOWN_MS
+        result
+    }
+
+    suspend fun generateStreamingChatWaitingCooldown(
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        memoryContext: String,
+        userMessage: String,
+        maxWaitMs: Long = 49_000L,
+        onPartialText: (suspend (String) -> Unit)? = null,
+    ): GeminiTurnResult.FinalText = pollinationsMutex.withLock {
+        val remaining = pollinationsCooldownRemainingMs()
+        if (remaining > 0L) {
+            if (remaining > maxWaitMs) {
+                throw IllegalStateException("Free AI cooldown ${(remaining / 1000L) + 1}s remaining")
+            }
+            onPartialText?.invoke("Waiting ${(remaining / 1000L) + 1}s for free rate limit...")
+            delay(remaining + 450L)
+        }
+        val result = streamOpenAiChat(
+            endpointUrl = POLLINATIONS_ENDPOINT_URL,
+            modelName = DEFAULT_FREE_MODEL,
+            apiKey = null,
+            includePrivateFlag = true,
+            providerLabel = "Free AI",
+            systemPrompt = systemPrompt,
+            history = history,
+            memoryContext = memoryContext,
+            userMessage = userMessage,
+            onPartialText = onPartialText,
+        )
+        pollinationsBlockedUntilMs = System.currentTimeMillis() + POLLINATIONS_COOLDOWN_MS
+        result
+    }
 
     suspend fun generateGroqChat(
         apiKey: String,
@@ -664,6 +719,10 @@ object PollinationsFreeClient {
                     ?: conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: ""
                 val msg = OpenAiSseParser.parseRateLimitMessage(errText, code, providerLabel)
+                if (endpointUrl == POLLINATIONS_ENDPOINT_URL && (code == 402 || code == 429)) {
+                    val waitSec = parseRetryAfterSeconds(errText)?.coerceIn(5L, 90L) ?: 46L
+                    pollinationsBlockedUntilMs = System.currentTimeMillis() + (waitSec * 1000L)
+                }
                 if (code == 404 ||
                     errText.contains("model_not_found", ignoreCase = true) ||
                     errText.contains("does not exist or you do not have access", ignoreCase = true)

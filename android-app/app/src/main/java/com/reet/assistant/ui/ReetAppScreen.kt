@@ -640,7 +640,7 @@ private fun GlassTopHeader(
                             state.isTemporaryChat -> MaterialTheme.colorScheme.secondary
                             state.isGenerating -> Color(0xFF38BDF8)
                             state.wakeWordEnabled && state.wakeWordServiceRunning -> Color(0xFF10B981)
-                            state.isGeminiReady || state.isGroqReady || state.isJarvisReady || state.isCustomProviderReady -> MaterialTheme.colorScheme.primary
+                            state.isAiReady -> MaterialTheme.colorScheme.primary
                             else -> Color(0xFFF59E0B)
                         }
                     )
@@ -1022,9 +1022,9 @@ private fun ChatView(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val heroAgents = buildList {
-                            add(Triple(SquadChipMode.REET, state.isGeminiReady, SquadChipMode.REET.label))
-                            add(Triple(SquadChipMode.FRIDAY, state.isGroqReady, SquadChipMode.FRIDAY.label))
-                            add(Triple(SquadChipMode.JARVIS, state.isJarvisReady, SquadChipMode.JARVIS.label))
+                            add(Triple(SquadChipMode.REET, true, SquadChipMode.REET.label))
+                            add(Triple(SquadChipMode.FRIDAY, true, SquadChipMode.FRIDAY.label))
+                            add(Triple(SquadChipMode.JARVIS, true, SquadChipMode.JARVIS.label))
                             state.activeCustomProvider?.let { custom ->
                                 add(Triple(SquadChipMode.CUSTOM, true, custom.name.take(12)))
                             }
@@ -1417,18 +1417,13 @@ private fun ChatView(
                     chip.label
                 }
                 val ready = when (chip) {
-                    SquadChipMode.REET -> state.isGeminiReady
-                    SquadChipMode.FRIDAY -> state.isGroqReady
-                    SquadChipMode.JARVIS -> state.isJarvisReady
-                    SquadChipMode.CUSTOM -> state.isCustomProviderReady
-                    SquadChipMode.ALL -> state.isGeminiReady || state.isGroqReady || state.isJarvisReady || state.isCustomProviderReady
-                    SquadChipMode.DISCUSS -> listOf(
-                        state.isGeminiReady,
-                        state.isGroqReady,
-                        state.isJarvisReady,
-                        state.customProviders.any { it.includeInSquad },
-                    ).count { it } >= 2
+                    SquadChipMode.REET,
+                    SquadChipMode.FRIDAY,
+                    SquadChipMode.JARVIS,
+                    SquadChipMode.ALL,
+                    SquadChipMode.DISCUSS,
                     SquadChipMode.AUTO -> true
+                    SquadChipMode.CUSTOM -> state.isCustomProviderReady
                 }
                 WaterDropButton(
                     onClick = { onSelectSquadChip(chip) },
@@ -1527,9 +1522,9 @@ private fun ChatView(
                             if (input.isEmpty()) {
                                 val placeholderText = when (state.activeSquadChip) {
                                     SquadChipMode.AUTO -> "Ask Reet, Friday or Jarvis..."
-                                    SquadChipMode.REET -> "Ask Reet (Gemini)..."
-                                    SquadChipMode.FRIDAY -> "Ask Friday (Groq)..."
-                                    SquadChipMode.JARVIS -> "Ask Jarvis (OpenRouter Free)..."
+                                    SquadChipMode.REET -> if (state.isGeminiReady) "Ask Reet (Gemini)..." else "Ask Reet (Free Open AI)..."
+                                    SquadChipMode.FRIDAY -> if (state.isGroqReady) "Ask Friday (Groq)..." else "Ask Friday (Llama 3.2 Free)..."
+                                    SquadChipMode.JARVIS -> if (state.isJarvisReady) "Ask Jarvis (OpenRouter Free)..." else "Ask Jarvis (DeepSeek V4 Free)..."
                                     SquadChipMode.CUSTOM -> "Ask ${state.activeCustomProvider?.name ?: "Custom Link"}..."
                                     SquadChipMode.ALL -> "All jawab do..."
                                     SquadChipMode.DISCUSS -> "Apas main discuss karke jawab do..."

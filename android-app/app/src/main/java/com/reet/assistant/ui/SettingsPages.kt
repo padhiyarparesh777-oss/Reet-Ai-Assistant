@@ -519,31 +519,31 @@ private fun SettingsListOverview(
 
         ObsidianGroupedSection(title = "AI Models & Squad") {
             ObsidianListRow(
-                title = "Reet • Gemini AI",
-                subtitle = if (state.isGeminiReady) state.geminiModel else "Add Gemini key (Google AI Studio)",
+                title = "Reet • Free AI / Gemini",
+                subtitle = if (state.isGeminiReady) "Gemini • ${state.geminiModel}" else "Free Open AI Active • Optional Gemini Key",
                 icon = SettingsPage.MODEL_REET.icon,
                 iconTint = SettingsPage.MODEL_REET.tint,
-                badgeText = if (state.isGeminiReady) "Ready" else "Setup",
-                badgeColor = if (state.isGeminiReady) Color(0xFF10B981) else Color(0xFFF59E0B),
+                badgeText = if (state.isGeminiReady) "Gemini" else "Free",
+                badgeColor = Color(0xFF10B981),
                 showDividerAfter = true,
                 onClick = { onSelectPage(SettingsPage.MODEL_REET) },
             )
             ObsidianListRow(
-                title = "Friday • Groq AI",
-                subtitle = if (state.isGroqReady) state.groqModel else "Fast 0.5s Groq key (gsk_...)",
+                title = "Friday • Llama 3.2 / Groq",
+                subtitle = if (state.isGroqReady) "Groq • ${state.groqModel}" else "Llama 3.2 Free Active • Optional Groq Key",
                 icon = SettingsPage.MODEL_FRIDAY.icon,
                 iconTint = SettingsPage.MODEL_FRIDAY.tint,
-                badgeText = if (state.isGroqReady) "Ready" else null,
+                badgeText = if (state.isGroqReady) "Groq" else "Free",
                 badgeColor = Color(0xFF10B981),
                 showDividerAfter = true,
                 onClick = { onSelectPage(SettingsPage.MODEL_FRIDAY) },
             )
             ObsidianListRow(
-                title = "Jarvis • OpenRouter Free",
-                subtitle = if (state.isJarvisReady) state.openRouterModel else "Add free OpenRouter key (sk-or-v1-...)",
+                title = "Jarvis • DeepSeek / OpenRouter",
+                subtitle = if (state.isJarvisReady) "OpenRouter • ${state.openRouterModel}" else "DeepSeek V4 Free Active • Optional Key",
                 icon = SettingsPage.MODEL_JARVIS.icon,
                 iconTint = SettingsPage.MODEL_JARVIS.tint,
-                badgeText = if (state.isJarvisReady) "Ready" else null,
+                badgeText = if (state.isJarvisReady) "OR Key" else "Free",
                 badgeColor = Color(0xFF10B981),
                 showDividerAfter = true,
                 onClick = { onSelectPage(SettingsPage.MODEL_JARVIS) },
