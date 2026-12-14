@@ -56,4 +56,24 @@ class WakeWordMatcherTest {
         assertNotNull(phonetic)
         assertEquals("check my battery", phonetic?.trailingCommand)
     }
+
+    @Test
+    fun ignoresPhoneticAliasWhenFollowedByOrdinaryWords() {
+        // "hello read" is a phonetic alias for "hello reet", but "read the news" is
+        // normal speech and must not trigger wake word.
+        assertNull(
+            WakeWordMatcher.match(
+                "Hey read the news",
+                AppPreferences.DEFAULT_WAKE_PHRASES,
+                smartPhonetic = true,
+            )
+        )
+        assertNull(
+            WakeWordMatcher.match(
+                "Hello read a book for me",
+                AppPreferences.DEFAULT_WAKE_PHRASES,
+                smartPhonetic = true,
+            )
+        )
+    }
 }

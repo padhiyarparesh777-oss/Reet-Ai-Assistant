@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.reet.assistant.data.ReetDatabase
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -132,6 +133,27 @@ object ReminderScheduler {
         if (pending != null) {
             alarmManager.cancel(pending)
             pending.cancel()
+        }
+    }
+
+    fun rescheduleAll(context: Context) {
+        val db = ReetDatabase(context)
+        try {
+            val now = System.currentTimeMillis()
+            db.listTasks(includeDone = false)
+                .asSequence()
+                .filter { !it.isDone && it.dueAt != null && it.dueAt > now }
+                .forEach { task ->
+                    scheduleReminder(
+                        context = context,
+                        taskId = task.id,
+                        title = task.title,
+                        notes = task.notes,
+                        triggerAtMillis = task.dueAt!!,
+                    )
+                }
+        } finally {
+            db.close()
         }
     }
 }

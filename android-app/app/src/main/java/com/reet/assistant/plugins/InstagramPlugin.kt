@@ -14,22 +14,22 @@ object InstagramPlugin {
 
     suspend fun getProfile(accountId: String, accessToken: String): String {
         validateCredentials(accountId, accessToken)
-        val url = "$GRAPH_BASE/${enc(accountId)}?fields=id,username,name,biography,followers_count,follows_count,media_count&access_token=${enc(accessToken)}"
-        return httpRequest("GET", url)
+        val url = "$GRAPH_BASE/${enc(accountId)}?fields=id,username,name,biography,followers_count,follows_count,media_count"
+        return httpRequest("GET", url, accessToken = accessToken)
     }
 
     suspend fun listMedia(accountId: String, accessToken: String, limit: Int): String {
         validateCredentials(accountId, accessToken)
         val safeLimit = limit.coerceIn(1, 10)
-        val url = "$GRAPH_BASE/${enc(accountId)}/media?fields=id,caption,media_type,timestamp,like_count,comments_count,permalink&limit=$safeLimit&access_token=${enc(accessToken)}"
-        return httpRequest("GET", url)
+        val url = "$GRAPH_BASE/${enc(accountId)}/media?fields=id,caption,media_type,timestamp,like_count,comments_count,permalink&limit=$safeLimit"
+        return httpRequest("GET", url, accessToken = accessToken)
     }
 
     suspend fun getComments(mediaId: String, accessToken: String): String {
         require(mediaId.isNotBlank()) { "media_id is required." }
         require(accessToken.isNotBlank()) { "Instagram Graph Access Token is missing in Plugins tab." }
-        val url = "$GRAPH_BASE/${enc(mediaId)}/comments?fields=id,text,username,timestamp&access_token=${enc(accessToken)}"
-        return httpRequest("GET", url)
+        val url = "$GRAPH_BASE/${enc(mediaId)}/comments?fields=id,text,username,timestamp"
+        return httpRequest("GET", url, accessToken = accessToken)
     }
 
     suspend fun replyToComment(commentId: String, message: String, accessToken: String): String {
@@ -37,8 +37,8 @@ object InstagramPlugin {
         require(message.isNotBlank()) { "Reply message cannot be empty." }
         require(accessToken.isNotBlank()) { "Instagram Graph Access Token is missing in Plugins tab." }
         val url = "$GRAPH_BASE/${enc(commentId)}/replies"
-        val body = "message=${enc(message)}&access_token=${enc(accessToken)}"
-        return httpRequest("POST", url, body)
+        val body = "message=${enc(message)}"
+        return httpRequest("POST", url, body, accessToken)
     }
 
     suspend fun publishImagePost(
@@ -51,16 +51,16 @@ object InstagramPlugin {
         require(imageUrl.startsWith("https://")) { "image_url must be a public https:// image URL." }
 
         val createUrl = "$GRAPH_BASE/${enc(accountId)}/media"
-        val createBody = "image_url=${enc(imageUrl)}&caption=${enc(caption)}&access_token=${enc(accessToken)}"
-        val containerJson = JSONObject(httpRequest("POST", createUrl, createBody))
+        val createBody = "image_url=${enc(imageUrl)}&caption=${enc(caption)}"
+        val containerJson = JSONObject(httpRequest("POST", createUrl, createBody, accessToken))
         val creationId = containerJson.optString("id")
         if (creationId.isBlank()) {
             throw IllegalStateException("Instagram did not return a media container id: $containerJson")
         }
 
         val publishUrl = "$GRAPH_BASE/${enc(accountId)}/media_publish"
-        val publishBody = "creation_id=${enc(creationId)}&access_token=${enc(accessToken)}"
-        return httpRequest("POST", publishUrl, publishBody)
+        val publishBody = "creation_id=${enc(creationId)}"
+        return httpRequest("POST", publishUrl, publishBody, accessToken)
     }
 
     fun shareCaptionDraft(context: Context, caption: String): String {
@@ -84,12 +84,20 @@ object InstagramPlugin {
 
     private fun enc(value: String): String = URLEncoder.encode(value.trim(), "UTF-8")
 
-    private suspend fun httpRequest(method: String, url: String, formBody: String? = null): String =
+    private suspend fun httpRequest(
+        method: String,
+        url: String,
+        formBody: String? = null,
+        accessToken: String? = null,
+    ): String =
         withContext(Dispatchers.IO) {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 20_000
                 readTimeout = 30_000
+                if (!accessToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${accessToken.trim()}")
+                }
                 if (formBody != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")

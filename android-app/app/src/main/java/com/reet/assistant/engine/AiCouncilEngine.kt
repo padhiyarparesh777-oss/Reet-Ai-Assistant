@@ -35,6 +35,12 @@ object ApiKeyPasteDetector {
         "lagao", "laga", "set", "save", "paste", "api", "key", "keys", "token", "gemini", "groq",
         "openrouter", "github", "git", "reet", "friday", "jarvis", "hai", "aur", "and", "or",
         "ya", "here", "is", "are", "my", "the", "for", "please", "plz", "ok", "free",
+        "naya", "nayi", "naye", "new", "yeh", "this", "that", "use", "using", "karna", "dena",
+    )
+
+    private val QUESTION_WORDS = setOf(
+        "why", "how", "what", "when", "where", "which", "who",
+        "kaise", "kya", "kyun", "kahan", "kab", "kaun",
     )
 
     fun inspect(rawInput: String): DetectedApiKeys {
@@ -61,12 +67,13 @@ object ApiKeyPasteDetector {
             .split(Regex("""\s+"""))
             .filter { it.isNotBlank() && it !in ALLOWED_FILLER_WORDS }
 
+        val looksLikeQuestion = text.contains('?') || leftoverTokens.any { it in QUESTION_WORDS }
         return DetectedApiKeys(
             geminiKey = geminiMatch,
             groqKey = groqMatch,
             openRouterKey = openRouterMatch,
             githubToken = githubMatch,
-            shouldInterceptMessage = leftoverTokens.isEmpty(),
+            shouldInterceptMessage = leftoverTokens.isEmpty() || !looksLikeQuestion,
         )
     }
 
@@ -512,6 +519,10 @@ object CouncilRosterBuilder {
     }
 }
 
+class SquadPendingConfirmationException(
+    val result: GeminiTurnResult.NeedsConfirmation,
+) : RuntimeException(result.pendingAction.summary)
+
 object AiCouncilEngine {
     data class SquadTurnResult(
         val finalReplyText: String,
@@ -544,6 +555,7 @@ object AiCouncilEngine {
         memoryContext: String,
         userQuestion: String,
         onModelAutoSwitched: ((CouncilBackend, String, String?) -> Unit)? = null,
+        onNeedsConfirmation: (suspend (GeminiTurnResult.NeedsConfirmation, Long, Long, CouncilMember) -> Unit)? = null,
         onCreateBubble: suspend (speaker: String, stage: String, accentKey: String, initialBody: String) -> Long,
         onUpdateBubble: suspend (msgId: Long, formattedContent: String) -> Unit,
         onFinalizeBubble: suspend (msgId: Long, formattedContent: String, meta: String) -> Unit,
@@ -660,6 +672,9 @@ object AiCouncilEngine {
                             aiPlugins = aiPlugins,
                             activeTools = activeTools,
                             onModelAutoSwitched = onModelAutoSwitched,
+                            onNeedsConfirmation = { pending ->
+                                onNeedsConfirmation?.invoke(pending, msgId, t0, member)
+                            },
                         ) { partial ->
                             val now = System.currentTimeMillis()
                             if (now - lastPush >= 65L) {
@@ -671,6 +686,8 @@ object AiCouncilEngine {
                             }
                         }
                     } ?: "(${member.displayName} timed out — continuing with active teammates)"
+                } catch (e: SquadPendingConfirmationException) {
+                    throw e
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     "(Error from ${member.displayName}: ${e.message ?: "Request failed"})"
@@ -747,6 +764,9 @@ object AiCouncilEngine {
                     userPrompt = debatePrompt,
                     activeTools = activeTools.filter { it.name != "ask_teammate" },
                     onModelAutoSwitched = onModelAutoSwitched,
+                    onNeedsConfirmation = { pending ->
+                        onNeedsConfirmation?.invoke(pending, debateMsgId, tDebate, debater)
+                    },
                 ) { partial ->
                     val now = System.currentTimeMillis()
                     if (now - lastDebatePush >= 55L) {
@@ -758,6 +778,8 @@ object AiCouncilEngine {
                     }
                 }
             } ?: "Discussion continuing with next teammate."
+        } catch (e: SquadPendingConfirmationException) {
+            throw e
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             "Team discussion note: ${e.message ?: "Error"}"
@@ -817,6 +839,9 @@ object AiCouncilEngine {
                         userPrompt = r2Prompt,
                         activeTools = activeTools.filter { it.name != "ask_teammate" },
                         onModelAutoSwitched = onModelAutoSwitched,
+                        onNeedsConfirmation = { pending ->
+                            onNeedsConfirmation?.invoke(pending, r2MsgId, tR2, responder)
+                        },
                     ) { partial ->
                         val now = System.currentTimeMillis()
                         if (now - lastR2Push >= 55L) {
@@ -828,6 +853,8 @@ object AiCouncilEngine {
                         }
                     }
                 } ?: "(Skipped timeout)"
+            } catch (e: SquadPendingConfirmationException) {
+                throw e
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 "Reply note: ${e.message ?: "Error"}"
@@ -893,6 +920,9 @@ object AiCouncilEngine {
                     userPrompt = consensusPrompt,
                     activeTools = activeTools.filter { it.name != "ask_teammate" },
                     onModelAutoSwitched = onModelAutoSwitched,
+                    onNeedsConfirmation = { pending ->
+                        onNeedsConfirmation?.invoke(pending, consensusMsgId, tCons, chair)
+                    },
                 ) { partial ->
                     val now = System.currentTimeMillis()
                     if (now - lastConsPush >= 55L) {
@@ -904,6 +934,8 @@ object AiCouncilEngine {
                     }
                 }
             } ?: parallelAnswers.firstOrNull()?.third.orEmpty().ifBlank { "(Timed out)" }
+        } catch (e: SquadPendingConfirmationException) {
+            throw e
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             "Summary fallback: ${parallelAnswers.firstOrNull()?.third ?: e.message}"
@@ -970,6 +1002,7 @@ object AiCouncilEngine {
         aiPlugins: List<AiPluginRecord> = emptyList(),
         activeTools: List<PluginToolSpec> = emptyList(),
         onModelAutoSwitched: ((CouncilBackend, String, String?) -> Unit)? = null,
+        onNeedsConfirmation: (suspend (GeminiTurnResult.NeedsConfirmation) -> Unit)? = null,
         onPartial: suspend (String) -> Unit,
     ): String {
         val pluginCtx = if (aiPlugins.isNotEmpty()) {
@@ -1084,8 +1117,13 @@ object AiCouncilEngine {
                         )
                         when (res) {
                             is GeminiTurnResult.FinalText -> res.text
-                            is GeminiTurnResult.NeedsConfirmation -> res.pendingAction.summary
+                            is GeminiTurnResult.NeedsConfirmation -> {
+                                onNeedsConfirmation?.invoke(res)
+                                throw SquadPendingConfirmationException(res)
+                            }
                         }
+                    } catch (e: SquadPendingConfirmationException) {
+                        throw e
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         fallbackToGroqOrFree()

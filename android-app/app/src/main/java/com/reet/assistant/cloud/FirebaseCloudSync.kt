@@ -127,9 +127,15 @@ object FirebaseCloudSync {
         return FirebaseConfigParser.stableDocId("exp", "$createdAt|$amount|${category.trim()}")
     }
 
-    private fun sessionDocId(createdAt: Long): String = "ses_$createdAt"
+    // Include stable identity material to avoid collisions when multiple records share a timestamp.
+    // Deterministic for the same record so re-sync/restore updates the same doc.
+    private fun sessionDocId(createdAt: Long, title: String): String {
+        return FirebaseConfigParser.stableDocId("ses", "$createdAt|${title.trim()}")
+    }
 
-    private fun messageDocId(createdAt: Long, role: String): String = "msg_${createdAt}_$role"
+    private fun messageDocId(createdAt: Long, role: String, content: String): String {
+        return FirebaseConfigParser.stableDocId("msg", "$createdAt|$role|${content.trim()}")
+    }
 
     private fun memoryMap(mem: MemoryItem): Map<String, Any> {
         val safeSource = if (mem.source in ALLOWED_SOURCES) mem.source else "cloud"
@@ -265,15 +271,24 @@ object FirebaseCloudSync {
         }
 
         val mergeResult = db.mergeCloudPayload(
-            BackupPayload(
+            payload = BackupPayload(
                 version = 2,
                 systemPrompt = remotePrompt,
                 memories = remoteMemories,
                 sessions = remoteSessions,
                 tasks = remoteTasks,
                 expenses = remoteExpenses,
-            )
+            ),
+            // Pass local prompt so DB can apply safe "non-empty remote wins only when local is blank" policy.
+            localSystemPrompt = prefs.systemPrompt,
         )
+
+        // Apply merged prompt decision locally (DB cannot touch prefs; ViewModel not modified per constraint).
+        // This avoids the previous destructive one-way overwrite of remote with local.
+        val effectiveSystemPrompt = mergeResult.resolvedSystemPrompt?.take(4000) ?: prefs.systemPrompt.take(4000)
+        if (mergeResult.resolvedSystemPrompt != null) {
+            prefs.systemPrompt = effectiveSystemPrompt
+        }
 
         // 2. Push merged local state up in chunked Firestore batches
         val writes = mutableListOf<Pair<DocumentReference, Map<String, Any?>>>()
@@ -281,7 +296,7 @@ object FirebaseCloudSync {
             userDoc to mapOf(
                 "email" to (user.email ?: ""),
                 "updatedAt" to System.currentTimeMillis(),
-                "systemPrompt" to prefs.systemPrompt.take(4000),
+                "systemPrompt" to effectiveSystemPrompt,
             )
         )
         for (mem in db.listMemories()) {
@@ -290,17 +305,18 @@ object FirebaseCloudSync {
         for (task in db.listTasks(includeDone = true)) {
             writes.add(userDoc.collection("tasks").document(taskDocId(task.createdAt, task.title)) to taskMap(task))
         }
-        for (exp in db.listExpenses(limit = 200)) {
+        // Export full expense history (no silent truncation). listExpenses takes a LIMIT; use a very large cap.
+        for (exp in db.listExpenses(limit = Int.MAX_VALUE)) {
             writes.add(
                 userDoc.collection("expenses").document(expenseDocId(exp.createdAt, exp.amount, exp.category)) to expenseMap(exp)
             )
         }
         val recentSessions = db.listSessions().take(15)
         for (session in recentSessions) {
-            val sRef = userDoc.collection("sessions").document(sessionDocId(session.createdAt))
+            val sRef = userDoc.collection("sessions").document(sessionDocId(session.createdAt, session.title))
             writes.add(sRef to sessionMap(session))
             for (msg in db.getMessages(session.id).takeLast(60)) {
-                writes.add(sRef.collection("messages").document(messageDocId(msg.createdAt, msg.role)) to messageMap(msg))
+                writes.add(sRef.collection("messages").document(messageDocId(msg.createdAt, msg.role, msg.content)) to messageMap(msg))
             }
         }
 
@@ -390,11 +406,11 @@ object FirebaseCloudSync {
         if (!prefs.firebaseAutoSync) return
         runIfSignedIn(context, prefs) { firestore, uid ->
             val sRef = firestore.collection("users").document(uid)
-                .collection("sessions").document(sessionDocId(session.createdAt))
+                .collection("sessions").document(sessionDocId(session.createdAt, session.title))
             val batch = firestore.batch()
             batch.set(sRef, sessionMap(session))
             for (msg in messages.takeLast(60)) {
-                batch.set(sRef.collection("messages").document(messageDocId(msg.createdAt, msg.role)), messageMap(msg))
+                batch.set(sRef.collection("messages").document(messageDocId(msg.createdAt, msg.role, msg.content)), messageMap(msg))
             }
             batch.commit().awaitResult()
             prefs.lastCloudSyncAt = System.currentTimeMillis()

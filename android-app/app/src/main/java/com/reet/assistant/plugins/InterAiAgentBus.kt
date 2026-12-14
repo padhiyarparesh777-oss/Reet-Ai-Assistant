@@ -32,13 +32,29 @@ object InterAiAgentBus {
     }
 
     fun normalizeTargetName(raw: String): String? {
-        val lower = raw.trim().lowercase()
-        return when {
-            lower == "reet" || "reet" in lower -> "Reet"
-            lower == "friday" || "friday" in lower -> "Friday"
-            lower == "jarvis" || "jarvis" in lower -> "Jarvis"
-            else -> raw.trim().takeIf { it.isNotEmpty() }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+
+        val lower = trimmed.lowercase()
+        val exact = when (lower) {
+            "reet", "reet ai", "reet assistant" -> "Reet"
+            "friday" -> "Friday"
+            "jarvis" -> "Jarvis"
+            else -> null
         }
+        if (exact != null) return exact
+
+        val tokens = lower.split(Regex("[^a-z0-9_]+")).filter { it.isNotBlank() }
+        val tokenMatch = when {
+            "reet" in tokens -> "Reet"
+            "friday" in tokens -> "Friday"
+            "jarvis" in tokens -> "Jarvis"
+            else -> null
+        }
+        if (tokenMatch != null) return tokenMatch
+
+        // Safe fallback: preserve explicit custom/unknown target, but do not guess built-ins.
+        return trimmed
     }
 
     fun canDelegate(currentChain: List<String>, targetAgent: String, depth: Int): Boolean {

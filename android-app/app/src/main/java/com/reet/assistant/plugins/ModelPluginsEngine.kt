@@ -140,7 +140,7 @@ object PreInstalledPluginsCatalog {
             description = "Pulls quick Wikipedia summary zero-key (trigger: /wiki <topic>).",
             triggerPrefix = "/wiki",
             actionKind = "tool",
-            actionTarget = "wikipedia_search",
+            actionTarget = "wiki_summary",
             assignedAgents = AiPluginRecord.DEFAULT_ALL_AGENTS,
             enabled = true,
             preInstalled = true,
@@ -307,7 +307,7 @@ object ModelPluginsExecutor {
         prefs: AppPreferences,
     ): Map<String, String> = when (toolName) {
         "get_weather" -> mapOf("city" to query.ifBlank { prefs.defaultCity })
-        "wikipedia_search" -> mapOf("topic" to query)
+        "wiki_summary" -> mapOf("topic" to query)
         "calculate_math" -> mapOf("expression" to query)
         "run_routine" -> mapOf("routine_name" to query.ifBlank { "morning" })
         "convert_currency" -> {

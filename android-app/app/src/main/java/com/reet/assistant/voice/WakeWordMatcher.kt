@@ -23,6 +23,14 @@ object WakeWordMatcher {
         "halo reet",
     )
 
+    // When a phonetic alias (e.g. "hello read") is matched, trailing text that begins with
+    // these words likely means ordinary speech like "hey read the news", not a wake command.
+    private val ALIAS_TRAILING_BLOCKLIST = setOf(
+        "the", "a", "an", "this", "that", "these", "those", "my", "your", "our", "his", "her",
+        "their", "its", "some", "any", "news", "it", "me", "us", "them", "to", "about", "for",
+        "from", "on", "in", "at", "out", "up", "over", "more", "aloud",
+    )
+
     fun parsePhrases(rawPhrases: String): List<String> {
         return rawPhrases
             .split(',', '\n')
@@ -41,6 +49,7 @@ object WakeWordMatcher {
         if (text.isEmpty()) return null
 
         val basePhrases = parsePhrases(rawPhrases)
+        val baseSet = basePhrases.toSet()
         val candidates = if (smartPhonetic) {
             (basePhrases + PHONETIC_GREETING_ALIASES)
                 .distinct()
@@ -53,6 +62,7 @@ object WakeWordMatcher {
         var bestLength = -1
         var bestMatchEnd = -1
         var bestPhrase = ""
+        var bestIsAlias = false
 
         for (phrase in candidates) {
             val words = phrase.split(' ').filter { it.isNotBlank() }
@@ -69,6 +79,7 @@ object WakeWordMatcher {
                 bestLength = phrase.length
                 bestMatchEnd = end
                 bestPhrase = phrase
+                bestIsAlias = !baseSet.contains(phrase)
             }
         }
 
@@ -77,6 +88,19 @@ object WakeWordMatcher {
         val trailing = text.substring(bestMatchEnd + 1)
             .trimStart(' ', ',', '.', '!', '?', ':', ';', '-')
             .trim()
+
+        // Guard against false positives from phonetic aliases on ordinary speech like
+        // "Hey read the news". Only accept alias matches when there is no trailing text,
+        // or the trailing text looks like a direct command (not a natural continuation).
+        if (bestIsAlias && trailing.isNotEmpty()) {
+            val firstToken = trailing
+                .substringBefore(' ')
+                .lowercase()
+                .replace(Regex("""^[^a-z0-9]+|[^a-z0-9]+$"""), "")
+            if (firstToken in ALIAS_TRAILING_BLOCKLIST) {
+                return null
+            }
+        }
 
         return WakeMatchResult(
             matchedPhrase = bestPhrase,

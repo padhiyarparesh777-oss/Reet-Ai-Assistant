@@ -487,7 +487,7 @@ object WorkspaceTerminalPlugin {
             context.startService(intent)
             "Dispatched command to Termux: '$command'."
         } catch (e: Exception) {
-            "Termux bridge unavailable (${e.message ?: "Termux / allow-external-apps not enabled"}). Running commands in Reet's built-in sandbox shell or via 'shizuku <cmd>' works directly without Termux."
+            "Termux bridge unavailable (${e.message ?: "Termux / allow-external-apps not enabled"}). Reet's built-in shell has no filesystem sandbox; use it only with commands you trust, or use 'shizuku <cmd>' when Shizuku is available."
         }
     }
 }

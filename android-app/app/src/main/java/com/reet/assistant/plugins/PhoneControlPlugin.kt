@@ -220,14 +220,23 @@ object PhoneControlPlugin {
     }
 
     fun toggleFlashlight(context: Context, enabled: Boolean): String {
-        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val cameraId = manager.cameraIdList.firstOrNull { id ->
-            manager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-        } ?: return "No flashlight hardware found on this device."
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            return "Camera permission is required to control the flashlight. Please grant Camera permission in app settings."
+        }
+        return try {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = manager.cameraIdList.firstOrNull { id ->
+                manager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return "No flashlight hardware found on this device."
 
-        manager.setTorchMode(cameraId, enabled)
-        return if (enabled) "Flashlight turned ON." else "Flashlight turned OFF."
+            manager.setTorchMode(cameraId, enabled)
+            if (enabled) "Flashlight turned ON." else "Flashlight turned OFF."
+        } catch (e: SecurityException) {
+            "Couldn't control flashlight due to missing camera permission or system restriction: ${e.message ?: "access denied"}."
+        } catch (e: Exception) {
+            "Couldn't control flashlight: ${e.message ?: "unknown error"}."
+        }
     }
 
     fun setAlarm(context: Context, hour: Int, minutes: Int, message: String): String {

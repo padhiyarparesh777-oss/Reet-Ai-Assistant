@@ -134,6 +134,14 @@ object BackupManager {
     fun parseBackupJson(rawJson: String): BackupPayload {
         val root = JSONObject(rawJson)
         val version = root.optInt("version", 1)
+        // Reject clearly unsupported versions instead of silently misreading.
+        // v1-v2 are supported (v1 lacks tasks/expenses; v2 adds them).
+        if (version !in SUPPORTED_VERSIONS) {
+            throw IllegalArgumentException(
+                "Unsupported backup version: $version (supported: ${SUPPORTED_VERSIONS.joinToString()}). " +
+                    "Please export a new backup from this app version."
+            )
+        }
         val sysPrompt = root.optString("systemPrompt", "").takeIf { it.isNotBlank() }
 
         val memList = mutableListOf<BackupMemoryRecord>()
@@ -226,4 +234,6 @@ object BackupManager {
             expenses = expenseList,
         )
     }
+
+    private val SUPPORTED_VERSIONS = setOf(1, 2)
 }

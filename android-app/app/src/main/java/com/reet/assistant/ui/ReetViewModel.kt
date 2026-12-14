@@ -63,6 +63,7 @@ import com.reet.assistant.engine.ParsedSquadRequest
 import com.reet.assistant.engine.PollinationsFreeClient
 import com.reet.assistant.engine.SquadAgentId
 import com.reet.assistant.engine.SquadChipMode
+import com.reet.assistant.engine.SquadPendingConfirmationException
 import com.reet.assistant.engine.SquadRequestRouter
 import com.reet.assistant.engine.SquadTurnKind
 import com.reet.assistant.engine.VoiceHelper
@@ -1899,6 +1900,21 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             userPrompt = "Prompt from teammate $fromAgent:\n$prompt",
                             aiPlugins = stateSnapshot.aiPlugins,
                             activeTools = activeTools.filter { it.name != "ask_teammate" },
+                            onNeedsConfirmation = { pending ->
+                                pendingTurnContext = PendingTurnContext(
+                                    sessionId = sessionId,
+                                    assistantMsgId = msgId,
+                                    startedAt = t0,
+                                    firstTurnTitlePrompt = null,
+                                    result = pending,
+                                )
+                                _uiState.update {
+                                    it.copy(
+                                        isGenerating = false,
+                                        pendingAction = pending.pendingAction,
+                                    )
+                                }
+                            },
                         ) { partial ->
                             val now = System.currentTimeMillis()
                             if (now - lastPush >= 65L) {
@@ -1914,6 +1930,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
+                    } catch (e: SquadPendingConfirmationException) {
+                        throw e
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         "($targetTeammate error: ${e.message ?: "Failed"})"
@@ -1999,6 +2017,21 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         CouncilBackend.FREE_OPEN -> Unit
                     }
                 },
+                onNeedsConfirmation = { pending, msgId, t0, _member ->
+                    pendingTurnContext = PendingTurnContext(
+                        sessionId = sessionId,
+                        assistantMsgId = msgId,
+                        startedAt = t0,
+                        firstTurnTitlePrompt = firstTurnTitlePrompt,
+                        result = pending,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            pendingAction = pending.pendingAction,
+                        )
+                    }
+                },
                 onCreateBubble = { _, _, _, initialBody ->
                     bubbleMutex.withLock {
                         val newId = if (isTemp) {
@@ -2062,6 +2095,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     null
                 },
             )
+        } catch (e: SquadPendingConfirmationException) {
+            // Confirmation UI already surfaced by onNeedsConfirmation; keep pending state.
+            // Do not call finalizeInterruptedCouncilTurn because they clear pendingAction.
+            return
         } catch (_: CancellationException) {
             finalizeInterruptedCouncilTurn(
                 sessionId = sessionId,

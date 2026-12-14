@@ -11,6 +11,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -83,6 +84,7 @@ object DocumentChunker {
 object DocumentProcessor {
     @Volatile
     private var pdfInitialized = false
+    private val pdfInitLock = Any()
 
     fun readDocumentFromUri(context: Context, uri: Uri): AttachedDocument {
         val resolver = context.contentResolver
@@ -96,23 +98,51 @@ object DocumentProcessor {
                 }
             }
 
-        val rawBytes = resolver.openInputStream(uri)?.use { input ->
-            val maxBytes = 6 * 1024 * 1024 // 6 MB cap
+        val maxBytes = 6 * 1024 * 1024 // 6 MB cap
+        val readResult = resolver.openInputStream(uri)?.use { input ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var total = 0
-            while (total < maxBytes) {
+            var truncated = false
+            while (true) {
                 val read = input.read(buf)
                 if (read == -1) break
+                if (total + read > maxBytes) {
+                    val allowed = maxBytes - total
+                    if (allowed > 0) {
+                        out.write(buf, 0, allowed)
+                        total += allowed
+                    }
+                    truncated = true
+                    // Drain not required; we know it's over the cap.
+                    break
+                }
                 out.write(buf, 0, read)
                 total += read
             }
-            out.toByteArray()
+            out.toByteArray() to truncated
         } ?: throw IllegalStateException("Could not open selected file.")
 
+        val rawBytes = readResult.first
+        val wasTruncated = readResult.second
+
         val extracted = if (fileName.endsWith(".pdf", ignoreCase = true)) {
+            // Truncating a PDF corrupts its structure and causes confusing parse errors or partial text.
+            // Fail clearly so the user can pick a smaller file or use a text export.
+            if (wasTruncated) {
+                throw IllegalArgumentException(
+                    "PDF is too large to process safely (over ${maxBytes / (1024 * 1024)} MB). " +
+                        "Please choose a smaller PDF or a text export."
+                )
+            }
             extractPdfText(context, rawBytes)
         } else {
+            if (wasTruncated) {
+                throw IllegalArgumentException(
+                    "File is too large to process safely (over ${maxBytes / (1024 * 1024)} MB). " +
+                        "Please choose a smaller file."
+                )
+            }
             rawBytes.toString(Charsets.UTF_8).trim()
         }
 
@@ -136,13 +166,24 @@ object DocumentProcessor {
     }
 
     private fun extractPdfText(context: Context, pdfBytes: ByteArray): String {
-        if (!pdfInitialized) {
-            PDFBoxResourceLoader.init(context.applicationContext)
-            pdfInitialized = true
+        ensurePdfInitialized(context)
+        return try {
+            ByteArrayInputStream(pdfBytes).use { stream ->
+                PDDocument.load(stream).use { doc ->
+                    PDFTextStripper().getText(doc).trim()
+                }
+            }
+        } catch (e: IOException) {
+            throw IllegalArgumentException("Could not read PDF: ${e.message ?: "invalid or unsupported PDF"}", e)
         }
-        return ByteArrayInputStream(pdfBytes).use { stream ->
-            PDDocument.load(stream).use { doc ->
-                PDFTextStripper().getText(doc).trim()
+    }
+
+    private fun ensurePdfInitialized(context: Context) {
+        if (pdfInitialized) return
+        synchronized(pdfInitLock) {
+            if (!pdfInitialized) {
+                PDFBoxResourceLoader.init(context.applicationContext)
+                pdfInitialized = true
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.reet.assistant.cloud
 
 import java.security.MessageDigest
+import java.util.Locale
 
 data class ParsedFirebaseConfig(
     val projectId: String,
@@ -36,7 +37,7 @@ object FirebaseConfigParser {
 
     fun stableDocId(prefix: String, keyMaterial: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(keyMaterial.trim().lowercase().toByteArray(Charsets.UTF_8))
+            .digest(keyMaterial.trim().lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8))
         val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
         return "${prefix}_$hex"
     }

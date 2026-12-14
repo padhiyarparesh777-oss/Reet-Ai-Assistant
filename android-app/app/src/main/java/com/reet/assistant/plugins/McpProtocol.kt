@@ -181,8 +181,16 @@ object McpJsonRpcEngine {
                 if (toolName.isEmpty()) {
                     return McpHttpResponse(200, jsonError(idJson, -32602, "Invalid params: missing tool name"))
                 }
-                if (tools.none { it.name == toolName }) {
-                    return McpHttpResponse(200, jsonError(idJson, -32602, "Unknown or disabled tool '$toolName'"))
+                val toolSpec = tools.firstOrNull { it.name == toolName }
+                    ?: return McpHttpResponse(200, jsonError(idJson, -32602, "Unknown or disabled tool '$toolName'"))
+                if (toolSpec.requiresConfirmation) {
+                    val escBlocked = McpJsonCodec.escape(
+                        "Tool '$toolName' requires in-app user confirmation and cannot be executed over MCP. Open Reet in chat and confirm this action there."
+                    )
+                    return McpHttpResponse(
+                        200,
+                        """{"jsonrpc":"2.0","id":$idJson,"result":{"content":[{"type":"text","text":"$escBlocked"}],"isError":true}}""",
+                    )
                 }
                 val rawArgs = params["arguments"] as? Map<*, *> ?: emptyMap<Any, Any>()
                 val stringArgs = LinkedHashMap<String, String>()

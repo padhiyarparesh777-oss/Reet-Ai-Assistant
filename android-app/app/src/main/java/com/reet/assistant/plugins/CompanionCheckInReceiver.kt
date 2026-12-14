@@ -24,6 +24,7 @@ class CompanionBootReceiver : BroadcastReceiver() {
             if (prefs.companionCheckInEnabled) {
                 CompanionCheckInScheduler.rescheduleAll(context, prefs)
             }
+            ReminderScheduler.rescheduleAll(context)
         }
     }
 }

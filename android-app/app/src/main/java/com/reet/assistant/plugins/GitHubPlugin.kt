@@ -14,14 +14,33 @@ import java.net.URLEncoder
 object GitHubPlugin {
     private const val API_BASE = "https://api.github.com"
 
+    private val REPO_SLUG_REGEX = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
+
     fun normalizeRepoSlug(rawInput: String, fallbackDefault: String = ""): String {
         val candidate = rawInput.trim().ifBlank { fallbackDefault.trim() }
         if (candidate.isEmpty()) return ""
-        return candidate
+
+        var cleaned = candidate
+            .substringBefore('?')
+            .substringBefore('#')
             .removePrefix("https://github.com/")
             .removePrefix("http://github.com/")
-            .removeSuffix(".git")
+            .removePrefix("github.com/")
+            .trim()
             .trim('/')
+
+        if (cleaned.endsWith(".git", ignoreCase = true)) {
+            cleaned = cleaned.dropLast(4).trimEnd('/')
+        }
+
+        val parts = cleaned.split('/').filter { it.isNotBlank() }
+        if (parts.size != 2) return ""
+        val owner = parts[0]
+        val repo = parts[1]
+        val slug = "$owner/$repo"
+        if (!REPO_SLUG_REGEX.matches(slug)) return ""
+        if (owner.equals("repos", ignoreCase = true) || owner.equals("orgs", ignoreCase = true)) return ""
+        return slug
     }
 
     suspend fun getAuthenticatedUser(token: String): String = withContext(Dispatchers.IO) {

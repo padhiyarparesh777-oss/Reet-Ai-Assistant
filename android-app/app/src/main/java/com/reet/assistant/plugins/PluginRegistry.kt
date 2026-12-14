@@ -464,8 +464,8 @@ object PluginRegistry {
         PluginToolSpec(
             name = "ws_run_terminal",
             category = "workspace",
-            description = "Run a shell/terminal command in the in-app project workspace (ls, mkdir, cat, grep, sh, preview, files, or 'shizuku <cmd>'). Returns stdout/stderr and logs to the Terminal tab.",
-            requiresConfirmation = false,
+            description = "Run a shell/terminal command in the in-app project workspace (ls, mkdir, cat, grep, sh, preview, files, or 'shizuku <cmd>'). This is a real shell without filesystem isolation — requires user approval.",
+            requiresConfirmation = true,
             params = listOf(
                 ToolParamSpec("command", "STRING", "Shell command to execute"),
                 ToolParamSpec("workspace", "STRING", "Workspace folder name (default uses active workspace)", required = false),
@@ -497,7 +497,7 @@ object PluginRegistry {
             name = "ws_write_file",
             category = "workspace",
             description = "Create or overwrite a file in the project workspace (use this to build HTML/CSS/JS mini-apps, scripts, or project files).",
-            requiresConfirmation = false,
+            requiresConfirmation = true,
             params = listOf(
                 ToolParamSpec("path", "STRING", "Relative file path e.g. calculator/index.html or index.html"),
                 ToolParamSpec("content", "STRING", "Complete file contents"),
@@ -508,7 +508,7 @@ object PluginRegistry {
             name = "ws_edit_file",
             category = "workspace",
             description = "Replace an exact target snippet inside an existing workspace file.",
-            requiresConfirmation = false,
+            requiresConfirmation = true,
             params = listOf(
                 ToolParamSpec("path", "STRING", "Relative file path"),
                 ToolParamSpec("target", "STRING", "Exact existing text to replace"),
@@ -940,7 +940,7 @@ object PluginRegistry {
             "screen_scroll" -> ReetAccessibilityService.scrollScreen(args["direction"].orEmpty())
             "screen_type_text" -> ReetAccessibilityService.typeIntoActiveField(args["text"].orEmpty())
             "device_global_action" -> ReetAccessibilityService.performGlobal(args["action"].orEmpty())
-            "shizuku_system_action" -> ShizukuBridgePlugin.runSystemAction(
+            "shizuku_system_action" -> ShizukuBridgePlugin.runSafeSystemAction(
                 context,
                 args["action"].orEmpty(),
                 args["arg"].orEmpty(),

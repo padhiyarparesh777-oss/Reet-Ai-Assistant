@@ -1,6 +1,6 @@
 # Reet AI Assistant (`Reet-Ai-Assistant`)
 
-Build, customize, and export your own **personal offline AI chatbot** that runs directly on your Android phone — managed via **GitHub**, trained for free on **Google Colab / Kaggle GPU**, and exported as a compact `.gguf` file.
+Build, customize and export your own **personal AI assistant** — a native Android app (Gemini / Groq / OpenRouter plus free open-source backends, local SQLite memory, voice, file Q&A, workspace terminal and MCP tools) paired with a free **Google Colab / Kaggle GPU** QLoRA training and GGUF export pipeline. The exported `.gguf` is ready for a separate llama.cpp runner; the in-app GGUF loader is not wired yet.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/padhiyarparesh777-oss/Reet-Ai-Assistant/blob/main/notebooks/train_and_export_gguf.ipynb)
 
@@ -15,7 +15,7 @@ Training a chat AI completely from scratch requires billions of tokens and expen
 2. **QLoRA Fine-Tuning (`data/train.jsonl`)**:
    Teaches the model your custom assistant name, Hinglish/English style, personal FAQs, and behavior in **5–15 minutes** on a free **Google Colab T4 GPU**.
 3. **4-Bit Mobile Quantization (`Q4_K_M` `.gguf`)**:
-   Compresses the merged model ~4x so it fits easily in Android RAM and runs **100% offline** with `llama.cpp`.
+   Compresses the merged model ~4x for phone-class RAM. The exported file can be run by a separate `llama.cpp` runner; Reet's own in-app GGUF inference is **planned, not enabled yet**, so the shipped app uses the configured online/free backends.
 
 ### Base Model Size Guide for Phones
 
@@ -96,4 +96,4 @@ The `android-app/` folder contains the native **Reet AI** Android app (White Liq
 1. Download the automatically built APK from [GitHub Releases (`latest-apk`)](https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant/releases/tag/latest-apk).
 2. Install `Reet-AI-debug.apk` on your Android phone (Android 13+).
 3. Open **Reet AI** → tap **Get Free Gemini API Key**, paste your key, and tap **Activate Reet AI**.
-4. Reet automatically extracts & recalls personal facts into its local SQLite **Memory Bank**, and lets you export `👍` / corrected replies as `.jsonl` for future Colab offline retraining when we re-add offline `.gguf` support later.
+4. Reet automatically extracts & recalls personal facts into its local SQLite **Memory Bank**, and lets you export `👍` / corrected replies as `.jsonl` for future Colab retraining. In-app `.gguf` inference is not enabled yet; until then replies come from the configured cloud or free open-source backends.

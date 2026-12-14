@@ -41,6 +41,10 @@ class ReetShellUserService : IReetShellService.Stub() {
 }
 
 object ShizukuBridgePlugin {
+    private val SAFE_SYSTEM_ACTIONS = setOf(
+        "wifi_on", "wifi_off", "data_on", "data_off", "bluetooth_on", "bluetooth_off",
+        "dark_mode_on", "dark_mode_off", "tap_xy", "swipe_screen", "keyevent",
+    )
     private const val REQUEST_CODE_SHIZUKU = 9012
 
     fun getStatus(): ShizukuStatus {
@@ -139,6 +143,18 @@ object ShizukuBridgePlugin {
         val shellCmd = buildAllowlistedShellCommand(action, arg)
             ?: return "Invalid or unsafe Shizuku action '$action' ($arg)."
         return executeViaShizuku(context, action, shellCmd)
+    }
+
+    suspend fun runSafeSystemAction(
+        context: Context,
+        action: String,
+        arg: String = "",
+    ): String {
+        val cleanAction = action.trim().lowercase()
+        if (cleanAction !in SAFE_SYSTEM_ACTIONS) {
+            return "Shizuku action '$cleanAction' is not allowed here. Use the dedicated force-stop tool for stopping an app."
+        }
+        return runSystemAction(context, cleanAction, arg)
     }
 
     suspend fun runArbitraryShellCommand(

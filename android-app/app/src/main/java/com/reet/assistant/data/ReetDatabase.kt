@@ -741,6 +741,8 @@ class ReetDatabase(context: Context) :
         val addedSessions: Int,
         val addedTasks: Int,
         val addedExpenses: Int,
+        // Non-null when the caller should apply a remote system prompt (see mergeCloudPayload).
+        val resolvedSystemPrompt: String? = null,
     )
 
     private fun insertSessionWithMessages(
@@ -811,21 +813,54 @@ class ReetDatabase(context: Context) :
         val db = writableDatabase
         db.beginTransaction()
         try {
+            val existingSessionKeys = listSessions()
+                .map { sessionDedupKey(it.createdAt, it.title) }
+                .toMutableSet()
+            val existingTaskKeys = listTasks(includeDone = true)
+                .map { taskDedupKey(it.createdAt, it.title) }
+                .toMutableSet()
+            val existingExpenseKeys = listExpenses(limit = Int.MAX_VALUE)
+                .map { expenseDedupKey(it.createdAt, it.amount, it.category) }
+                .toMutableSet()
+
             for (mem in payload.memories) {
                 if (saveMemory(mem.fact, mem.keywords, mem.source)) {
                     addedMemories++
                 }
             }
             for (session in payload.sessions) {
-                if (insertSessionWithMessages(db, session)) {
-                    addedSessions++
+                val key = sessionDedupKey(session.createdAt, session.title)
+                if (existingSessionKeys.add(key)) {
+                    if (insertSessionWithMessages(db, session)) {
+                        addedSessions++
+                    }
+                } else {
+                    // Session already exists (idempotent restore): merge only missing messages.
+                    val existing = listSessions().firstOrNull { sessionDedupKey(it.createdAt, it.title) == key }
+                    if (existing != null) {
+                        val existingMsgKeys = getMessages(existing.id)
+                            .map { messageDedupKey(it.createdAt, it.role, it.content) }
+                            .toMutableSet()
+                        for (msg in session.messages) {
+                            val msgKey = messageDedupKey(msg.createdAt, msg.role, msg.content)
+                            if (existingMsgKeys.add(msgKey)) {
+                                insertMessageRow(db, existing.id, msg)
+                            }
+                        }
+                    }
                 }
             }
             for (task in payload.tasks) {
-                insertTaskRow(db, task)
+                val key = taskDedupKey(task.createdAt, task.title)
+                if (existingTaskKeys.add(key)) {
+                    insertTaskRow(db, task)
+                }
             }
             for (exp in payload.expenses) {
-                insertExpenseRow(db, exp)
+                val key = expenseDedupKey(exp.createdAt, exp.amount, exp.category)
+                if (existingExpenseKeys.add(key)) {
+                    insertExpenseRow(db, exp)
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -834,19 +869,19 @@ class ReetDatabase(context: Context) :
         return addedMemories to addedSessions
     }
 
-    fun mergeCloudPayload(payload: BackupPayload): CloudMergeResult {
+    fun mergeCloudPayload(payload: BackupPayload, localSystemPrompt: String? = null): CloudMergeResult {
         var addedMemories = 0
         var addedSessions = 0
         var addedTasks = 0
         var addedExpenses = 0
 
         val existingSessions = listSessions()
-        val sessionByCreatedAt = existingSessions.associateBy { it.createdAt }
+        val sessionByKey = existingSessions.associateBy { sessionDedupKey(it.createdAt, it.title) }
         val existingTaskKeys = listTasks(includeDone = true)
-            .map { "${it.createdAt}|${it.title.trim().lowercase()}" }
+            .map { taskDedupKey(it.createdAt, it.title) }
             .toMutableSet()
-        val existingExpenseKeys = listExpenses(limit = 500)
-            .map { "${it.createdAt}|${it.amount}|${it.category.trim().lowercase()}" }
+        val existingExpenseKeys = listExpenses(limit = Int.MAX_VALUE)
+            .map { expenseDedupKey(it.createdAt, it.amount, it.category) }
             .toMutableSet()
 
         val db = writableDatabase
@@ -858,17 +893,17 @@ class ReetDatabase(context: Context) :
                 }
             }
             for (session in payload.sessions) {
-                val existing = sessionByCreatedAt[session.createdAt]
+                val existing = sessionByKey[sessionDedupKey(session.createdAt, session.title)]
                 if (existing == null) {
                     if (insertSessionWithMessages(db, session)) {
                         addedSessions++
                     }
                 } else {
                     val existingMsgKeys = getMessages(existing.id)
-                        .map { "${it.createdAt}|${it.role}" }
+                        .map { messageDedupKey(it.createdAt, it.role, it.content) }
                         .toMutableSet()
                     for (msg in session.messages) {
-                        val key = "${msg.createdAt}|${msg.role}"
+                        val key = messageDedupKey(msg.createdAt, msg.role, msg.content)
                         if (existingMsgKeys.add(key)) {
                             insertMessageRow(db, existing.id, msg)
                         }
@@ -876,14 +911,14 @@ class ReetDatabase(context: Context) :
                 }
             }
             for (task in payload.tasks) {
-                val key = "${task.createdAt}|${task.title.trim().lowercase()}"
+                val key = taskDedupKey(task.createdAt, task.title)
                 if (existingTaskKeys.add(key)) {
                     insertTaskRow(db, task)
                     addedTasks++
                 }
             }
             for (exp in payload.expenses) {
-                val key = "${exp.createdAt}|${exp.amount}|${exp.category.trim().lowercase()}"
+                val key = expenseDedupKey(exp.createdAt, exp.amount, exp.category)
                 if (existingExpenseKeys.add(key)) {
                     insertExpenseRow(db, exp)
                     addedExpenses++
@@ -893,7 +928,37 @@ class ReetDatabase(context: Context) :
         } finally {
             db.endTransaction()
         }
-        return CloudMergeResult(addedMemories, addedSessions, addedTasks, addedExpenses)
+
+        // System prompt merge policy: prefer a non-empty remote prompt only when local is blank.
+        // This prevents destructive one-way overwrite on fresh devices while preserving explicit
+        // local customization. (If "remote explicitly newer" is needed, wire a prompt-updatedAt
+        // through the ViewModel/caller into this overload; current callers do not pass it.)
+        val resolvedSystemPrompt = when {
+            localSystemPrompt.isNullOrBlank() && !payload.systemPrompt.isNullOrBlank() -> payload.systemPrompt
+            else -> null
+        }
+
+        return CloudMergeResult(addedMemories, addedSessions, addedTasks, addedExpenses, resolvedSystemPrompt)
+    }
+
+    private fun sessionDedupKey(createdAt: Long, title: String): String {
+        return "${createdAt}|${title.trim().lowercase(Locale.ROOT)}"
+    }
+
+    private fun taskDedupKey(createdAt: Long, title: String): String {
+        return "${createdAt}|${title.trim().lowercase(Locale.ROOT)}"
+    }
+
+    private fun expenseDedupKey(createdAt: Long, amount: Double, category: String): String {
+        // amount rounded to 2dp to avoid floating representation mismatches across restore paths.
+        return "${createdAt}|${"%.2f".format(Locale.ROOT, amount)}|${category.trim().lowercase(Locale.ROOT)}"
+    }
+
+    private fun messageDedupKey(createdAt: Long, role: String, content: String): String {
+        // Include content hash-ish suffix via length+prefix to avoid dropping distinct same-timestamp msgs
+        // while still deduping exact duplicates on repeated restore/sync.
+        val normalized = content.trim()
+        return "${createdAt}|${role.trim().lowercase(Locale.ROOT)}|${normalized.length}|${normalized.take(64).lowercase(Locale.ROOT)}"
     }
 
     fun listCustomSkills(): List<CustomSkillItem> {

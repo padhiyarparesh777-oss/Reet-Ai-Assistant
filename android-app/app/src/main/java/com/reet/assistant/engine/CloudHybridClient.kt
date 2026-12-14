@@ -511,6 +511,7 @@ object CloudHybridClient {
                                 "functionResponse",
                                 JSONObject().apply {
                                     put("name", toolName)
+                                    functionCallObj.optString("id").takeIf { it.isNotEmpty() }?.let { put("id", it) }
                                     put("response", JSONObject().put("result", toolOutput))
                                 }
                             )

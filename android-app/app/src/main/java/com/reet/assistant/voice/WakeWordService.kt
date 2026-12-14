@@ -345,10 +345,16 @@ class WakeWordService : Service() {
             val intent = Intent(context, WakeWordService::class.java).apply {
                 action = ACTION_STOP
             }
+            // Prefer stopService(): starting a service from background can throw
+            // ForegroundServiceStartNotAllowedException / IllegalStateException on newer targets.
             try {
-                context.startService(intent)
-            } catch (_: Exception) {
                 context.stopService(Intent(context, WakeWordService::class.java))
+            } catch (_: Exception) {
+                try {
+                    context.startService(intent)
+                } catch (_: Exception) {
+                    // Best-effort; service may already be stopped.
+                }
             }
         }
     }

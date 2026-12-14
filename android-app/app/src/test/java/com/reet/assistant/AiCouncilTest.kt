@@ -58,6 +58,10 @@ class AiCouncilTest {
         assertEquals("sk-or-v1-DemoOpenRouterKey1234567890", debugQuestion.openRouterKey)
         assertFalse(debugQuestion.shouldInterceptMessage)
 
+        val naturalPaste = ApiKeyPasteDetector.inspect("nayi mera new gemini key AIzaSyDemoTestKey123456789012345")
+        assertEquals("AIzaSyDemoTestKey123456789012345", naturalPaste.geminiKey)
+        assertTrue(naturalPaste.shouldInterceptMessage)
+
         val normal = ApiKeyPasteDetector.inspect("Namaste Reet kaise ho")
         assertNull(normal.geminiKey)
         assertNull(normal.groqKey)
