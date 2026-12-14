@@ -8,6 +8,7 @@ import com.reet.assistant.engine.CouncilBackend
 import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.CouncilRosterBuilder
 import com.reet.assistant.engine.CustomProviderUrlHelper
+import com.reet.assistant.engine.GeminiModelCatalog
 import com.reet.assistant.engine.OpenAiModelCatalog
 import com.reet.assistant.engine.OpenAiSseParser
 import com.reet.assistant.engine.SquadAgentId
@@ -74,7 +75,7 @@ class AiCouncilTest {
     fun buildsSquadRosterAndIdentifiesMissingKeys() {
         val fullSquad = CouncilRosterBuilder.buildMembers(
             geminiKey = "AIzaSyFakeKey",
-            geminiModel = "gemini-2.5-flash",
+            geminiModel = AppPreferences.DEFAULT_GEMINI_MODEL,
             groqKey = "gsk_FakeKey",
             openRouterKey = "sk-or-v1-FakeKey",
             openRouterModel = AppPreferences.DEFAULT_OPENROUTER_MODEL,
@@ -336,5 +337,49 @@ class AiCouncilTest {
             "",
         )
         assertEquals("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,inr", defaultFormatted)
+    }
+
+    @Test
+    fun validatesGeminiModelCatalogDiscoveryAndDeprecatedModelMigration() {
+        assertEquals("gemini-3.5-flash-lite", AppPreferences.DEFAULT_GEMINI_MODEL)
+        assertEquals("gemini-3.5-flash-lite", AppPreferences.normalizeGeminiModelId("gemini-2.5-flash"))
+        assertEquals("gemini-3.5-flash-lite", AppPreferences.normalizeGeminiModelId("models/gemini-2.0-flash"))
+        assertEquals("gemini-3.5-flash", AppPreferences.normalizeGeminiModelId("models/gemini-3.5-flash"))
+
+        val fakeModelsJson = """
+            {
+              "models": [
+                {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent", "countTokens"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+        val discovered = GeminiModelCatalog.extractSupportedGenerateContentModels(fakeModelsJson)
+        assertFalse("text-embedding-004" in discovered)
+        assertFalse("gemini-2.5-flash" in discovered)
+        assertEquals("gemini-3.5-flash-lite", discovered.first())
+
+        val fallback = GeminiModelCatalog.pickFallbackGeminiModel(discovered, setOf("gemini-3.5-flash-lite"))
+        assertEquals("gemini-3.5-flash", fallback)
+
+        assertTrue(
+            GeminiModelCatalog.isModelUnavailableError(
+                "Cloud API error (404): This model models/gemini-2.5-flash is no longer available to new users."
+            )
+        )
+        assertFalse(GeminiModelCatalog.isModelUnavailableError("Rate limit 429 exceeded"))
+    }
+
+    @Test
+    fun preservesSpeakerAttributionForHistoryAndPreventsDoubleTagging() {
+        val tagged = CouncilMessageParser.format("Friday", "Groq AI", "friday", "Hello Tittu")
+        val nested = CouncilMessageParser.format("Friday", "Groq AI", "friday", tagged)
+        val parsed = CouncilMessageParser.parse(nested)
+        assertEquals("Friday", parsed.speaker)
+        assertEquals("Hello Tittu", parsed.cleanBody)
+        assertEquals("[Friday]: Hello Tittu", CouncilMessageParser.formatForHistory(tagged))
+        assertEquals("Plain message", CouncilMessageParser.formatForHistory("Plain message"))
     }
 }

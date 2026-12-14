@@ -235,6 +235,8 @@ fun ReetAppScreen(
     onRateMessage: (Long, Int, String?) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectAiProvider: (AiProviderMode) -> Unit,
+    onSelectGeminiModel: (String) -> Unit,
+    onSyncGeminiModels: () -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
     onSyncGroqModels: () -> Unit,
@@ -482,6 +484,8 @@ fun ReetAppScreen(
                             onActivateGeminiKey = onActivateGeminiKey,
                             onApplyPersona = onApplyPersona,
                             onSelectAiProvider = onSelectAiProvider,
+                            onSelectGeminiModel = onSelectGeminiModel,
+                            onSyncGeminiModels = onSyncGeminiModels,
                             onActivateGroqKey = onActivateGroqKey,
                             onSelectGroqModel = onSelectGroqModel,
                             onSyncGroqModels = onSyncGroqModels,
@@ -1631,6 +1635,29 @@ private fun ChatBubble(
     val parsedCouncil = remember(message.content, isUser) {
         if (isUser) null else CouncilMessageParser.parse(message.content)
     }
+    val resolvedSpeaker = remember(parsedCouncil, message.responseMeta, message.content, isUser) {
+        if (isUser) {
+            null
+        } else if (parsedCouncil?.speaker != null) {
+            Triple(parsedCouncil.speaker, parsedCouncil.stage, parsedCouncil.accentKey)
+        } else {
+            val meta = message.responseMeta.orEmpty().lowercase()
+            val body = message.content.trim().lowercase()
+            when {
+                "friday" in meta || "groq" in meta || body.startsWith("ye message friday") ->
+                    Triple("Friday", "Groq AI", "friday")
+                "jarvis" in meta || "openrouter" in meta ->
+                    Triple("Jarvis", "OpenRouter Free", "jarvis")
+                "custom" in meta ->
+                    Triple("Custom AI", "Custom Link", "custom")
+                "free ai" in meta || "free image" in meta ->
+                    Triple("Reet", "Free AI", "reet")
+                body.startsWith("gemini error:") || "gemini" in meta ->
+                    Triple("Reet", "Gemini AI", "reet")
+                else -> Triple("Reet", "Assistant", "reet")
+            }
+        }
+    }
     val cleanAssistantText = parsedCouncil?.cleanBody ?: message.content
     val parsedImage = remember(cleanAssistantText, isUser) {
         if (isUser) null else ImageMessageParser.parse(cleanAssistantText)
@@ -1652,9 +1679,9 @@ private fun ChatBubble(
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "bubble-offset",
     )
-    val speakerVisual = parsedCouncil?.speaker?.let {
+    val speakerVisual = resolvedSpeaker?.let { (_, _, accentKey) ->
         councilSpeakerVisual(
-            accentKey = parsedCouncil.accentKey,
+            accentKey = accentKey,
             primary = MaterialTheme.colorScheme.primary,
             secondary = MaterialTheme.colorScheme.secondary,
         )
@@ -1691,7 +1718,8 @@ private fun ChatBubble(
                         color = glass.userBubbleText,
                     )
                 } else {
-                    if (parsedCouncil?.speaker != null && speakerVisual != null) {
+                    if (resolvedSpeaker != null && speakerVisual != null) {
+                        val (speakerName, speakerStage, _) = resolvedSpeaker
                         val accent = speakerVisual.color
                         Row(
                             modifier = Modifier
@@ -1708,14 +1736,14 @@ private fun ChatBubble(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = parsedCouncil.speaker,
+                                text = speakerName,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = accent,
                             )
-                            if (parsedCouncil.stage.isNotBlank()) {
+                            if (speakerStage.isNotBlank()) {
                                 Text(
-                                    text = "• ${parsedCouncil.stage}",
+                                    text = "• $speakerStage",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1913,6 +1941,8 @@ private fun SettingsHubView(
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectAiProvider: (AiProviderMode) -> Unit,
+    onSelectGeminiModel: (String) -> Unit,
+    onSyncGeminiModels: () -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
     onSyncGroqModels: () -> Unit,
@@ -2010,6 +2040,8 @@ private fun SettingsHubView(
                 onActivateGeminiKey = onActivateGeminiKey,
                 onApplyPersona = onApplyPersona,
                 onSelectAiProvider = onSelectAiProvider,
+                onSelectGeminiModel = onSelectGeminiModel,
+                onSyncGeminiModels = onSyncGeminiModels,
                 onActivateGroqKey = onActivateGroqKey,
                 onSelectGroqModel = onSelectGroqModel,
                 onSyncGroqModels = onSyncGroqModels,
@@ -2094,6 +2126,8 @@ private fun GeneralSettingsSection(
     onActivateGeminiKey: (String) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSelectAiProvider: (AiProviderMode) -> Unit,
+    onSelectGeminiModel: (String) -> Unit,
+    onSyncGeminiModels: () -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
     onSyncGroqModels: () -> Unit,
@@ -2677,21 +2711,30 @@ private fun GeneralSettingsSection(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
+        val geminiOptions = if (state.discoveredGeminiModels.isNotEmpty()) {
+            val labelById = AppPreferences.GEMINI_MODEL_CHOICES.associate { it.id to it.label }
+            state.discoveredGeminiModels.map { id -> id to (labelById[id] ?: id) }
+        } else {
+            AppPreferences.GEMINI_MODEL_CHOICES.map { it.id to it.label }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for (option in AppPreferences.GEMINI_MODEL_CHOICES) {
-                val active = modelName == option.id
+            for ((gModelId, gModelLabel) in geminiOptions) {
+                val active = modelName == gModelId
                 WaterDropButton(
-                    onClick = { modelName = option.id },
+                    onClick = {
+                        modelName = gModelId
+                        onSelectGeminiModel(gModelId)
+                    },
                     accent = active,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                 ) {
                     Text(
-                        text = option.label,
+                        text = gModelLabel,
                         color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -2719,11 +2762,25 @@ private fun GeneralSettingsSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                WaterDropButton(
-                    onClick = { uriHandler.openUri(AppPreferences.GEMINI_API_KEY_URL) },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Get Free Gemini API Key (Google AI Studio)", fontWeight = FontWeight.SemiBold)
+                    WaterDropButton(
+                        onClick = { uriHandler.openUri(AppPreferences.GEMINI_API_KEY_URL) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Get Free Gemini Key", fontWeight = FontWeight.SemiBold)
+                    }
+                    if (state.geminiApiKey.isNotBlank()) {
+                        WaterDropButton(onClick = onSyncGeminiModels) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sync Models", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = apiKey,

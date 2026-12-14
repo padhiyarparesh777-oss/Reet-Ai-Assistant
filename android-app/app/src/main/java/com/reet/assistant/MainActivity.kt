@@ -284,6 +284,8 @@ class MainActivity : FragmentActivity() {
                     onRateMessage = viewModel::rateMessage,
                     onApplyPersona = viewModel::applyPersonaPreset,
                     onSelectAiProvider = viewModel::setAiProvider,
+                    onSelectGeminiModel = viewModel::setGeminiModel,
+                    onSyncGeminiModels = viewModel::syncGeminiModelsNow,
                     onActivateGroqKey = viewModel::activateGroqKey,
                     onSelectGroqModel = viewModel::setGroqModel,
                     onSyncGroqModels = viewModel::syncGroqModelsNow,

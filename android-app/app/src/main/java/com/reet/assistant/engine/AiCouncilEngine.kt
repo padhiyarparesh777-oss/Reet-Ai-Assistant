@@ -82,7 +82,8 @@ object CouncilMessageParser {
         val s1 = speaker.replace("|", " ").replace("]", "").trim()
         val s2 = stage.replace("|", " ").replace("]", "").trim()
         val s3 = accentKey.replace("|", " ").replace("]", "").trim()
-        return "[[COUNCIL_SPEAKER:$s1|$s2|$s3]]\n$body"
+        val cleanBody = stripTag(body)
+        return "[[COUNCIL_SPEAKER:$s1|$s2|$s3]]\n$cleanBody"
     }
 
     fun parse(content: String): ParsedCouncilMessage {
@@ -96,6 +97,15 @@ object CouncilMessageParser {
     }
 
     fun stripTag(content: String): String = parse(content).cleanBody
+
+    fun formatForHistory(content: String): String {
+        val parsed = parse(content)
+        return if (parsed.speaker != null && parsed.cleanBody.isNotBlank()) {
+            "[${parsed.speaker}]: ${parsed.cleanBody}"
+        } else {
+            parsed.cleanBody
+        }
+    }
 }
 
 enum class SquadChipMode(val label: String) {
@@ -487,7 +497,13 @@ object AiCouncilEngine {
         }
 
         val cleanOwner = ownerNickname.trim().ifBlank { AppPreferences.DEFAULT_COMPANION_NICKNAME }
-        val cleanHistory = history.map { it.copy(content = CouncilMessageParser.stripTag(it.content)) }
+        val cleanHistory = history.map {
+            if (it.role == "assistant") {
+                it.copy(content = CouncilMessageParser.formatForHistory(it.content))
+            } else {
+                it
+            }
+        }
 
         val stageForDirect = { m: CouncilMember ->
             if (kind == SquadTurnKind.DISCUSS) "Round 1 • ${m.roleLabel}" else m.roleLabel
@@ -789,6 +805,10 @@ object AiCouncilEngine {
                     attachedImage = null,
                     activeTools = emptyList(),
                     enableWebSearch = false,
+                    onModelAutoSwitched = { newModel ->
+                        prefs.geminiModel = newModel
+                        onModelAutoSwitched?.invoke(CouncilBackend.GEMINI, newModel, null)
+                    },
                     onPartialText = onPartial,
                 )
                 when (res) {

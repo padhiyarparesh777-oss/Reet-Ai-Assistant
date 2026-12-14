@@ -134,6 +134,7 @@ data class ReetUiState(
     val statusBanner: String? = null,
     val geminiApiKey: String = "",
     val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
+    val discoveredGeminiModels: List<String> = emptyList(),
     val groqApiKey: String = "",
     val groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
     val discoveredGroqModels: List<String> = emptyList(),
@@ -460,6 +461,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (prefs.firebaseAutoSync && firebaseEmail != null) {
             syncCloudNow(silent = true)
+        }
+        if (prefs.geminiApiKey.isNotBlank()) {
+            syncDiscoveredGeminiModelsAsync(prefs.geminiApiKey, showFeedback = false)
         }
         if (prefs.groqApiKey.isNotBlank()) {
             syncDiscoveredGroqModelsAsync(prefs.groqApiKey, showFeedback = false)
@@ -804,8 +808,53 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 geminiApiKey = clean,
-                statusBanner = "Gemini AI activated!",
+                statusBanner = "Reet (Gemini) key saved! Checking active models...",
             )
+        }
+        syncDiscoveredGeminiModelsAsync(clean, showFeedback = true)
+    }
+
+    fun syncGeminiModelsNow() {
+        val key = _uiState.value.geminiApiKey
+        if (key.isBlank()) {
+            _uiState.update { it.copy(statusBanner = "Pehle Reet (Gemini) API key add karein.") }
+            return
+        }
+        _uiState.update { it.copy(statusBanner = "Fetching active Gemini models...") }
+        syncDiscoveredGeminiModelsAsync(key, showFeedback = true)
+    }
+
+    fun setGeminiModel(modelId: String) {
+        prefs.geminiModel = modelId
+        _uiState.update { it.copy(geminiModel = prefs.geminiModel) }
+    }
+
+    private fun syncDiscoveredGeminiModelsAsync(apiKey: String, showFeedback: Boolean) {
+        viewModelScope.launch {
+            val models = CloudHybridClient.fetchAvailableGeminiModels(apiKey)
+            if (models.isNotEmpty()) {
+                val current = AppPreferences.normalizeGeminiModelId(prefs.geminiModel)
+                val chosen = if (models.any { it.equals(current, ignoreCase = true) }) current else models.first()
+                prefs.geminiModel = chosen
+                _uiState.update {
+                    it.copy(
+                        discoveredGeminiModels = models,
+                        geminiModel = chosen,
+                        statusBanner = if (showFeedback) {
+                            "Reet ready (${models.size} Gemini models found, active: $chosen)"
+                        } else {
+                            it.statusBanner
+                        },
+                    )
+                }
+            } else if (showFeedback) {
+                _uiState.update {
+                    it.copy(
+                        discoveredGeminiModels = emptyList(),
+                        statusBanner = "Gemini key saved (active: ${prefs.geminiModel}).",
+                    )
+                }
+            }
         }
     }
 
@@ -1070,16 +1119,25 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun makeStreamCallback(assistantMsgId: Long): suspend (String) -> Unit {
+    private fun formatSingleSpeaker(speakerTag: Triple<String, String, String>?, body: String): String {
+        if (speakerTag == null) return body
+        return CouncilMessageParser.format(speakerTag.first, speakerTag.second, speakerTag.third, body)
+    }
+
+    private fun makeStreamCallback(
+        assistantMsgId: Long,
+        speakerTag: Triple<String, String, String>? = null,
+    ): suspend (String) -> Unit {
         var lastEmitAt = 0L
         return { partial ->
             val now = System.currentTimeMillis()
             if (now - lastEmitAt >= 45L) {
                 lastEmitAt = now
+                val formatted = formatSingleSpeaker(speakerTag, partial)
                 _uiState.update { state ->
                     state.copy(
                         messages = state.messages.map { msg ->
-                            if (msg.id == assistantMsgId) msg.copy(content = partial) else msg
+                            if (msg.id == assistantMsgId) msg.copy(content = formatted) else msg
                         }
                     )
                 }
@@ -1147,7 +1205,29 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 stateSnapshot.messages
             } else {
                 stateSnapshot.messages.dropLast(1)
-            }).map { it.copy(content = CouncilMessageParser.stripTag(it.content)) }
+            }).map {
+                if (it.role == "assistant") {
+                    it.copy(content = CouncilMessageParser.formatForHistory(it.content))
+                } else {
+                    it
+                }
+            }
+
+            val effectiveSingleProviderForLabel = if (reetForcedSingle) AiProviderMode.GEMINI else provider
+            val singleSpeaker = when {
+                runsLocalSkillDirectly -> Triple("Reet", "Local Tool", "reet")
+                imagePrompt != null -> Triple("Reet", "Free Image AI", "reet")
+                effectiveSingleProviderForLabel == AiProviderMode.FREE_CLOUD -> Triple("Reet", "Free AI", "reet")
+                effectiveSingleProviderForLabel == AiProviderMode.GROQ -> Triple("Friday", "Groq AI", "friday")
+                effectiveSingleProviderForLabel == AiProviderMode.OPENROUTER -> Triple("Jarvis", "OpenRouter Free", "jarvis")
+                effectiveSingleProviderForLabel == AiProviderMode.CUSTOM -> Triple(
+                    stateSnapshot.activeCustomProvider?.name ?: "Custom AI",
+                    "Custom Link",
+                    "custom",
+                )
+                else -> Triple("Reet", "Gemini AI", "reet")
+            }
+            val initialSinglePlaceholder = formatSingleSpeaker(singleSpeaker, "")
 
             var assistantMsgId = -1L
             val relevantMemories: List<MemoryEntry>
@@ -1165,7 +1245,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         add(ChatMessage(id = userTempId, sessionId = -1L, role = "user", content = displayUserText))
                     }
                     if (!isSquadMultiTurn) {
-                        add(ChatMessage(id = assistantMsgId, sessionId = -1L, role = "assistant", content = ""))
+                        add(ChatMessage(id = assistantMsgId, sessionId = -1L, role = "assistant", content = initialSinglePlaceholder))
                     }
                 }
                 _uiState.update {
@@ -1196,7 +1276,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (!isSquadMultiTurn) {
                     assistantMsgId = withContext(Dispatchers.IO) {
-                        db.addMessage(sessionId, "assistant", "")
+                        db.addMessage(sessionId, "assistant", initialSinglePlaceholder)
                     }
                 }
 
@@ -1317,7 +1397,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     imagePrompt != null -> {
-                        makeStreamCallback(assistantMsgId).invoke("Creating image for \"$imagePrompt\"...")
+                        makeStreamCallback(assistantMsgId, singleSpeaker).invoke("Creating image for \"$imagePrompt\"...")
                         val outFile = ImageGenClient.generateImageToLocalFile(getApplication(), imagePrompt)
                         val tag = ImageMessageParser.formatTag(outFile.absolutePath, imagePrompt)
                         GeminiTurnResult.FinalText(
@@ -1339,7 +1419,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
                             userMessage = finalReetUser,
-                            onPartialText = makeStreamCallback(assistantMsgId),
+                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
                         )
                     }
                     effectiveSingleProvider == AiProviderMode.GROQ -> {
@@ -1359,7 +1439,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                                     )
                                 }
                             },
-                            onPartialText = makeStreamCallback(assistantMsgId),
+                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
                         )
                     }
                     effectiveSingleProvider == AiProviderMode.OPENROUTER -> {
@@ -1379,7 +1459,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                                     )
                                 }
                             },
-                            onPartialText = makeStreamCallback(assistantMsgId),
+                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
                         )
                     }
                     else -> {
@@ -1395,33 +1475,64 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             attachedImage = attachedImage,
                             activeTools = activeTools,
                             enableWebSearch = stateSnapshot.enableWebSearch,
-                            onPartialText = makeStreamCallback(assistantMsgId),
+                            onModelAutoSwitched = { newModel ->
+                                prefs.geminiModel = newModel
+                                _uiState.update {
+                                    it.copy(
+                                        geminiModel = newModel,
+                                        statusBanner = "Reet model auto-switched to: $newModel",
+                                    )
+                                }
+                            },
+                            onPartialText = makeStreamCallback(assistantMsgId, singleSpeaker),
                         )
                     }
+                }
+                val finalModelLabel = when {
+                    runsLocalSkillDirectly -> "Local Skill"
+                    imagePrompt != null -> "Free Image AI"
+                    effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> "Free AI"
+                    effectiveSingleProvider == AiProviderMode.GROQ -> "Friday • ${prefs.groqModel}"
+                    effectiveSingleProvider == AiProviderMode.OPENROUTER -> "Jarvis • ${prefs.openRouterModel}"
+                    else -> "Reet • ${prefs.geminiModel}"
                 }
                 handleTurnResult(
                     sessionId = sessionId,
                     assistantMsgId = assistantMsgId,
                     startedAt = startedAt,
-                    geminiModel = modelLabel,
+                    geminiModel = finalModelLabel.ifBlank { modelLabel },
                     firstTurnTitlePrompt = titlePrompt,
                     result = turnResult,
                     allowSmartTitle = imagePrompt == null && !runsLocalSkillDirectly && stateSnapshot.geminiApiKey.isNotBlank(),
+                    speakerTag = singleSpeaker,
                 )
             } catch (_: CancellationException) {
-                val currentPartial = _uiState.value.messages
-                    .firstOrNull { it.id == assistantMsgId }
-                    ?.content
-                    .orEmpty()
-                    .ifBlank { "(Stopped)" }
-                finishAssistantMessage(sessionId, assistantMsgId, currentPartial, "Stopped", emptyList())
+                val currentPartial = CouncilMessageParser.stripTag(
+                    _uiState.value.messages
+                        .firstOrNull { it.id == assistantMsgId }
+                        ?.content
+                        .orEmpty()
+                ).ifBlank { "(Stopped)" }
+                finishAssistantMessage(
+                    sessionId,
+                    assistantMsgId,
+                    formatSingleSpeaker(singleSpeaker, currentPartial),
+                    "Stopped",
+                    emptyList(),
+                )
             } catch (e: Exception) {
-                val errText = if (imagePrompt != null || runsLocalSkillDirectly || provider != AiProviderMode.GEMINI) {
+                val errText = if (imagePrompt != null || runsLocalSkillDirectly || effectiveSingleProvider != AiProviderMode.GEMINI) {
                     e.message ?: "Request failed"
                 } else {
                     "Gemini error: ${e.message ?: "Request failed"}"
                 }
-                finishAssistantMessage(sessionId, assistantMsgId, errText, "Error", emptyList())
+                finishAssistantMessage(
+                    sessionId,
+                    assistantMsgId,
+                    formatSingleSpeaker(singleSpeaker, errText),
+                    "Error",
+                    emptyList(),
+                )
             }
         }
     }
@@ -1463,7 +1574,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "Key private device storage mein save ho gayi hai."
         }
-        val confirmationMarkdown = "🔒 **API Key Saved Privately (Phone Only)**\n\n$savedLines\n\n_Security ke liye aapki key chat history ya GitHub par nahi jaati._\n\n$teamReady"
+        val confirmationMarkdown = CouncilMessageParser.format(
+            "Reet",
+            "Private Key Setup",
+            "reet",
+            "🔒 **API Key Saved Privately (Phone Only)**\n\n$savedLines\n\n_Security ke liye aapki key chat history ya GitHub par nahi jaati._\n\n$teamReady",
+        )
 
         if (state.isTemporaryChat) {
             val confirmMsg = ChatMessage(
@@ -1482,6 +1598,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     messages = it.messages + confirmMsg,
                     statusBanner = "API key saved securely on device!",
                 )
+            }
+            if (detected.geminiKey != null) {
+                syncDiscoveredGeminiModelsAsync(updatedGemini, showFeedback = false)
             }
             if (detected.groqKey != null) {
                 syncDiscoveredGroqModelsAsync(updatedGroq, showFeedback = false)
@@ -1504,6 +1623,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     messages = updatedMsgs,
                     statusBanner = "API key saved securely on device!",
                 )
+            }
+            if (detected.geminiKey != null) {
+                syncDiscoveredGeminiModelsAsync(updatedGemini, showFeedback = false)
             }
             if (detected.groqKey != null) {
                 syncDiscoveredGroqModelsAsync(updatedGroq, showFeedback = false)
@@ -1564,7 +1686,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                         }
-                        CouncilBackend.GEMINI -> Unit
+                        CouncilBackend.GEMINI -> _uiState.update {
+                            it.copy(geminiModel = newModel, statusBanner = "Reet model auto-switched to: $newModel")
+                        }
                     }
                 },
                 onCreateBubble = { _, _, _, initialBody ->
@@ -1774,8 +1898,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (firstTurnTitlePrompt != null && sessionId > 0L && allowSmartTitle) {
             val apiKey = _uiState.value.geminiApiKey
+            val modelId = _uiState.value.geminiModel
             viewModelScope.launch {
-                val smartTitle = CloudHybridClient.generateSmartTitle(apiKey, firstTurnTitlePrompt, replyText)
+                val smartTitle = CloudHybridClient.generateSmartTitle(apiKey, firstTurnTitlePrompt, replyText, modelId)
                 if (!smartTitle.isNullOrBlank()) {
                     val updatedSessions = withContext(Dispatchers.IO) {
                         if (db.listSessions().any { it.id == sessionId }) {
@@ -1810,6 +1935,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 enableScreenControl = stateSnapshot.enableScreenControlPlugin,
                 enableUtilities = stateSnapshot.enableUtilitiesPlugin,
             )
+            val reetSpeaker = Triple("Reet", "Gemini AI", "reet")
             try {
                 val nextResult = CloudHybridClient.resumeAfterConfirmation(
                     context = getApplication(),
@@ -1823,23 +1949,39 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     activeTools = activeTools,
                     enableWebSearch = stateSnapshot.enableWebSearch,
                     toolsUsedSoFar = pendingCtx.result.toolsUsedSoFar,
-                    onPartialText = makeStreamCallback(pendingCtx.assistantMsgId),
+                    onModelAutoSwitched = { newModel ->
+                        prefs.geminiModel = newModel
+                        _uiState.update {
+                            it.copy(
+                                geminiModel = newModel,
+                                statusBanner = "Reet model auto-switched to: $newModel",
+                            )
+                        }
+                    },
+                    onPartialText = makeStreamCallback(pendingCtx.assistantMsgId, reetSpeaker),
                 )
                 handleTurnResult(
                     sessionId = pendingCtx.sessionId,
                     assistantMsgId = pendingCtx.assistantMsgId,
                     startedAt = pendingCtx.startedAt,
-                    geminiModel = stateSnapshot.geminiModel,
+                    geminiModel = prefs.geminiModel,
                     firstTurnTitlePrompt = pendingCtx.firstTurnTitlePrompt,
                     result = nextResult,
+                    speakerTag = reetSpeaker,
                 )
             } catch (_: CancellationException) {
-                finishAssistantMessage(pendingCtx.sessionId, pendingCtx.assistantMsgId, "(Stopped)", "Stopped", emptyList())
+                finishAssistantMessage(
+                    pendingCtx.sessionId,
+                    pendingCtx.assistantMsgId,
+                    formatSingleSpeaker(reetSpeaker, "(Stopped)"),
+                    "Stopped",
+                    emptyList(),
+                )
             } catch (e: Exception) {
                 finishAssistantMessage(
                     pendingCtx.sessionId,
                     pendingCtx.assistantMsgId,
-                    "Plugin error: ${e.message ?: "Failed"}",
+                    formatSingleSpeaker(reetSpeaker, "Plugin error: ${e.message ?: "Failed"}"),
                     "Error",
                     emptyList(),
                 )
@@ -1855,6 +1997,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         firstTurnTitlePrompt: String?,
         result: GeminiTurnResult,
         allowSmartTitle: Boolean = true,
+        speakerTag: Triple<String, String, String>? = null,
     ) {
         when (result) {
             is GeminiTurnResult.FinalText -> {
@@ -1869,7 +2012,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 finishAssistantMessage(
                     sessionId = sessionId,
                     messageId = assistantMsgId,
-                    content = result.text,
+                    content = formatSingleSpeaker(speakerTag, result.text),
                     meta = "%.1fs • %s%s".format(sec, geminiModel, toolsSuffix),
                     citations = result.citations,
                 )
@@ -3001,6 +3144,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun injectGreetingIntoActiveChat(greeting: String) {
+        val formattedGreeting = CouncilMessageParser.format("Reet", "Check-in", "reet", greeting)
         val state = _uiState.value
         if (state.isTemporaryChat || state.currentSessionId <= 0L) {
             tempMessageSeq -= 1L
@@ -3010,7 +3154,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         id = tempMessageSeq,
                         sessionId = -1L,
                         role = "assistant",
-                        content = greeting,
+                        content = formattedGreeting,
                         responseMeta = "Check-in",
                     )
                 )
@@ -3020,8 +3164,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId = state.currentSessionId
         val updated = withContext(Dispatchers.IO) {
             val existingLast = db.getMessages(sessionId).lastOrNull()
-            if (existingLast?.content != greeting) {
-                db.addMessage(sessionId, "assistant", greeting, responseMeta = "Check-in")
+            if (existingLast?.content != formattedGreeting && existingLast?.content != greeting) {
+                db.addMessage(sessionId, "assistant", formattedGreeting, responseMeta = "Check-in")
             }
             db.getMessages(sessionId)
         }

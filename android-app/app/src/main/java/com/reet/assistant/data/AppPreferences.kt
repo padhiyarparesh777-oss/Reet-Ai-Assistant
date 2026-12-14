@@ -66,8 +66,15 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_GEMINI_API_KEY, value).apply()
 
     var geminiModel: String
-        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
-        set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, value).apply()
+        get() {
+            val saved = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)
+            val normalized = normalizeGeminiModelId(saved)
+            if (saved != null && normalized != saved) {
+                prefs.edit().putString(KEY_GEMINI_MODEL, normalized).apply()
+            }
+            return normalized
+        }
+        set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, normalizeGeminiModelId(value)).apply()
 
     var enablePhonePlugin: Boolean
         get() = prefs.getBoolean(KEY_ENABLE_PHONE_PLUGIN, true)
@@ -436,7 +443,23 @@ class AppPreferences(context: Context) {
         const val OPENROUTER_API_KEY_URL = "https://openrouter.ai/settings/keys"
         const val META_DEV_URL =
             "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login"
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        val RETIRED_GEMINI_MODELS = setOf(
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-2.0-flash-exp",
+            "gemini-1.5-flash",
+            "gemini-1.5-pro",
+        )
+
+        fun normalizeGeminiModelId(raw: String?): String {
+            val clean = raw.orEmpty().trim().removePrefix("models/")
+            if (clean.isEmpty() || clean.lowercase() in RETIRED_GEMINI_MODELS) {
+                return DEFAULT_GEMINI_MODEL
+            }
+            return clean
+        }
         const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
         const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
         const val DEFAULT_COMPANION_NICKNAME = "Tittu"
@@ -450,8 +473,10 @@ class AppPreferences(context: Context) {
             "You are Reet (powered by Gemini AI), a helpful, concise, and caring personal AI assistant on Android. Your owner is {NICKNAME}. Your AI teammates in this app are Friday (Groq AI) and Jarvis (OpenRouter Free AI). Match {NICKNAME}'s language (English or Hinglish), use remembered personal facts naturally, and call available phone, web search, or Instagram plugins when helpful."
 
         val GEMINI_MODEL_CHOICES = listOf(
-            GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash (Fast)"),
-            GeminiModelOption("gemini-2.5-pro", "Gemini 2.5 Pro (Smart)"),
+            GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite (Fast)"),
+            GeminiModelOption("gemini-3.5-flash", "Gemini 3.5 Flash"),
+            GeminiModelOption("gemini-3.5-pro", "Gemini 3.5 Pro (Smart)"),
+            GeminiModelOption("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite"),
         )
 
         val GROQ_MODEL_CHOICES = listOf(
@@ -531,7 +556,9 @@ class AppPreferences(context: Context) {
             val identity = "IDENTITY & SQUAD RULES: Your name is $agentName ($engineLabel). " +
                 "Your owner is $owner — always respect and address $owner warmly. " +
                 "Your AI teammates in this chat are: Reet (Gemini AI), Friday (Groq AI), Jarvis (OpenRouter Free AI)$extra. " +
-                "Speak naturally as $agentName in $owner's language (English or Hinglish)."
+                "Speak strictly in first person as $agentName (do NOT speak as another AI or say 'we' for teammates unless synthesizing Final Solution). " +
+                "Previous assistant messages in chat history prefixed like [Reet]:, [Friday]:, or [Jarvis]: show exactly which AI wrote each message. " +
+                "Reply naturally in $owner's language (English or Hinglish)."
             return if (basePrompt.isNotBlank()) {
                 "${resolvePersonaPrompt(basePrompt, owner)}\n\n$identity"
             } else {

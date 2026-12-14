@@ -91,7 +91,124 @@ internal object GeminiSseParser {
     }
 }
 
+object GeminiModelCatalog {
+    val CURATED_FALLBACKS = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.5-pro",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+    )
+
+    private val NON_CHAT_TOKENS = listOf(
+        "embedding",
+        "imagen",
+        "veo",
+        "tts",
+        "aqa",
+        "bisect",
+        "robotics",
+        "native-audio",
+        "computer-use",
+        "deep-research",
+    )
+
+    private val PRIORITY_PREFIXES = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.5-pro",
+        "gemini-3.5",
+        "gemini-3-flash",
+        "gemini-3-pro",
+        "gemini-3",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-2.5",
+    )
+
+    private val MODEL_NAME_REGEX = Regex(""""name"\s*:\s*"models/([^"]+)"""")
+    private val METHODS_BLOCK_REGEX = Regex(""""supportedGenerationMethods"\s*:\s*\[([^\]]*)]""")
+
+    fun normalizeId(modelId: String): String = modelId.trim().removePrefix("models/")
+
+    fun isGeminiChatModel(modelId: String): Boolean {
+        val clean = normalizeId(modelId).lowercase()
+        if (clean.isEmpty()) return false
+        if (!clean.contains("gemini") && !clean.contains("gemma")) return false
+        if (clean in AppPreferences.RETIRED_GEMINI_MODELS) return false
+        return NON_CHAT_TOKENS.none { clean.contains(it) }
+    }
+
+    fun rankGeminiModels(rawIds: List<String>): List<String> =
+        rawIds.map { normalizeId(it) }
+            .distinct()
+            .filter { isGeminiChatModel(it) }
+            .sortedWith(
+                compareBy<String> { id ->
+                    val lower = id.lowercase()
+                    val idx = PRIORITY_PREFIXES.indexOfFirst { lower.startsWith(it) || lower.contains(it) }
+                    if (idx >= 0) idx else PRIORITY_PREFIXES.size
+                }.thenBy { it }
+            )
+
+    fun extractSupportedGenerateContentModels(rawJson: String): List<String> {
+        val matches = MODEL_NAME_REGEX.findAll(rawJson).toList()
+        if (matches.isEmpty()) return emptyList()
+        val collected = mutableListOf<String>()
+        for (i in matches.indices) {
+            val start = matches[i].range.first
+            val end = if (i + 1 < matches.size) matches[i + 1].range.first else rawJson.length
+            val slice = rawJson.substring(start, end)
+            val methodsMatch = METHODS_BLOCK_REGEX.find(slice)
+            val supportsGenerate = methodsMatch == null || methodsMatch.groupValues[1].contains("generateContent")
+            if (supportsGenerate) {
+                collected.add(matches[i].groupValues[1])
+            }
+        }
+        return rankGeminiModels(collected)
+    }
+
+    fun pickFallbackGeminiModel(
+        discoveredIds: List<String>,
+        triedModels: Set<String>,
+    ): String? {
+        val normalizedTried = triedModels.map { normalizeId(it).lowercase() }.toSet()
+        val combined = (rankGeminiModels(discoveredIds) + CURATED_FALLBACKS).distinct()
+        return combined.firstOrNull { normalizeId(it).lowercase() !in normalizedTried }
+    }
+
+    fun isModelUnavailableError(message: String?): Boolean {
+        val lower = message.orEmpty().lowercase()
+        if (lower.isEmpty()) return false
+        return "(404)" in lower ||
+            "no longer available" in lower ||
+            "is not found for api version" in lower ||
+            "not supported for generatecontent" in lower ||
+            "does not exist" in lower
+    }
+}
+
 object CloudHybridClient {
+    suspend fun fetchAvailableGeminiModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@withContext emptyList()
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey"
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val body = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            GeminiModelCatalog.extractSupportedGenerateContentModels(body)
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun generateWithPlugins(
         context: Context,
         prefs: AppPreferences,
@@ -104,6 +221,7 @@ object CloudHybridClient {
         attachedImage: AttachedImage?,
         activeTools: List<PluginToolSpec>,
         enableWebSearch: Boolean,
+        onModelAutoSwitched: ((String) -> Unit)? = null,
         onPartialText: (suspend (String) -> Unit)? = null,
     ): GeminiTurnResult {
         val contents = JSONArray()
@@ -150,12 +268,13 @@ object CloudHybridClient {
             context = context,
             prefs = prefs,
             apiKey = apiKey,
-            modelName = modelName,
+            modelName = AppPreferences.normalizeGeminiModelId(modelName),
             systemPrompt = systemPrompt,
             contents = contents,
             activeTools = activeTools,
             enableWebSearch = enableWebSearch,
             toolsUsed = mutableListOf(),
+            onModelAutoSwitched = onModelAutoSwitched,
             onPartialText = onPartialText,
         )
     }
@@ -172,6 +291,7 @@ object CloudHybridClient {
         activeTools: List<PluginToolSpec>,
         enableWebSearch: Boolean,
         toolsUsedSoFar: List<String>,
+        onModelAutoSwitched: ((String) -> Unit)? = null,
         onPartialText: (suspend (String) -> Unit)? = null,
     ): GeminiTurnResult {
         val toolsUsed = toolsUsedSoFar.toMutableList()
@@ -213,12 +333,13 @@ object CloudHybridClient {
             context = context,
             prefs = prefs,
             apiKey = apiKey,
-            modelName = modelName,
+            modelName = AppPreferences.normalizeGeminiModelId(modelName),
             systemPrompt = systemPrompt,
             contents = savedContents,
             activeTools = activeTools,
             enableWebSearch = enableWebSearch,
             toolsUsed = toolsUsed,
+            onModelAutoSwitched = onModelAutoSwitched,
             onPartialText = onPartialText,
         )
     }
@@ -227,6 +348,7 @@ object CloudHybridClient {
         apiKey: String,
         userMessage: String,
         assistantReply: String,
+        modelName: String = AppPreferences.DEFAULT_GEMINI_MODEL,
     ): String? {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return null
@@ -247,14 +369,31 @@ object CloudHybridClient {
                     )
                 }
             )
-            val responseJson = callGeminiApi(
-                apiKey = cleanKey,
-                modelName = AppPreferences.DEFAULT_GEMINI_MODEL,
-                systemPrompt = "You generate crisp 2-5 word chat titles.",
-                contents = contents,
-                toolsJson = null,
-                timeoutMs = 15_000,
-            )
+            val initialModel = AppPreferences.normalizeGeminiModelId(modelName)
+            val responseJson = try {
+                callGeminiApi(
+                    apiKey = cleanKey,
+                    modelName = initialModel,
+                    systemPrompt = "You generate crisp 2-5 word chat titles.",
+                    contents = contents,
+                    toolsJson = null,
+                    timeoutMs = 15_000,
+                )
+            } catch (e: IllegalStateException) {
+                if (!GeminiModelCatalog.isModelUnavailableError(e.message)) throw e
+                val fallback = GeminiModelCatalog.pickFallbackGeminiModel(
+                    discoveredIds = fetchAvailableGeminiModels(cleanKey),
+                    triedModels = setOf(initialModel),
+                ) ?: throw e
+                callGeminiApi(
+                    apiKey = cleanKey,
+                    modelName = fallback,
+                    systemPrompt = "You generate crisp 2-5 word chat titles.",
+                    contents = contents,
+                    toolsJson = null,
+                    timeoutMs = 15_000,
+                )
+            }
             val parsed = GeminiSseParser.parseChunkJson(responseJson.toString())
             val title = parsed.textDelta
                 .lineSequence()
@@ -279,36 +418,27 @@ object CloudHybridClient {
         activeTools: List<PluginToolSpec>,
         enableWebSearch: Boolean,
         toolsUsed: MutableList<String>,
+        onModelAutoSwitched: ((String) -> Unit)? = null,
         onPartialText: (suspend (String) -> Unit)?,
     ): GeminiTurnResult {
         val toolsCombined = buildToolsPayload(activeTools, enableWebSearch)
         val toolsFunctionsOnly = buildToolsPayload(activeTools, includeSearch = false)
         val collectedCitations = linkedMapOf<String, WebCitation>()
+        var currentModel = GeminiModelCatalog.normalizeId(modelName).ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
 
         repeat(5) {
-            val stepResult = try {
-                streamGeminiTurn(
-                    apiKey = apiKey,
-                    modelName = modelName,
-                    systemPrompt = systemPrompt,
-                    contents = contents,
-                    toolsJson = toolsCombined,
-                    onPartialText = onPartialText,
-                )
-            } catch (e: IllegalStateException) {
-                if (enableWebSearch && activeTools.isNotEmpty() && e.message?.contains("(400)") == true) {
-                    streamGeminiTurn(
-                        apiKey = apiKey,
-                        modelName = modelName,
-                        systemPrompt = systemPrompt,
-                        contents = contents,
-                        toolsJson = toolsFunctionsOnly,
-                        onPartialText = onPartialText,
-                    )
-                } else {
-                    throw e
-                }
-            }
+            val (usedModel, stepResult) = streamWithModelFallback(
+                apiKey = apiKey,
+                initialModel = currentModel,
+                systemPrompt = systemPrompt,
+                contents = contents,
+                toolsCombined = toolsCombined,
+                toolsFunctionsOnly = toolsFunctionsOnly,
+                allowToolOnlyRetry = enableWebSearch && activeTools.isNotEmpty(),
+                onModelAutoSwitched = onModelAutoSwitched,
+                onPartialText = onPartialText,
+            )
+            currentModel = usedModel
 
             stepResult.citations.forEach { collectedCitations[it.url] = it }
 
@@ -387,6 +517,63 @@ object CloudHybridClient {
         )
     }
 
+    private suspend fun streamWithModelFallback(
+        apiKey: String,
+        initialModel: String,
+        systemPrompt: String,
+        contents: JSONArray,
+        toolsCombined: JSONArray?,
+        toolsFunctionsOnly: JSONArray?,
+        allowToolOnlyRetry: Boolean,
+        onModelAutoSwitched: ((String) -> Unit)?,
+        onPartialText: (suspend (String) -> Unit)?,
+    ): Pair<String, StreamedStepResult> {
+        var activeModel = GeminiModelCatalog.normalizeId(initialModel).ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
+        val tried = linkedSetOf(activeModel)
+        var discoveredCache: List<String>? = null
+        var lastError: IllegalStateException? = null
+
+        repeat(4) {
+            try {
+                val res = try {
+                    streamGeminiTurn(
+                        apiKey = apiKey,
+                        modelName = activeModel,
+                        systemPrompt = systemPrompt,
+                        contents = contents,
+                        toolsJson = toolsCombined,
+                        onPartialText = onPartialText,
+                    )
+                } catch (e: IllegalStateException) {
+                    if (allowToolOnlyRetry && e.message?.contains("(400)") == true) {
+                        streamGeminiTurn(
+                            apiKey = apiKey,
+                            modelName = activeModel,
+                            systemPrompt = systemPrompt,
+                            contents = contents,
+                            toolsJson = toolsFunctionsOnly,
+                            onPartialText = onPartialText,
+                        )
+                    } else {
+                        throw e
+                    }
+                }
+                return activeModel to res
+            } catch (e: IllegalStateException) {
+                if (!GeminiModelCatalog.isModelUnavailableError(e.message)) {
+                    throw e
+                }
+                lastError = e
+                val discovered = discoveredCache ?: fetchAvailableGeminiModels(apiKey).also { discoveredCache = it }
+                val fallback = GeminiModelCatalog.pickFallbackGeminiModel(discovered, tried) ?: throw e
+                tried.add(fallback)
+                activeModel = fallback
+                onModelAutoSwitched?.invoke(fallback)
+            }
+        }
+        throw lastError ?: IllegalStateException("No working Gemini model found for this API key.")
+    }
+
     private data class StreamedStepResult(
         val fullText: String,
         val functionCall: JSONObject?,
@@ -405,8 +592,9 @@ object CloudHybridClient {
         val cleanKey = apiKey.trim()
         require(cleanKey.isNotEmpty()) { "Add a Gemini API key to activate Reet." }
 
+        val cleanModel = GeminiModelCatalog.normalizeId(modelName).ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
         val endpoint =
-            "https://generativelanguage.googleapis.com/v1beta/models/${modelName.trim()}:streamGenerateContent?alt=sse&key=$cleanKey"
+            "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:streamGenerateContent?alt=sse&key=$cleanKey"
 
         val payload = JSONObject().apply {
             put(
@@ -543,8 +731,9 @@ object CloudHybridClient {
         val cleanKey = apiKey.trim()
         require(cleanKey.isNotEmpty()) { "Add a Gemini API key to activate Reet." }
 
+        val cleanModel = GeminiModelCatalog.normalizeId(modelName).ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
         val endpoint =
-            "https://generativelanguage.googleapis.com/v1beta/models/${modelName.trim()}:generateContent?key=$cleanKey"
+            "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=$cleanKey"
 
         val payload = JSONObject().apply {
             put(
