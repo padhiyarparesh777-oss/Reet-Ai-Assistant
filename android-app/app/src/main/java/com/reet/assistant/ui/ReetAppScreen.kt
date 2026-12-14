@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
@@ -123,6 +124,7 @@ import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
 import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.TaskItem
+import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.CompanionMessageBank
@@ -1145,6 +1147,25 @@ private fun ChatView(
                         Text("Imagine", style = MaterialTheme.typography.labelSmall)
                     }
                 }
+                WaterDropButton(
+                    onClick = {
+                        attachTrayOpen = false
+                        val trimmed = input.trim()
+                        val nextText = when {
+                            trimmed.startsWith("/council", ignoreCase = true) -> input
+                            trimmed.isEmpty() -> "/council "
+                            else -> "/council $trimmed"
+                        }
+                        onInputChange(nextText)
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Groups, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Council", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
         }
 
@@ -1256,6 +1277,14 @@ private fun ChatView(
     }
 }
 
+private fun councilSpeakerAccentColor(accentKey: String, primary: Color, secondary: Color): Color = when (accentKey) {
+    "gemini", "gemini_pro" -> Color(0xFF3B82F6)
+    "groq_70b" -> Color(0xFFF97316)
+    "groq_8b" -> Color(0xFF14B8A6)
+    "consensus" -> secondary
+    else -> primary
+}
+
 @Composable
 private fun ChatBubble(
     message: ChatMessage,
@@ -1276,8 +1305,12 @@ private fun ChatBubble(
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val glass = LocalGlassPalette.current
-    val parsedImage = remember(message.content) {
-        if (isUser) null else ImageMessageParser.parse(message.content)
+    val parsedCouncil = remember(message.content, isUser) {
+        if (isUser) null else CouncilMessageParser.parse(message.content)
+    }
+    val cleanAssistantText = parsedCouncil?.cleanBody ?: message.content
+    val parsedImage = remember(cleanAssistantText, isUser) {
+        if (isUser) null else ImageMessageParser.parse(cleanAssistantText)
     }
     val decodedGeneratedBitmap = remember(parsedImage?.imagePath) {
         parsedImage?.imagePath?.let { path ->
@@ -1310,6 +1343,48 @@ private fun ChatBubble(
                         color = glass.userBubbleText,
                     )
                 } else {
+                    if (parsedCouncil?.speaker != null) {
+                        val accent = councilSpeakerAccentColor(
+                            accentKey = parsedCouncil.accentKey,
+                            primary = MaterialTheme.colorScheme.primary,
+                            secondary = MaterialTheme.colorScheme.secondary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (parsedCouncil.accentKey == "consensus") {
+                                    Icons.Rounded.AutoAwesome
+                                } else {
+                                    Icons.Rounded.Groups
+                                },
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = parsedCouncil.speaker,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = accent,
+                            )
+                            if (parsedCouncil.stage.isNotBlank()) {
+                                Text(
+                                    text = "• ${parsedCouncil.stage}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(7.dp))
+                    }
                     if (decodedGeneratedBitmap != null && parsedImage?.imagePath != null) {
                         Image(
                             bitmap = decodedGeneratedBitmap.asImageBitmap(),
@@ -1351,7 +1426,7 @@ private fun ChatBubble(
                             Spacer(Modifier.height(8.dp))
                         }
                     }
-                    val displayMarkdown = parsedImage?.textWithoutTags ?: message.content
+                    val displayMarkdown = parsedImage?.textWithoutTags ?: cleanAssistantText
                     if (displayMarkdown.isNotBlank() || decodedGeneratedBitmap == null) {
                         MarkdownMessageText(
                             markdown = displayMarkdown.ifBlank { "..." },
@@ -1416,7 +1491,7 @@ private fun ChatBubble(
         } else if (message.content.isNotBlank()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                    onClick = { clipboard.setText(AnnotatedString(cleanAssistantText)) },
                     modifier = Modifier.size(28.dp),
                 ) {
                     Icon(Icons.Rounded.ContentCopy, "Copy", modifier = Modifier.size(15.dp))
@@ -1751,7 +1826,7 @@ private fun GeneralSettingsSection(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "Free AI bina API key ke chalta hai (1 reply / 45s per IP). Fast chat ke liye Groq (free key) ya full Vision + Web + Plugins ke liye Gemini key add karein.",
+                    text = "Free AI bina API key ke chalta hai (1 reply / 45s). Fast 0.5s chat ke liye Groq key aur full Vision + Web + Plugins ke liye Gemini key add karein. AI Council (Multi-AI) mode ya '/council' command se saare Gemini + Groq models ek hi chat mein aapas mein debate karke final solution dete hain — apni keys seedha Chat box mein bhi paste kar sakte hain.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -43,7 +43,12 @@ import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.ReetDatabase
 import com.reet.assistant.data.TaskItem
 import com.reet.assistant.data.TrainingExporter
+import com.reet.assistant.engine.AiCouncilEngine
+import com.reet.assistant.engine.ApiKeyPasteDetector
 import com.reet.assistant.engine.CloudHybridClient
+import com.reet.assistant.engine.CouncilMessageParser
+import com.reet.assistant.engine.CouncilRosterBuilder
+import com.reet.assistant.engine.DetectedApiKeys
 import com.reet.assistant.engine.GeminiTurnResult
 import com.reet.assistant.engine.ImageGenClient
 import com.reet.assistant.engine.ImageMessageParser
@@ -78,6 +83,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -173,6 +180,7 @@ data class ReetUiState(
             AiProviderMode.GEMINI -> AiProviderMode.GEMINI
             AiProviderMode.GROQ -> AiProviderMode.GROQ
             AiProviderMode.FREE_CLOUD -> AiProviderMode.FREE_CLOUD
+            AiProviderMode.COUNCIL -> AiProviderMode.COUNCIL
             AiProviderMode.AUTO -> when {
                 geminiApiKey.isNotBlank() -> AiProviderMode.GEMINI
                 groqApiKey.isNotBlank() -> AiProviderMode.GROQ
@@ -188,6 +196,11 @@ data class ReetUiState(
             AiProviderMode.FREE_CLOUD, AiProviderMode.AUTO -> true
             AiProviderMode.GROQ -> groqApiKey.isNotBlank()
             AiProviderMode.GEMINI -> geminiApiKey.isNotBlank()
+            AiProviderMode.COUNCIL -> CouncilRosterBuilder.buildMembers(
+                geminiKey = geminiApiKey,
+                geminiModel = geminiModel,
+                groqKey = groqApiKey,
+            ).size >= 2
         }
 
     val activeProviderLabel: String
@@ -201,6 +214,14 @@ data class ReetUiState(
                 .firstOrNull { it.id == geminiModel }
                 ?.label
                 ?: geminiModel
+            AiProviderMode.COUNCIL -> {
+                val count = CouncilRosterBuilder.buildMembers(
+                    geminiKey = geminiApiKey,
+                    geminiModel = geminiModel,
+                    groqKey = groqApiKey,
+                ).size
+                if (count >= 2) "AI Council ($count models)" else "AI Council (Add Key)"
+            }
         }
 
     val isFirebaseConfigured: Boolean
@@ -757,22 +778,48 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         if ((text.isEmpty() && attachedDoc == null && attachedImg == null) || state.isGenerating) {
             return
         }
+        val detectedKeys = if (attachedImg == null && attachedDoc == null) {
+            ApiKeyPasteDetector.inspect(text)
+        } else {
+            null
+        }
+        if (detectedKeys != null && detectedKeys.shouldInterceptMessage) {
+            handlePrivateKeyPaste(detectedKeys)
+            return
+        }
+
         val isImageRequest = attachedImg == null && ImagePromptDetector.extractImagePrompt(text) != null
+        val (requestedCouncil, _) = CouncilRosterBuilder.extractCouncilRequest(text, state.resolvedProvider)
         val directLocalSkill = attachedImg == null &&
             attachedDoc == null &&
             LocalSkillRouter.match(text, state.customSkills)?.customPromptOverride == null
         val provider = state.resolvedProvider
-        if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GEMINI && state.geminiApiKey.isBlank()) {
-            _uiState.update {
-                it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
+        val effectiveCouncil = requestedCouncil && !isImageRequest && !directLocalSkill && attachedImg == null
+        if (effectiveCouncil) {
+            val roster = CouncilRosterBuilder.buildMembers(
+                geminiKey = state.geminiApiKey,
+                geminiModel = state.geminiModel,
+                groqKey = state.groqApiKey,
+            )
+            if (roster.size < 2) {
+                _uiState.update {
+                    it.copy(statusBanner = "AI Council ke liye apni Gemini ya Groq API key Chat box mein paste karein (ya Settings mein add karein).")
+                }
+                return
             }
-            return
-        }
-        if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GROQ && state.groqApiKey.isBlank()) {
-            _uiState.update {
-                it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
+        } else {
+            if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GEMINI && state.geminiApiKey.isBlank()) {
+                _uiState.update {
+                    it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
+                }
+                return
             }
-            return
+            if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GROQ && state.groqApiKey.isBlank()) {
+                _uiState.update {
+                    it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
+                }
+                return
+            }
         }
         if (provider != AiProviderMode.GEMINI && attachedImg != null) {
             _uiState.update {
@@ -799,8 +846,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val modelUserPrompt = if (attachedDoc != null) {
-            val topChunks = DocumentChunker.retrieveTopChunks(effectiveQuestion, attachedDoc.chunks, limit = 4)
-            "Document (${attachedDoc.name}) relevant excerpts:\n```\n${topChunks.joinToString("\n---\n")}\n```\n\nUser request: $effectiveQuestion"
+            val (docCouncil, cleanDocQuestion) = CouncilRosterBuilder.extractCouncilRequest(effectiveQuestion, provider)
+            val topChunks = DocumentChunker.retrieveTopChunks(cleanDocQuestion, attachedDoc.chunks, limit = 4)
+            val docBody = "Document (${attachedDoc.name}) relevant excerpts:\n```\n${topChunks.joinToString("\n---\n")}\n```\n\nUser request: $cleanDocQuestion"
+            if (docCouncil) "/council $docBody" else docBody
         } else {
             effectiveQuestion
         }
@@ -880,18 +929,40 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
         val effectiveUserPrompt = localMatch?.customPromptOverride ?: modelUserText
         val runsLocalSkillDirectly = localMatch != null && localMatch.customPromptOverride == null
+        val (requestedCouncil, councilCleanPrompt) = CouncilRosterBuilder.extractCouncilRequest(
+            modelUserText,
+            stateSnapshot.resolvedProvider,
+        )
+        val isCouncilTurn = requestedCouncil &&
+            attachedImage == null &&
+            imagePrompt == null &&
+            !runsLocalSkillDirectly
         val provider = stateSnapshot.resolvedProvider
-        if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GEMINI && stateSnapshot.geminiApiKey.isBlank()) {
-            _uiState.update {
-                it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
+        if (isCouncilTurn) {
+            val roster = CouncilRosterBuilder.buildMembers(
+                geminiKey = stateSnapshot.geminiApiKey,
+                geminiModel = stateSnapshot.geminiModel,
+                groqKey = stateSnapshot.groqApiKey,
+            )
+            if (roster.size < 2) {
+                _uiState.update {
+                    it.copy(statusBanner = "AI Council ke liye apni Gemini ya Groq API key Chat box mein paste karein (ya Settings mein add karein).")
+                }
+                return
             }
-            return
-        }
-        if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GROQ && stateSnapshot.groqApiKey.isBlank()) {
-            _uiState.update {
-                it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
+        } else {
+            if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GEMINI && stateSnapshot.geminiApiKey.isBlank()) {
+                _uiState.update {
+                    it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
+                }
+                return
             }
-            return
+            if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GROQ && stateSnapshot.groqApiKey.isBlank()) {
+                _uiState.update {
+                    it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
+                }
+                return
+            }
         }
         if (provider != AiProviderMode.GEMINI && attachedImage != null) {
             _uiState.update {
@@ -905,26 +976,30 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val isTemp = stateSnapshot.isTemporaryChat
             val sessionId = if (isTemp) -1L else stateSnapshot.currentSessionId
             val isFirstMessage = stateSnapshot.messages.isEmpty()
-            val historyBeforeSend = if (addUserMessageToDb) {
+            val historyBeforeSend = (if (addUserMessageToDb) {
                 stateSnapshot.messages
             } else {
                 stateSnapshot.messages.dropLast(1)
-            }
+            }).map { it.copy(content = CouncilMessageParser.stripTag(it.content)) }
 
-            val assistantMsgId: Long
+            var assistantMsgId = -1L
             val relevantMemories: List<MemoryEntry>
             var learnedBanner: String? = null
 
             if (isTemp) {
                 relevantMemories = emptyList()
                 val userTempId = tempMessageSeq--
-                assistantMsgId = tempMessageSeq--
+                if (!isCouncilTurn) {
+                    assistantMsgId = tempMessageSeq--
+                }
                 val nextMessages = buildList {
                     addAll(stateSnapshot.messages)
                     if (addUserMessageToDb) {
                         add(ChatMessage(id = userTempId, sessionId = -1L, role = "user", content = displayUserText))
                     }
-                    add(ChatMessage(id = assistantMsgId, sessionId = -1L, role = "assistant", content = ""))
+                    if (!isCouncilTurn) {
+                        add(ChatMessage(id = assistantMsgId, sessionId = -1L, role = "assistant", content = ""))
+                    }
                 }
                 _uiState.update {
                     it.copy(
@@ -952,8 +1027,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     MemoryEngine.retrieveRelevant(modelUserText, entries, limit = 6)
                 }
 
-                assistantMsgId = withContext(Dispatchers.IO) {
-                    db.addMessage(sessionId, "assistant", "")
+                if (!isCouncilTurn) {
+                    assistantMsgId = withContext(Dispatchers.IO) {
+                        db.addMessage(sessionId, "assistant", "")
+                    }
                 }
 
                 val refreshedMemories = withContext(Dispatchers.IO) { db.listMemories() }
@@ -1001,6 +1078,20 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 provider == AiProviderMode.FREE_CLOUD -> "Free AI"
                 provider == AiProviderMode.GROQ -> stateSnapshot.groqModel
                 else -> stateSnapshot.geminiModel
+            }
+
+            if (isCouncilTurn) {
+                executeCouncilDebateTurn(
+                    sessionId = sessionId,
+                    isTemp = isTemp,
+                    stateSnapshot = stateSnapshot,
+                    resolvedSystemPrompt = resolvedSystemPrompt,
+                    historyBeforeSend = historyBeforeSend,
+                    memoryContext = memoryContext,
+                    userQuestion = councilCleanPrompt,
+                    firstTurnTitlePrompt = titlePrompt,
+                )
+                return@launch
             }
 
             try {
@@ -1092,6 +1183,320 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun handlePrivateKeyPaste(detected: DetectedApiKeys) {
+        detected.geminiKey?.let { prefs.geminiApiKey = it }
+        detected.groqKey?.let { prefs.groqApiKey = it }
+        if (prefs.aiProvider == AiProviderMode.FREE_CLOUD.prefValue) {
+            prefs.aiProvider = AiProviderMode.AUTO.prefValue
+        }
+        val nextProviderMode = AiProviderMode.fromPref(prefs.aiProvider)
+        val state = _uiState.value
+        val updatedGemini = prefs.geminiApiKey
+        val updatedGroq = prefs.groqApiKey
+        val roster = CouncilRosterBuilder.buildMembers(
+            geminiKey = updatedGemini,
+            geminiModel = state.geminiModel,
+            groqKey = updatedGroq,
+        )
+        val savedLines = buildList {
+            detected.geminiKey?.let {
+                add("• Gemini Key saved locally: `${ApiKeyPasteDetector.maskKey(it)}`")
+            }
+            detected.groqKey?.let {
+                add("• Groq Key saved locally: `${ApiKeyPasteDetector.maskKey(it)}`")
+            }
+        }.joinToString("\n")
+
+        val councilReadyHint = if (roster.size >= 2) {
+            "Active AI Council models (${roster.size}): ${roster.joinToString(", ") { it.displayName }}.\n\nAb aap **+ button -> Council** dabake ya `/council <apna sawaal>` likhkar sabhi AIs ko ek hi chat mein live debate karwa sakte hain, ya **Settings -> AI Mode -> AI Council** chun sakte hain."
+        } else {
+            "Key private device storage mein save ho gayi hai."
+        }
+        val confirmationMarkdown = "🔒 **API Key Saved Privately (Device Only)**\n\n$savedLines\n\n_Security ke liye aapki key chat history aur GitHub se bilkul alag rakhi gayi hai._\n\n$councilReadyHint"
+
+        if (state.isTemporaryChat) {
+            val confirmMsg = ChatMessage(
+                id = tempMessageSeq--,
+                sessionId = -1L,
+                role = "assistant",
+                content = confirmationMarkdown,
+                responseMeta = "Private Key Setup",
+            )
+            _uiState.update {
+                it.copy(
+                    geminiApiKey = updatedGemini,
+                    groqApiKey = updatedGroq,
+                    aiProvider = nextProviderMode,
+                    messages = it.messages + confirmMsg,
+                    statusBanner = "API key saved securely on device!",
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val sessionId = state.currentSessionId
+            val updatedMsgs = withContext(Dispatchers.IO) {
+                db.addMessage(sessionId, "assistant", confirmationMarkdown, "Private Key Setup")
+                db.getMessages(sessionId)
+            }
+            _uiState.update {
+                it.copy(
+                    geminiApiKey = updatedGemini,
+                    groqApiKey = updatedGroq,
+                    aiProvider = nextProviderMode,
+                    messages = updatedMsgs,
+                    statusBanner = "API key saved securely on device!",
+                )
+            }
+        }
+    }
+
+    private suspend fun executeCouncilDebateTurn(
+        sessionId: Long,
+        isTemp: Boolean,
+        stateSnapshot: ReetUiState,
+        resolvedSystemPrompt: String,
+        historyBeforeSend: List<ChatMessage>,
+        memoryContext: String,
+        userQuestion: String,
+        firstTurnTitlePrompt: String?,
+    ) {
+        val bubbleMutex = Mutex()
+        val councilBubbleIds = mutableListOf<Long>()
+        val finalContentById = mutableMapOf<Long, Pair<String, String>>()
+        try {
+            val councilResult = AiCouncilEngine.runCouncilDebate(
+                context = getApplication(),
+                prefs = prefs,
+                geminiKey = stateSnapshot.geminiApiKey,
+                geminiModel = stateSnapshot.geminiModel,
+                groqKey = stateSnapshot.groqApiKey,
+                baseSystemPrompt = resolvedSystemPrompt,
+                history = historyBeforeSend,
+                memoryContext = memoryContext,
+                userQuestion = userQuestion,
+                onCreateBubble = { _, _, _, initialBody ->
+                    bubbleMutex.withLock {
+                        val newId = if (isTemp) {
+                            tempMessageSeq--
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                db.addMessage(sessionId, "assistant", initialBody)
+                            }
+                        }
+                        councilBubbleIds.add(newId)
+                        _uiState.update { state ->
+                            state.copy(
+                                messages = state.messages + ChatMessage(
+                                    id = newId,
+                                    sessionId = sessionId,
+                                    role = "assistant",
+                                    content = initialBody,
+                                )
+                            )
+                        }
+                        newId
+                    }
+                },
+                onUpdateBubble = { msgId, formattedContent ->
+                    _uiState.update { state ->
+                        state.copy(
+                            messages = state.messages.map { msg ->
+                                if (msg.id == msgId) msg.copy(content = formattedContent) else msg
+                            }
+                        )
+                    }
+                },
+                onFinalizeBubble = { msgId, formattedContent, meta ->
+                    val clean = formattedContent.trim()
+                    bubbleMutex.withLock {
+                        finalContentById[msgId] = clean to meta
+                    }
+                    if (!isTemp && sessionId > 0L) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            db.updateMessageContent(msgId, clean, meta)
+                        }
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            messages = state.messages.map { msg ->
+                                if (msg.id == msgId) msg.copy(content = clean, responseMeta = meta) else msg
+                            }
+                        )
+                    }
+                },
+            )
+            refreshAndFinishPostTurn(
+                sessionId = sessionId,
+                focusMessageId = councilResult.finalMessageId,
+                replyTextForExtras = councilResult.finalConsensusText,
+                firstTurnTitlePrompt = firstTurnTitlePrompt,
+                allowSmartTitle = stateSnapshot.geminiApiKey.isNotBlank(),
+            )
+        } catch (_: CancellationException) {
+            finalizeInterruptedCouncilTurn(
+                sessionId = sessionId,
+                isTemp = isTemp,
+                bubbleIds = councilBubbleIds,
+                finalizedMap = finalContentById,
+                statusMeta = "Stopped",
+                fallbackNote = "(Stopped)",
+            )
+        } catch (e: Exception) {
+            finalizeInterruptedCouncilTurn(
+                sessionId = sessionId,
+                isTemp = isTemp,
+                bubbleIds = councilBubbleIds,
+                finalizedMap = finalContentById,
+                statusMeta = "Error",
+                fallbackNote = "AI Council error: ${e.message ?: "Request failed"}",
+            )
+        }
+    }
+
+    private suspend fun finalizeInterruptedCouncilTurn(
+        sessionId: Long,
+        isTemp: Boolean,
+        bubbleIds: List<Long>,
+        finalizedMap: Map<Long, Pair<String, String>>,
+        statusMeta: String,
+        fallbackNote: String,
+    ) {
+        val currentMsgs = _uiState.value.messages.associateBy { it.id }
+        val unfinishedIds = bubbleIds.filter { it !in finalizedMap }
+        val resolvedUnfinished = unfinishedIds.associateWith { id ->
+            val existing = currentMsgs[id]?.content.orEmpty()
+            val parsed = CouncilMessageParser.parse(existing)
+            val cleanBody = parsed.cleanBody.let { body ->
+                if (body.isBlank() ||
+                    body == "Thinking..." ||
+                    body == "Reviewing other AIs' points..." ||
+                    body == "Combining best points into final answer..."
+                ) {
+                    fallbackNote
+                } else {
+                    body
+                }
+            }
+            if (parsed.speaker != null) {
+                CouncilMessageParser.format(parsed.speaker, parsed.stage, parsed.accentKey, cleanBody)
+            } else {
+                cleanBody
+            }
+        }
+        withContext(NonCancellable + Dispatchers.IO) {
+            if (!isTemp && sessionId > 0L) {
+                for ((id, formatted) in resolvedUnfinished) {
+                    db.updateMessageContent(id, formatted, statusMeta)
+                }
+                if (bubbleIds.isEmpty()) {
+                    db.addMessage(sessionId, "assistant", fallbackNote, statusMeta)
+                }
+            }
+        }
+        val refreshedMsgs = if (!isTemp && sessionId > 0L) {
+            withContext(NonCancellable + Dispatchers.IO) { db.getMessages(sessionId) }
+        } else {
+            null
+        }
+        _uiState.update { state ->
+            val updated = refreshedMsgs ?: state.messages.map { msg ->
+                val resolved = resolvedUnfinished[msg.id]
+                if (resolved != null) {
+                    msg.copy(content = resolved, responseMeta = statusMeta)
+                } else {
+                    msg
+                }
+            }.let { list ->
+                if (bubbleIds.isEmpty()) {
+                    list + ChatMessage(id = tempMessageSeq--, sessionId = sessionId, role = "assistant", content = fallbackNote, responseMeta = statusMeta)
+                } else {
+                    list
+                }
+            }
+            state.copy(
+                messages = updated,
+                isGenerating = false,
+                pendingAction = null,
+            )
+        }
+    }
+
+    private suspend fun refreshAndFinishPostTurn(
+        sessionId: Long,
+        focusMessageId: Long,
+        replyTextForExtras: String,
+        firstTurnTitlePrompt: String?,
+        allowSmartTitle: Boolean,
+    ) {
+        val refreshBundle = withContext(NonCancellable + Dispatchers.IO) {
+            val msgs = if (sessionId > 0L) db.getMessages(sessionId) else null
+            PostTurnRefreshBundle(
+                messages = msgs,
+                tasks = db.listTasks(includeDone = true),
+                habits = db.listHabits(),
+                expenses = db.listExpenses(),
+                stats = db.getExpenseStats(),
+                weekly = db.getLast7DaysExpenses(),
+            )
+        }
+        val latestMsgs = refreshBundle.messages
+        _uiState.update { state ->
+            state.copy(
+                messages = latestMsgs ?: state.messages,
+                systemPrompt = prefs.systemPrompt,
+                tasks = refreshBundle.tasks,
+                habits = refreshBundle.habits,
+                expenses = refreshBundle.expenses,
+                expenseStats = refreshBundle.stats,
+                weeklySpendPoints = refreshBundle.weekly,
+                isGenerating = false,
+                pendingAction = null,
+            )
+        }
+        if (sessionId > 0L && prefs.firebaseAutoSync && _uiState.value.firebaseUserEmail != null) {
+            val activeSession = _uiState.value.sessions.firstOrNull { it.id == sessionId }
+            val msgs = latestMsgs.orEmpty()
+            if (activeSession != null && msgs.isNotEmpty()) {
+                viewModelScope.launch {
+                    FirebaseCloudSync.pushSession(getApplication(), prefs, activeSession, msgs)
+                }
+            }
+        }
+        triggerPostReplyExtras(sessionId, focusMessageId, replyTextForExtras, firstTurnTitlePrompt, allowSmartTitle)
+    }
+
+    private fun triggerPostReplyExtras(
+        sessionId: Long,
+        assistantMsgId: Long,
+        replyText: String,
+        firstTurnTitlePrompt: String?,
+        allowSmartTitle: Boolean,
+    ) {
+        if (firstTurnTitlePrompt != null && sessionId > 0L && allowSmartTitle) {
+            val apiKey = _uiState.value.geminiApiKey
+            viewModelScope.launch {
+                val smartTitle = CloudHybridClient.generateSmartTitle(apiKey, firstTurnTitlePrompt, replyText)
+                if (!smartTitle.isNullOrBlank()) {
+                    val updatedSessions = withContext(Dispatchers.IO) {
+                        if (db.listSessions().any { it.id == sessionId }) {
+                            db.updateSessionTitle(sessionId, smartTitle)
+                        }
+                        db.listSessions()
+                    }
+                    _uiState.update { it.copy(sessions = updatedSessions) }
+                }
+            }
+        }
+        val shouldSpeakReply = _uiState.value.handsFreeVoice || speakNextReplyFromWake
+        speakNextReplyFromWake = false
+        if (shouldSpeakReply) {
+            _uiState.update { it.copy(speakingMessageId = assistantMsgId) }
+            voiceHelper.speak(CouncilMessageParser.stripTag(replyText), prefs.voiceRate)
+        }
+    }
+
     fun resolvePendingAction(approved: Boolean) {
         val pendingCtx = pendingTurnContext ?: return
         pendingTurnContext = null
@@ -1171,25 +1576,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     citations = result.citations,
                 )
                 if (firstTurnTitlePrompt != null && sessionId > 0L && allowSmartTitle) {
-                    val apiKey = _uiState.value.geminiApiKey
-                    viewModelScope.launch {
-                        val smartTitle = CloudHybridClient.generateSmartTitle(apiKey, firstTurnTitlePrompt, result.text)
-                        if (!smartTitle.isNullOrBlank()) {
-                            val updatedSessions = withContext(Dispatchers.IO) {
-                                if (db.listSessions().any { it.id == sessionId }) {
-                                    db.updateSessionTitle(sessionId, smartTitle)
-                                }
-                                db.listSessions()
-                            }
-                            _uiState.update { it.copy(sessions = updatedSessions) }
-                        }
-                    }
-                }
-                val shouldSpeakReply = _uiState.value.handsFreeVoice || speakNextReplyFromWake
-                speakNextReplyFromWake = false
-                if (shouldSpeakReply) {
-                    _uiState.update { it.copy(speakingMessageId = assistantMsgId) }
-                    voiceHelper.speak(result.text, prefs.voiceRate)
+                    triggerPostReplyExtras(sessionId, assistantMsgId, result.text, firstTurnTitlePrompt, true)
+                } else {
+                    triggerPostReplyExtras(sessionId, assistantMsgId, result.text, null, false)
                 }
             }
 
@@ -1454,7 +1843,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(speakingMessageId = null) }
         } else {
             _uiState.update { it.copy(speakingMessageId = message.id) }
-            voiceHelper.speak(message.content, prefs.voiceRate)
+            voiceHelper.speak(CouncilMessageParser.stripTag(message.content), prefs.voiceRate)
         }
     }
 
@@ -2183,8 +2572,14 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
         val sb = StringBuilder("# $currentTitle\n\n")
         for (msg in _uiState.value.messages) {
-            val label = if (msg.role == "user") "**You**" else "**Reet**"
-            sb.append("$label:\n${msg.content}\n\n")
+            val parsed = if (msg.role == "user") null else CouncilMessageParser.parse(msg.content)
+            val label = when {
+                msg.role == "user" -> "**You**"
+                parsed?.speaker != null -> "**${parsed.speaker}**" + if (parsed.stage.isNotBlank()) " (${parsed.stage})" else ""
+                else -> "**Reet**"
+            }
+            val cleanContent = parsed?.cleanBody ?: msg.content
+            sb.append("$label:\n$cleanContent\n\n")
         }
         return sb.toString().trim()
     }

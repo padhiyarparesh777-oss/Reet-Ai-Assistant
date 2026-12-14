@@ -19,6 +19,7 @@ enum class AiProviderMode(
     val label: String,
 ) {
     AUTO("auto", "Auto (Smart)"),
+    COUNCIL("council", "AI Council (Multi-AI)"),
     FREE_CLOUD("free_cloud", "Free AI (No Key)"),
     GROQ("groq", "Groq Fast"),
     GEMINI("gemini", "Gemini Key"),
