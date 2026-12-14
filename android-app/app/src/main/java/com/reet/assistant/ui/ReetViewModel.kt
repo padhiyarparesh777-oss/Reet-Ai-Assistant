@@ -2243,6 +2243,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 enableProductivity = stateSnapshot.enableProductivityPlugin,
                 enableScreenControl = stateSnapshot.enableScreenControlPlugin,
                 enableUtilities = stateSnapshot.enableUtilitiesPlugin,
+                enableWorkspace = stateSnapshot.enableWorkspacePlugin,
+                includeAgentCollab = true,
             )
             val reetSpeaker = Triple("Reet", "Gemini AI", "reet")
             try {

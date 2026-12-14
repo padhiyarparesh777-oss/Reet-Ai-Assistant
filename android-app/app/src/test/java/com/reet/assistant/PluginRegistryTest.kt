@@ -10,26 +10,46 @@ import org.junit.Test
 class PluginRegistryTest {
     @Test
     fun filtersToolsByEnabledPlugins() {
-        val phoneOnly = PluginRegistry.activeTools(enablePhone = true, enableInstagram = false)
+        val phoneOnly = PluginRegistry.activeTools(
+            enablePhone = true,
+            enableInstagram = false,
+            enableWorkspace = false,
+            includeAgentCollab = false,
+        )
         assertTrue(phoneOnly.all { it.category == "phone" })
         assertNotNull(phoneOnly.firstOrNull { it.name == "find_contact" })
         assertNotNull(phoneOnly.firstOrNull { it.name == "get_device_status" })
 
-        val igOnly = PluginRegistry.activeTools(enablePhone = false, enableInstagram = true)
+        val igOnly = PluginRegistry.activeTools(
+            enablePhone = false,
+            enableInstagram = true,
+            enableWorkspace = false,
+            includeAgentCollab = false,
+        )
         assertTrue(igOnly.all { it.category == "instagram" })
 
-        val none = PluginRegistry.activeTools(enablePhone = false, enableInstagram = false)
+        val none = PluginRegistry.activeTools(
+            enablePhone = false,
+            enableInstagram = false,
+            enableWorkspace = false,
+            includeAgentCollab = false,
+        )
         assertEquals(0, none.size)
 
         val productivityOnly = PluginRegistry.activeTools(
             enablePhone = false,
             enableInstagram = false,
             enableProductivity = true,
+            enableWorkspace = false,
+            includeAgentCollab = false,
         )
         assertTrue(productivityOnly.all { it.category == "productivity" })
         assertNotNull(productivityOnly.firstOrNull { it.name == "add_task_reminder" })
         assertNotNull(productivityOnly.firstOrNull { it.name == "log_expense" })
         assertNotNull(productivityOnly.firstOrNull { it.name == "get_expense_summary" })
+
+        val withWorkspace = PluginRegistry.activeTools(enablePhone = false, enableInstagram = false)
+        assertTrue(withWorkspace.any { it.category == "workspace" })
     }
 
     @Test
