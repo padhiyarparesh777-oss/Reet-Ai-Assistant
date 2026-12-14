@@ -148,6 +148,7 @@ import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.WebCitation
+import com.reet.assistant.plugins.AiPluginRecord
 import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.McpRemoteToolMapper
 import com.reet.assistant.plugins.ReminderScheduler
@@ -245,6 +246,11 @@ fun ReetAppScreen(
     onToggleCustomProviderSquad: (String, Boolean) -> Unit,
     onDeleteCustomProvider: (String) -> Unit,
     onTestCustomProvider: (String, String, String) -> Unit,
+    onAddAiPlugin: (String, String, String, String, Set<String>, String) -> Unit,
+    onToggleAiPluginEnabled: (String, Boolean) -> Unit,
+    onToggleAiPluginAgent: (String, String) -> Unit,
+    onDeleteAiPlugin: (String) -> Unit,
+    onRestorePreInstalledPlugins: () -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
@@ -486,6 +492,11 @@ fun ReetAppScreen(
                             onToggleCustomProviderSquad = onToggleCustomProviderSquad,
                             onDeleteCustomProvider = onDeleteCustomProvider,
                             onTestCustomProvider = onTestCustomProvider,
+                            onAddAiPlugin = onAddAiPlugin,
+                            onToggleAiPluginEnabled = onToggleAiPluginEnabled,
+                            onToggleAiPluginAgent = onToggleAiPluginAgent,
+                            onDeleteAiPlugin = onDeleteAiPlugin,
+                            onRestorePreInstalledPlugins = onRestorePreInstalledPlugins,
                             onSaveCompanionSettings = onSaveCompanionSettings,
                             onTestCompanionCheckIn = onTestCompanionCheckIn,
                             onSelectThemeMode = onSelectThemeMode,
@@ -1912,6 +1923,11 @@ private fun SettingsHubView(
     onToggleCustomProviderSquad: (String, Boolean) -> Unit,
     onDeleteCustomProvider: (String) -> Unit,
     onTestCustomProvider: (String, String, String) -> Unit,
+    onAddAiPlugin: (String, String, String, String, Set<String>, String) -> Unit,
+    onToggleAiPluginEnabled: (String, Boolean) -> Unit,
+    onToggleAiPluginAgent: (String, String) -> Unit,
+    onDeleteAiPlugin: (String) -> Unit,
+    onRestorePreInstalledPlugins: () -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
@@ -2037,6 +2053,11 @@ private fun SettingsHubView(
                 onTestInstagramConnection = onTestInstagramConnection,
                 onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                 onRequestShizukuPermission = onRequestShizukuPermission,
+                onAddAiPlugin = onAddAiPlugin,
+                onToggleAiPluginEnabled = onToggleAiPluginEnabled,
+                onToggleAiPluginAgent = onToggleAiPluginAgent,
+                onDeleteAiPlugin = onDeleteAiPlugin,
+                onRestorePreInstalledPlugins = onRestorePreInstalledPlugins,
                 onAddCustomSkill = onAddCustomSkill,
                 onDeleteCustomSkill = onDeleteCustomSkill,
                 onToggleMcpServer = onToggleMcpServer,
@@ -3496,6 +3517,11 @@ private fun PluginsSection(
     onTestInstagramConnection: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
+    onAddAiPlugin: (String, String, String, String, Set<String>, String) -> Unit,
+    onToggleAiPluginEnabled: (String, Boolean) -> Unit,
+    onToggleAiPluginAgent: (String, String) -> Unit,
+    onDeleteAiPlugin: (String) -> Unit,
+    onRestorePreInstalledPlugins: () -> Unit,
     onAddCustomSkill: (String, String, String) -> Unit,
     onDeleteCustomSkill: (Long) -> Unit,
     onToggleMcpServer: (Boolean, String, Boolean) -> Unit,
@@ -3516,6 +3542,13 @@ private fun PluginsSection(
     var defaultCity by remember(state.defaultCity) { mutableStateOf(state.defaultCity) }
     var igAccountId by remember(state.instagramAccountId) { mutableStateOf(state.instagramAccountId) }
     var igToken by remember(state.instagramAccessToken) { mutableStateOf(state.instagramAccessToken) }
+    var pluginFilterAgent by remember { mutableStateOf("ALL") }
+    var newPluginName by remember { mutableStateOf("") }
+    var newPluginDesc by remember { mutableStateOf("") }
+    var newPluginTrigger by remember { mutableStateOf("") }
+    var newPluginKind by remember { mutableStateOf("prompt") }
+    var newPluginTarget by remember { mutableStateOf("") }
+    var newPluginAgents by remember { mutableStateOf(AiPluginRecord.DEFAULT_ALL_AGENTS) }
     var skillTrigger by remember { mutableStateOf("") }
     var skillType by remember { mutableStateOf("open_app") }
     var skillTarget by remember { mutableStateOf("") }
@@ -3525,6 +3558,12 @@ private fun PluginsSection(
     var remoteMcpUrl by remember { mutableStateOf("") }
     var remoteMcpToken by remember { mutableStateOf("") }
     val uriHandler = LocalUriHandler.current
+    val modelOptions = listOf(
+        Triple(AiPluginRecord.AGENT_REET, "Reet", SquadChipMode.REET),
+        Triple(AiPluginRecord.AGENT_FRIDAY, "Friday", SquadChipMode.FRIDAY),
+        Triple(AiPluginRecord.AGENT_JARVIS, "Jarvis", SquadChipMode.JARVIS),
+        Triple(AiPluginRecord.AGENT_CUSTOM, "Custom", SquadChipMode.CUSTOM),
+    )
 
     Column(
         modifier = Modifier
@@ -3533,6 +3572,362 @@ private fun PluginsSection(
             .padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Pre-Installed & AI Model Plugins", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Har plugin ko model-wise ON/OFF aur assign karein (Reet, Friday, Jarvis, Custom Link).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    WaterDropButton(
+                        onClick = onRestorePreInstalledPlugins,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Restore", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    val allFilterActive = pluginFilterAgent == "ALL"
+                    WaterDropButton(
+                        onClick = { pluginFilterAgent = "ALL" },
+                        accent = allFilterActive,
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "All (${state.aiPlugins.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (allFilterActive) Color.White else MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                    for ((agentKey, label, chipMode) in modelOptions) {
+                        val vis = squadChipVisual(chipMode, MaterialTheme.colorScheme.secondary)
+                        val active = pluginFilterAgent == agentKey
+                        val count = state.aiPlugins.count { it.assignedAgents.isEmpty() || agentKey in it.assignedAgents }
+                        WaterDropButton(
+                            onClick = { pluginFilterAgent = agentKey },
+                            accent = active,
+                            accentColor = vis.color,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = vis.icon,
+                                    contentDescription = null,
+                                    tint = if (active) Color.White else vis.color,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "$label ($count)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val filteredPlugins = state.aiPlugins.filter { plugin ->
+                    pluginFilterAgent == "ALL" ||
+                        plugin.assignedAgents.isEmpty() ||
+                        pluginFilterAgent in plugin.assignedAgents
+                }
+                for (plugin in filteredPlugins) {
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        alphaTop = 0.72f,
+                        alphaBottom = 0.52f,
+                        elevation = 3.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = plugin.name + if (plugin.preInstalled) " • Built-in" else "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    val triggerLabel = plugin.triggerPrefix.ifBlank { "Always ON" }
+                                    Text(
+                                        text = "${plugin.actionKind.uppercase()} • $triggerLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (plugin.description.isNotBlank()) {
+                                        Text(
+                                            text = plugin.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = plugin.enabled,
+                                    onCheckedChange = { onToggleAiPluginEnabled(plugin.id, it) },
+                                )
+                                IconButton(
+                                    onClick = { onDeleteAiPlugin(plugin.id) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Delete,
+                                        contentDescription = "Delete plugin",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for ((agentKey, label, chipMode) in modelOptions) {
+                                    val vis = squadChipVisual(chipMode, MaterialTheme.colorScheme.secondary)
+                                    val assigned = plugin.assignedAgents.isEmpty() || agentKey in plugin.assignedAgents
+                                    WaterDropButton(
+                                        onClick = { onToggleAiPluginAgent(plugin.id, agentKey) },
+                                        accent = assigned,
+                                        accentColor = vis.color,
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = vis.icon,
+                                                contentDescription = null,
+                                                tint = if (assigned) Color.White else vis.color,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (assigned) Color.White else MaterialTheme.colorScheme.onBackground,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Add New Plugin (AI Model-Wise)", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Naya Web API link, AI skill prompt, ya app plugin add karein aur chunein ki kaunse AI model mein lagana hai.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val quickTemplates = listOf(
+                        Triple("News / API", "webhook", "https://hn.algolia.com/api/v1/search?query={query_or_ai}&hitsPerPage=3"),
+                        Triple("Jokes API", "webhook", "https://official-joke-api.appspot.com/random_joke"),
+                        Triple("AI Role", "prompt", "Give ultra-concise practical step-by-step guidance."),
+                        Triple("Device Tool", "tool", "get_device_status"),
+                    )
+                    for ((lbl, knd, tgt) in quickTemplates) {
+                        WaterDropButton(
+                            onClick = {
+                                newPluginName = lbl
+                                newPluginKind = knd
+                                newPluginTarget = tgt
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(lbl, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = newPluginName,
+                    onValueChange = { newPluginName = it },
+                    label = { Text("Plugin Name (e.g. Tech News, Code Reviewer)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = newPluginTrigger,
+                    onValueChange = { newPluginTrigger = it },
+                    label = { Text("Trigger (Optional: /news — blank = Always ON)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val kindOptions = listOf(
+                        "prompt" to "AI Prompt",
+                        "webhook" to "Web API (GET)",
+                        "tool" to "Built-in Tool",
+                        "open_app" to "Open App",
+                        "open_url" to "Open Link",
+                    )
+                    for ((code, lbl) in kindOptions) {
+                        val active = newPluginKind == code
+                        WaterDropButton(
+                            onClick = { newPluginKind = code },
+                            accent = active,
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = lbl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = newPluginTarget,
+                    onValueChange = { newPluginTarget = it },
+                    label = {
+                        Text(
+                            when (newPluginKind) {
+                                "webhook" -> "API URL (supports {query}, e.g. https://...)"
+                                "open_url" -> "Link URL (supports {query})"
+                                "open_app" -> "Android App Name"
+                                "tool" -> "Tool: get_weather, wikipedia_search, get_device_status"
+                                else -> "AI Instruction / System Skill Prompt"
+                            }
+                        )
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = newPluginDesc,
+                    onValueChange = { newPluginDesc = it },
+                    label = { Text("Short Note / Description (Optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "Kis AI Model Par Lagana Hai:",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    val allPicked = newPluginAgents.containsAll(AiPluginRecord.DEFAULT_ALL_AGENTS)
+                    WaterDropButton(
+                        onClick = { newPluginAgents = AiPluginRecord.DEFAULT_ALL_AGENTS },
+                        accent = allPicked,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "All AIs",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (allPicked) Color.White else MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                    for ((agentKey, label, chipMode) in modelOptions) {
+                        val vis = squadChipVisual(chipMode, MaterialTheme.colorScheme.secondary)
+                        val picked = agentKey in newPluginAgents
+                        WaterDropButton(
+                            onClick = {
+                                newPluginAgents = if (picked && newPluginAgents.size > 1) {
+                                    newPluginAgents - agentKey
+                                } else {
+                                    newPluginAgents + agentKey
+                                }
+                            },
+                            accent = picked,
+                            accentColor = vis.color,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = vis.icon,
+                                    contentDescription = null,
+                                    tint = if (picked) Color.White else vis.color,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (picked) Color.White else MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                        }
+                    }
+                }
+                WaterDropButton(
+                    onClick = {
+                        onAddAiPlugin(
+                            newPluginName,
+                            newPluginTrigger,
+                            newPluginKind,
+                            newPluginTarget,
+                            newPluginAgents,
+                            newPluginDesc,
+                        )
+                        newPluginName = ""
+                        newPluginTrigger = ""
+                        newPluginTarget = ""
+                        newPluginDesc = ""
+                    },
+                    enabled = newPluginName.isNotBlank() && newPluginTarget.isNotBlank(),
+                    accent = newPluginName.isNotBlank() && newPluginTarget.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Add Plugin",
+                        color = if (newPluginName.isNotBlank() && newPluginTarget.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

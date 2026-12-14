@@ -297,6 +297,11 @@ class MainActivity : FragmentActivity() {
                     onTestCustomProvider = { url, key, model ->
                         viewModel.testAndFetchCustomProviderModels(url, key, model)
                     },
+                    onAddAiPlugin = viewModel::addAiPlugin,
+                    onToggleAiPluginEnabled = viewModel::toggleAiPluginEnabled,
+                    onToggleAiPluginAgent = viewModel::toggleAiPluginAgent,
+                    onDeleteAiPlugin = viewModel::deleteAiPlugin,
+                    onRestorePreInstalledPlugins = viewModel::restorePreInstalledPlugins,
                     onSaveCompanionSettings = viewModel::saveCompanionSettings,
                     onTestCompanionCheckIn = viewModel::testCompanionCheckInNow,
                     onSelectThemeMode = viewModel::setThemeMode,

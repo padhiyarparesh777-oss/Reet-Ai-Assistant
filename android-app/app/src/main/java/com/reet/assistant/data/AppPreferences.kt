@@ -1,6 +1,8 @@
 package com.reet.assistant.data
 
 import android.content.Context
+import com.reet.assistant.plugins.AiPluginRecord
+import com.reet.assistant.plugins.PreInstalledPluginsCatalog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -216,6 +218,89 @@ class AppPreferences(context: Context) {
             prefs.edit().putString(KEY_CUSTOM_PROVIDERS_JSON, arr.toString()).apply()
         }
 
+    var aiPlugins: List<AiPluginRecord>
+        get() {
+            if (!prefs.getBoolean(KEY_AI_PLUGINS_SEEDED, false)) {
+                val seeded = PreInstalledPluginsCatalog.BUILT_INS
+                aiPlugins = seeded
+                prefs.edit().putBoolean(KEY_AI_PLUGINS_SEEDED, true).apply()
+                return seeded
+            }
+            val raw = prefs.getString(KEY_AI_PLUGINS_JSON, "[]").orEmpty()
+            return try {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name").trim()
+                        val target = obj.optString("actionTarget").trim()
+                        if (name.isEmpty() || target.isEmpty()) continue
+                        val agentsArr = obj.optJSONArray("assignedAgents")
+                        val agents = buildSet {
+                            if (agentsArr != null) {
+                                for (j in 0 until agentsArr.length()) {
+                                    val code = agentsArr.optString(j).trim().uppercase()
+                                    if (code.isNotEmpty()) add(code)
+                                }
+                            }
+                        }.ifEmpty { AiPluginRecord.DEFAULT_ALL_AGENTS }
+                        add(
+                            AiPluginRecord(
+                                id = obj.optString("id").ifBlank { "plug_$i" },
+                                name = name,
+                                description = obj.optString("description").trim(),
+                                triggerPrefix = obj.optString("triggerPrefix").trim(),
+                                actionKind = obj.optString("actionKind").ifBlank { "prompt" },
+                                actionTarget = target,
+                                assignedAgents = agents,
+                                enabled = obj.optBoolean("enabled", true),
+                                preInstalled = obj.optBoolean("preInstalled", false),
+                                category = obj.optString("category").ifBlank { "custom" },
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                PreInstalledPluginsCatalog.BUILT_INS
+            }
+        }
+        set(value) {
+            val arr = JSONArray()
+            for (item in value) {
+                if (item.name.isBlank() || item.actionTarget.isBlank()) continue
+                val agentsArr = JSONArray().apply {
+                    for (code in item.assignedAgents) put(code)
+                }
+                arr.put(
+                    JSONObject().apply {
+                        put("id", item.id)
+                        put("name", item.name.trim())
+                        put("description", item.description.trim())
+                        put("triggerPrefix", item.triggerPrefix.trim())
+                        put("actionKind", item.actionKind)
+                        put("actionTarget", item.actionTarget.trim())
+                        put("assignedAgents", agentsArr)
+                        put("enabled", item.enabled)
+                        put("preInstalled", item.preInstalled)
+                        put("category", item.category)
+                    }
+                )
+            }
+            prefs.edit()
+                .putString(KEY_AI_PLUGINS_JSON, arr.toString())
+                .putBoolean(KEY_AI_PLUGINS_SEEDED, true)
+                .apply()
+        }
+
+    fun restorePreInstalledPlugins(): List<AiPluginRecord> {
+        val current = aiPlugins
+        val existingIds = current.map { it.id }.toSet()
+        val missing = PreInstalledPluginsCatalog.BUILT_INS.filter { it.id !in existingIds }
+        val merged = missing + current
+        aiPlugins = merged
+        return merged
+    }
+
     var companionNickname: String
         get() = prefs.getString(KEY_COMPANION_NICKNAME, DEFAULT_COMPANION_NICKNAME)
             ?.trim()
@@ -304,6 +389,8 @@ class AppPreferences(context: Context) {
         private const val KEY_OPENROUTER_MODEL = "openrouter_model"
         private const val KEY_CUSTOM_PROVIDERS_JSON = "custom_providers_json"
         private const val KEY_ACTIVE_CUSTOM_PROVIDER_ID = "active_custom_provider_id"
+        private const val KEY_AI_PLUGINS_JSON = "ai_plugins_json"
+        private const val KEY_AI_PLUGINS_SEEDED = "ai_plugins_seeded"
         private const val KEY_COMPANION_NICKNAME = "companion_nickname"
         private const val KEY_COMPANION_CHECKIN_ENABLED = "companion_checkin_enabled"
         private const val KEY_CHECKIN_SLOT_1 = "checkin_slot_1"

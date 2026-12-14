@@ -14,6 +14,9 @@ import com.reet.assistant.engine.SquadAgentId
 import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.SquadRequestRouter
 import com.reet.assistant.engine.SquadTurnKind
+import com.reet.assistant.plugins.AiPluginRecord
+import com.reet.assistant.plugins.ModelPluginsRouter
+import com.reet.assistant.plugins.PreInstalledPluginsCatalog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -242,5 +245,94 @@ class AiCouncilTest {
         assertEquals(2, members.size)
         assertEquals(CouncilBackend.CUSTOM, members[1].backend)
         assertEquals("Nova", members[1].displayName)
+    }
+
+    @Test
+    fun validatesPreInstalledPluginsPerModelRoutingAndWebhookFormatting() {
+        val builtins = PreInstalledPluginsCatalog.BUILT_INS
+        assertEquals(10, builtins.size)
+        assertTrue(builtins.all { it.preInstalled && it.enabled })
+
+        val architect = builtins.first { it.name.contains("Senior Code Architect") }
+        assertTrue(architect.appliesToAgent(AiPluginRecord.AGENT_FRIDAY))
+        assertFalse(architect.appliesToAgent(AiPluginRecord.AGENT_REET))
+
+        val (fridayCodePlugins, _) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins,
+            agentKey = AiPluginRecord.AGENT_FRIDAY,
+            userText = "write kotlin code",
+        )
+        assertTrue(fridayCodePlugins.any { it.name.contains("Senior Code Architect") })
+        assertFalse(fridayCodePlugins.any { it.triggerPrefix == "/crypto" })
+        assertFalse(fridayCodePlugins.any { it.triggerPrefix == "/tr" })
+
+        val (reetCodePlugins, _) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins,
+            agentKey = AiPluginRecord.AGENT_REET,
+            userText = "write kotlin code",
+        )
+        assertFalse(reetCodePlugins.any { it.name.contains("Senior Code Architect") })
+
+        val (fridayCrypto, fridayCryptoMatches) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins,
+            agentKey = AiPluginRecord.AGENT_FRIDAY,
+            userText = "/crypto ethereum",
+        )
+        assertTrue(fridayCrypto.any { it.triggerPrefix == "/crypto" })
+        assertTrue(fridayCryptoMatches.isNotEmpty())
+
+        val (jarvisCrypto, _) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins,
+            agentKey = AiPluginRecord.AGENT_JARVIS,
+            userText = "/crypto ethereum",
+        )
+        assertTrue(jarvisCrypto.any { it.triggerPrefix == "/crypto" })
+
+        val (reetCrypto, _) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins,
+            agentKey = AiPluginRecord.AGENT_REET,
+            userText = "/crypto ethereum",
+        )
+        assertFalse(reetCrypto.any { it.triggerPrefix == "/crypto" })
+
+        val (reetTr, reetTrMatches) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins,
+            agentKey = AiPluginRecord.AGENT_REET,
+            userText = "/tr Namaste",
+        )
+        assertTrue(reetTr.any { it.triggerPrefix == "/tr" })
+        assertTrue(reetTrMatches.isNotEmpty())
+
+        val customPlugin = AiPluginRecord(
+            id = "custom_test_1",
+            name = "Custom News",
+            description = "Fetch news",
+            triggerPrefix = "/news",
+            actionKind = "webhook",
+            actionTarget = "https://example.com/search?q={query}",
+            assignedAgents = setOf(AiPluginRecord.AGENT_CUSTOM),
+            enabled = true,
+            preInstalled = false,
+            category = "Custom",
+        )
+        val (customMatched, _) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins + customPlugin,
+            agentKey = AiPluginRecord.AGENT_CUSTOM,
+            userText = "/news AI update",
+        )
+        assertTrue(customMatched.any { it.id == "custom_test_1" })
+
+        val (reetCustomIgnored, _) = ModelPluginsRouter.selectApplicablePlugins(
+            plugins = builtins + customPlugin,
+            agentKey = AiPluginRecord.AGENT_REET,
+            userText = "/news AI update",
+        )
+        assertFalse(reetCustomIgnored.any { it.id == "custom_test_1" })
+
+        val formatted = ModelPluginsRouter.formatWebhookUrl("https://api.example.com?q={query}", "New Delhi")
+        assertTrue(formatted.contains("Delhi") && !formatted.contains("{query}"))
+
+        val defaultFormatted = ModelPluginsRouter.formatWebhookUrl("https://wttr.in/{query_or_default}?format=3", "")
+        assertFalse(defaultFormatted.contains("{query_or_default}"))
     }
 }

@@ -64,6 +64,7 @@ import com.reet.assistant.engine.SquadRequestRouter
 import com.reet.assistant.engine.SquadTurnKind
 import com.reet.assistant.engine.VoiceHelper
 import com.reet.assistant.engine.WebCitation
+import com.reet.assistant.plugins.AiPluginRecord
 import com.reet.assistant.plugins.CompanionCheckInScheduler
 import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.InstagramPlugin
@@ -71,6 +72,7 @@ import com.reet.assistant.plugins.LocalSkillRouter
 import com.reet.assistant.plugins.McpClientManager
 import com.reet.assistant.plugins.McpConfigBuilder
 import com.reet.assistant.plugins.McpServerBus
+import com.reet.assistant.plugins.ModelPluginsExecutor
 import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PhoneControlPlugin
 import com.reet.assistant.plugins.PluginRegistry
@@ -140,6 +142,7 @@ data class ReetUiState(
     val customProviders: List<CustomProviderRecord> = emptyList(),
     val activeCustomProviderId: String = "",
     val discoveredCustomModels: List<String> = emptyList(),
+    val aiPlugins: List<AiPluginRecord> = emptyList(),
     val activeSquadChip: SquadChipMode = SquadChipMode.AUTO,
     val aiProvider: AiProviderMode = AppPreferences.DEFAULT_GEMINI_MODEL.let { AiProviderMode.AUTO },
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
@@ -401,6 +404,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 openRouterModel = prefs.openRouterModel,
                 customProviders = prefs.customProviders,
                 activeCustomProviderId = prefs.activeCustomProviderId,
+                aiPlugins = prefs.aiPlugins,
                 aiProvider = AiProviderMode.fromPref(prefs.aiProvider),
                 systemPrompt = prefs.systemPrompt,
                 companionNickname = prefs.companionNickname,
@@ -1274,6 +1278,30 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             try {
+                val reetPluginCtx = if (!runsLocalSkillDirectly && imagePrompt == null &&
+                    (effectiveSingleProvider == AiProviderMode.GEMINI || effectiveSingleProvider == AiProviderMode.FREE_CLOUD)
+                ) {
+                    ModelPluginsExecutor.resolveForAgent(
+                        context = getApplication(),
+                        prefs = prefs,
+                        plugins = stateSnapshot.aiPlugins,
+                        agentKey = AiPluginRecord.AGENT_REET,
+                        userText = effectiveUserPrompt,
+                    )
+                } else {
+                    com.reet.assistant.plugins.ResolvedAgentPluginContext()
+                }
+                val finalReetSys = if (reetPluginCtx.systemAddendum.isNotBlank()) {
+                    "$singlePrompt\n\n${reetPluginCtx.systemAddendum}"
+                } else {
+                    singlePrompt
+                }
+                val finalReetUser = if (reetPluginCtx.webhookFacts.isNotBlank()) {
+                    "${reetPluginCtx.webhookFacts}\n\nUser request:\n$effectiveUserPrompt"
+                } else {
+                    effectiveUserPrompt
+                }
+
                 val turnResult = when {
                     localMatch != null && runsLocalSkillDirectly -> {
                         val toolOutput = PluginRegistry.executeTool(
@@ -1298,12 +1326,19 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             citations = emptyList(),
                         )
                     }
+                    reetPluginCtx.directOutput != null -> {
+                        GeminiTurnResult.FinalText(
+                            text = reetPluginCtx.directOutput,
+                            toolsUsed = reetPluginCtx.usedPluginNames,
+                            citations = emptyList(),
+                        )
+                    }
                     effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> {
                         PollinationsFreeClient.generateStreamingChat(
-                            systemPrompt = singlePrompt,
+                            systemPrompt = finalReetSys,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
-                            userMessage = effectiveUserPrompt,
+                            userMessage = finalReetUser,
                             onPartialText = makeStreamCallback(assistantMsgId),
                         )
                     }
@@ -1353,10 +1388,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             prefs = prefs,
                             apiKey = stateSnapshot.geminiApiKey,
                             modelName = stateSnapshot.geminiModel,
-                            systemPrompt = singlePrompt,
+                            systemPrompt = finalReetSys,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
-                            userMessage = effectiveUserPrompt,
+                            userMessage = finalReetUser,
                             attachedImage = attachedImage,
                             activeTools = activeTools,
                             enableWebSearch = stateSnapshot.enableWebSearch,
@@ -1503,6 +1538,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 openRouterModel = stateSnapshot.openRouterModel,
                 customProviders = stateSnapshot.customProviders,
                 activeCustomProviderId = stateSnapshot.activeCustomProviderId,
+                aiPlugins = stateSnapshot.aiPlugins,
                 ownerNickname = stateSnapshot.companionNickname,
                 reetBaseSystemPrompt = stateSnapshot.systemPrompt,
                 history = historyBeforeSend,
@@ -2861,6 +2897,95 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             "Notification permission ON karein (Settings -> Daily). Preview: \"$text\""
         }
         _uiState.update { it.copy(statusBanner = msg) }
+    }
+
+    fun addAiPlugin(
+        name: String,
+        triggerPrefix: String,
+        actionKind: String,
+        actionTarget: String,
+        assignedAgents: Set<String>,
+        description: String = "",
+    ) {
+        val cleanName = name.trim()
+        val cleanTarget = actionTarget.trim()
+        if (cleanName.isEmpty() || cleanTarget.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Plugin ka naam aur action/URL/prompt dono bharein.") }
+            return
+        }
+        val agents = assignedAgents.ifEmpty { AiPluginRecord.DEFAULT_ALL_AGENTS }
+        val newPlugin = AiPluginRecord(
+            id = "user_plug_${System.currentTimeMillis()}",
+            name = cleanName,
+            description = description.trim().ifBlank { "Custom $actionKind plugin" },
+            triggerPrefix = triggerPrefix.trim(),
+            actionKind = actionKind.trim().ifBlank { "prompt" },
+            actionTarget = cleanTarget,
+            assignedAgents = agents,
+            enabled = true,
+            preInstalled = false,
+            category = "custom",
+        )
+        val updated = listOf(newPlugin) + prefs.aiPlugins
+        prefs.aiPlugins = updated
+        _uiState.update {
+            it.copy(
+                aiPlugins = updated,
+                statusBanner = "Plugin '$cleanName' added for ${agents.joinToString(", ")}!",
+            )
+        }
+    }
+
+    fun toggleAiPluginEnabled(pluginId: String, enabled: Boolean) {
+        val updated = prefs.aiPlugins.map {
+            if (it.id == pluginId) it.copy(enabled = enabled) else it
+        }
+        prefs.aiPlugins = updated
+        _uiState.update { it.copy(aiPlugins = updated) }
+    }
+
+    fun toggleAiPluginAgent(pluginId: String, agentKey: String) {
+        val cleanAgent = agentKey.trim().uppercase()
+        var blockedLast = false
+        val updated = prefs.aiPlugins.map { plugin ->
+            if (plugin.id != pluginId) {
+                plugin
+            } else {
+                val current = plugin.assignedAgents.ifEmpty { AiPluginRecord.DEFAULT_ALL_AGENTS }.toMutableSet()
+                if (cleanAgent in current) {
+                    if (current.size <= 1) {
+                        blockedLast = true
+                    } else {
+                        current.remove(cleanAgent)
+                    }
+                } else {
+                    current.add(cleanAgent)
+                }
+                plugin.copy(assignedAgents = current)
+            }
+        }
+        if (blockedLast) {
+            _uiState.update { it.copy(statusBanner = "Kam se kam 1 AI model select rakhein (ya plugin switch OFF karein).") }
+            return
+        }
+        prefs.aiPlugins = updated
+        _uiState.update { it.copy(aiPlugins = updated) }
+    }
+
+    fun deleteAiPlugin(pluginId: String) {
+        val updated = prefs.aiPlugins.filterNot { it.id == pluginId }
+        prefs.aiPlugins = updated
+        _uiState.update { it.copy(aiPlugins = updated, statusBanner = "Plugin removed.") }
+    }
+
+    fun restorePreInstalledPlugins() {
+        val restored = prefs.restorePreInstalledPlugins()
+        _uiState.update {
+            it.copy(
+                aiPlugins = restored,
+                statusBanner = "Pre-installed plugins restored (${restored.count { p -> p.preInstalled }} built-in).",
+            )
+        }
     }
 
     fun handleIncomingCompanionGreeting(greeting: String) {

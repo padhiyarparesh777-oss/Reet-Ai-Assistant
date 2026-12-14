@@ -5,6 +5,9 @@ import com.reet.assistant.data.AiProviderMode
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.CustomProviderRecord
+import com.reet.assistant.plugins.AiPluginRecord
+import com.reet.assistant.plugins.ModelPluginsExecutor
+import com.reet.assistant.plugins.ResolvedAgentPluginContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -424,6 +427,7 @@ object AiCouncilEngine {
         openRouterModel: String,
         customProviders: List<CustomProviderRecord> = emptyList(),
         activeCustomProviderId: String = "",
+        aiPlugins: List<AiPluginRecord> = emptyList(),
         ownerNickname: String,
         reetBaseSystemPrompt: String,
         history: List<ChatMessage>,
@@ -525,6 +529,7 @@ object AiCouncilEngine {
                         history = cleanHistory,
                         memoryContext = memoryContext,
                         userPrompt = userQuestion,
+                        aiPlugins = aiPlugins,
                         onModelAutoSwitched = onModelAutoSwitched,
                     ) { partial ->
                         val now = System.currentTimeMillis()
@@ -740,9 +745,36 @@ object AiCouncilEngine {
         history: List<ChatMessage>,
         memoryContext: String,
         userPrompt: String,
+        aiPlugins: List<AiPluginRecord> = emptyList(),
         onModelAutoSwitched: ((CouncilBackend, String, String?) -> Unit)? = null,
         onPartial: suspend (String) -> Unit,
     ): String {
+        val pluginCtx = if (aiPlugins.isNotEmpty()) {
+            ModelPluginsExecutor.resolveForAgent(
+                context = context,
+                prefs = prefs,
+                plugins = aiPlugins,
+                agentKey = member.agentId.name,
+                userText = userPrompt,
+            )
+        } else {
+            ResolvedAgentPluginContext()
+        }
+        if (pluginCtx.directOutput != null) {
+            onPartial(pluginCtx.directOutput)
+            return pluginCtx.directOutput
+        }
+        val finalSystem = if (pluginCtx.systemAddendum.isNotBlank()) {
+            "$systemPrompt\n\n${pluginCtx.systemAddendum}"
+        } else {
+            systemPrompt
+        }
+        val finalUserPrompt = if (pluginCtx.webhookFacts.isNotBlank()) {
+            "${pluginCtx.webhookFacts}\n\nUser request:\n$userPrompt"
+        } else {
+            userPrompt
+        }
+
         return when (member.backend) {
             CouncilBackend.GEMINI -> {
                 val res = CloudHybridClient.generateWithPlugins(
@@ -750,10 +782,10 @@ object AiCouncilEngine {
                     prefs = prefs,
                     apiKey = geminiKey,
                     modelName = member.modelId,
-                    systemPrompt = systemPrompt,
+                    systemPrompt = finalSystem,
                     history = history,
                     memoryContext = memoryContext,
-                    userMessage = userPrompt,
+                    userMessage = finalUserPrompt,
                     attachedImage = null,
                     activeTools = emptyList(),
                     enableWebSearch = false,
@@ -768,10 +800,10 @@ object AiCouncilEngine {
                 PollinationsFreeClient.generateGroqChat(
                     apiKey = groqKey,
                     modelName = member.modelId,
-                    systemPrompt = systemPrompt,
+                    systemPrompt = finalSystem,
                     history = history,
                     memoryContext = memoryContext,
-                    userMessage = userPrompt,
+                    userMessage = finalUserPrompt,
                     onModelAutoSwitched = { newModel ->
                         prefs.groqModel = newModel
                         onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel, null)
@@ -783,10 +815,10 @@ object AiCouncilEngine {
                 PollinationsFreeClient.generateOpenRouterChat(
                     apiKey = openRouterKey,
                     modelName = member.modelId,
-                    systemPrompt = systemPrompt,
+                    systemPrompt = finalSystem,
                     history = history,
                     memoryContext = memoryContext,
-                    userMessage = userPrompt,
+                    userMessage = finalUserPrompt,
                     onModelAutoSwitched = { newModel ->
                         prefs.openRouterModel = newModel
                         onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel, null)
@@ -801,10 +833,10 @@ object AiCouncilEngine {
                     apiKey = cfg.apiKey,
                     modelName = cfg.modelId,
                     providerLabel = member.displayName,
-                    systemPrompt = systemPrompt,
+                    systemPrompt = finalSystem,
                     history = history,
                     memoryContext = memoryContext,
-                    userMessage = userPrompt,
+                    userMessage = finalUserPrompt,
                     onModelAutoSwitched = { newModel ->
                         onModelAutoSwitched?.invoke(CouncilBackend.CUSTOM, newModel, cfg.id)
                     },
