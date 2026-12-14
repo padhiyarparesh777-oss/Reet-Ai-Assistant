@@ -1,5 +1,6 @@
 package com.reet.assistant.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -129,6 +130,7 @@ fun LiquidGlassSurface(
     alphaTop: Float = 0.84f,
     alphaBottom: Float = 0.58f,
     tint: Color? = null,
+    borderTint: Color? = null,
     elevation: Dp = 10.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -141,26 +143,37 @@ fun LiquidGlassSurface(
     } else {
         listOf(glass.glassTop, glass.glassBottom)
     }
+    val borderBrush = if (borderTint != null) {
+        Brush.linearGradient(
+            colors = listOf(
+                borderTint.copy(alpha = 0.55f),
+                glass.glassBorderMid,
+                borderTint.copy(alpha = 0.28f),
+            )
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                glass.glassBorderStart,
+                glass.glassBorderMid,
+                glass.glassBorderEnd,
+            )
+        )
+    }
 
     Box(
         modifier = modifier
             .shadow(
                 elevation = elevation,
                 shape = shape,
-                ambientColor = Color(0xFF0F172A).copy(alpha = if (glass.isDark) 0.45f else 0.16f),
-                spotColor = Color(0xFF38BDF8).copy(alpha = if (glass.isDark) 0.24f else 0.18f),
+                ambientColor = (borderTint ?: Color(0xFF0F172A)).copy(alpha = if (glass.isDark) 0.45f else 0.16f),
+                spotColor = (borderTint ?: Color(0xFF38BDF8)).copy(alpha = if (glass.isDark) 0.28f else 0.18f),
             )
             .clip(shape)
             .background(Brush.verticalGradient(colors = fillColors))
             .border(
-                width = 1.2.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        glass.glassBorderStart,
-                        glass.glassBorderMid,
-                        glass.glassBorderEnd,
-                    )
-                ),
+                width = if (borderTint != null) 1.3.dp else 1.2.dp,
+                brush = borderBrush,
                 shape = shape,
             ),
     ) {
@@ -176,6 +189,7 @@ fun WaterDropButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     accent: Boolean = false,
+    accentColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
     content: @Composable () -> Unit,
 ) {
@@ -183,7 +197,11 @@ fun WaterDropButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.94f else 1f,
+        targetValue = when {
+            pressed && enabled -> 0.93f
+            accent -> 1.03f
+            else -> 1f
+        },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium,
@@ -191,26 +209,34 @@ fun WaterDropButton(
         label = "water-btn-scale",
     )
 
-    val bgBrush = if (accent) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color(0xFF38BDF8).copy(alpha = if (enabled) 0.92f else 0.42f),
-                Color(0xFF0284C7).copy(alpha = if (enabled) 0.95f else 0.42f),
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(
-                glass.buttonTop.copy(alpha = if (enabled) glass.buttonTop.alpha else 0.45f),
-                glass.buttonBottom.copy(alpha = if (enabled) glass.buttonBottom.alpha else 0.35f),
-            )
-        )
+    val topTarget = when {
+        accent && accentColor != null -> accentColor.copy(alpha = if (enabled) 0.94f else 0.45f)
+        accent -> Color(0xFF38BDF8).copy(alpha = if (enabled) 0.92f else 0.42f)
+        else -> glass.buttonTop.copy(alpha = if (enabled) glass.buttonTop.alpha else 0.45f)
     }
+    val bottomTarget = when {
+        accent && accentColor != null -> Color(
+            red = (accentColor.red * 0.78f).coerceIn(0f, 1f),
+            green = (accentColor.green * 0.78f).coerceIn(0f, 1f),
+            blue = (accentColor.blue * 0.85f).coerceIn(0f, 1f),
+            alpha = if (enabled) 0.96f else 0.45f,
+        )
+        accent -> Color(0xFF0284C7).copy(alpha = if (enabled) 0.95f else 0.42f)
+        else -> glass.buttonBottom.copy(alpha = if (enabled) glass.buttonBottom.alpha else 0.35f)
+    }
+    val animTop by animateColorAsState(targetValue = topTarget, animationSpec = tween(220), label = "btn-top")
+    val animBottom by animateColorAsState(targetValue = bottomTarget, animationSpec = tween(220), label = "btn-bottom")
+
+    val bgBrush = Brush.verticalGradient(colors = listOf(animTop, animBottom))
 
     val borderBrush = Brush.linearGradient(
         colors = listOf(
             glass.glassBorderStart,
-            if (accent) Color(0xFFBAE6FD).copy(alpha = 0.85f) else glass.glassBorderEnd,
+            if (accent) {
+                (accentColor ?: Color(0xFFBAE6FD)).copy(alpha = 0.85f)
+            } else {
+                glass.glassBorderEnd
+            },
         )
     )
 
@@ -227,10 +253,10 @@ fun WaterDropButton(
                 scaleY = scale
             }
             .shadow(
-                elevation = if (enabled) 8.dp else 1.dp,
+                elevation = if (enabled) (if (accent) 10.dp else 7.dp) else 1.dp,
                 shape = CircleShape,
-                ambientColor = Color(0xFF0284C7).copy(alpha = 0.22f),
-                spotColor = Color(0xFF38BDF8).copy(alpha = 0.26f),
+                ambientColor = (accentColor ?: Color(0xFF0284C7)).copy(alpha = 0.24f),
+                spotColor = (accentColor ?: Color(0xFF38BDF8)).copy(alpha = 0.30f),
             )
             .clip(CircleShape)
             .background(bgBrush)
@@ -246,6 +272,53 @@ fun WaterDropButton(
     ) {
         CompositionLocalProvider(LocalContentColor provides fgColor) {
             content()
+        }
+    }
+}
+
+@Composable
+fun AnimatedThinkingDots(
+    color: Color,
+    label: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "thinking-dots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "dot-phase",
+    )
+    Row(
+        modifier = modifier.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        repeat(3) { idx ->
+            val distance = kotlin.math.abs(phase - idx).let { d -> if (d > 1.5f) 3f - d else d }
+            val active = (1f - (distance / 1.2f)).coerceIn(0.25f, 1f)
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .graphicsLayer {
+                        scaleX = 0.78f + 0.42f * active
+                        scaleY = 0.78f + 0.42f * active
+                        alpha = active
+                    }
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+        if (!label.isNullOrBlank()) {
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

@@ -1,7 +1,21 @@
 package com.reet.assistant.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,6 +69,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
@@ -71,10 +86,12 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -108,6 +125,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -360,13 +379,21 @@ fun ReetAppScreen(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    state.statusBanner?.let { banner ->
+                    var lastBanner by remember { mutableStateOf("") }
+                    state.statusBanner?.let { lastBanner = it }
+                    AnimatedVisibility(
+                        visible = state.statusBanner != null,
+                        enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+                        exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
+                    ) {
+                        val banner = lastBanner
                         LiquidGlassSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(18.dp),
                             tint = glass.bannerTint,
+                            borderTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                             alphaTop = 0.88f,
                             alphaBottom = 0.70f,
                             elevation = 4.dp,
@@ -558,6 +585,16 @@ private fun GlassTopHeader(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val statusDotPulse = rememberInfiniteTransition(label = "header-dot-pulse")
+            val pulseScale by statusDotPulse.animateFloat(
+                initialValue = 1f,
+                targetValue = if (state.isGenerating || (state.wakeWordEnabled && state.wakeWordServiceRunning)) 1.55f else 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dot-scale",
+            )
             Text(
                 text = "Reet AI",
                 style = MaterialTheme.typography.titleMedium,
@@ -568,13 +605,17 @@ private fun GlassTopHeader(
             Box(
                 modifier = Modifier
                     .size(7.dp)
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    }
                     .clip(CircleShape)
                     .background(
                         when {
                             state.isTemporaryChat -> MaterialTheme.colorScheme.secondary
+                            state.isGenerating -> Color(0xFF38BDF8)
                             state.wakeWordEnabled && state.wakeWordServiceRunning -> Color(0xFF10B981)
-                            state.usingFreeCloudNow -> Color(0xFF0EA5E9)
-                            state.isGeminiReady || state.isGroqReady -> MaterialTheme.colorScheme.primary
+                            state.isGeminiReady || state.isGroqReady || state.isJarvisReady -> MaterialTheme.colorScheme.primary
                             else -> Color(0xFFF59E0B)
                         }
                     )
@@ -587,6 +628,30 @@ private fun GlassTopHeader(
                     color = MaterialTheme.colorScheme.secondary,
                     fontWeight = FontWeight.SemiBold,
                 )
+            } else if (state.activeSquadChip != SquadChipMode.AUTO) {
+                val headerVisual = squadChipVisual(state.activeSquadChip, MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(headerVisual.color.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = headerVisual.icon,
+                        contentDescription = null,
+                        tint = headerVisual.color,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = state.activeSquadChip.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = headerVisual.color,
+                    )
+                }
             }
         }
 
@@ -849,6 +914,33 @@ private fun ChatView(
             .imePadding()
     ) {
         if (state.messages.isEmpty()) {
+            val heroTransition = rememberInfiniteTransition(label = "welcome-hero")
+            val floatY by heroTransition.animateFloat(
+                initialValue = -5f,
+                targetValue = 5f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "hero-float",
+            )
+            val auraScale by heroTransition.animateFloat(
+                initialValue = 0.96f,
+                targetValue = 1.07f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "hero-aura",
+            )
+            val heroVisual = squadChipVisual(state.activeSquadChip, MaterialTheme.colorScheme.secondary)
+            val heroTint = if (state.activeSquadChip != SquadChipMode.AUTO) heroVisual.color else MaterialTheme.colorScheme.primary
+            val heroIcon = when {
+                state.isTemporaryChat -> Icons.Rounded.VisibilityOff
+                state.activeSquadChip != SquadChipMode.AUTO -> heroVisual.icon
+                else -> Icons.Rounded.AutoAwesome
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -860,34 +952,105 @@ private fun ChatView(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    LiquidGlassSurface(
-                        shape = CircleShape,
-                        tint = if (state.isTemporaryChat) glass.attachmentTint else glass.bannerTint,
-                        elevation = 12.dp,
-                        modifier = Modifier.size(66.dp),
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.graphicsLayer {
+                            translationY = floatY
+                        },
                     ) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (state.isTemporaryChat) Icons.Rounded.VisibilityOff else Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(30.dp),
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(86.dp)
+                                .graphicsLayer {
+                                    scaleX = auraScale
+                                    scaleY = auraScale
+                                }
+                                .clip(CircleShape)
+                                .background(heroTint.copy(alpha = 0.14f)),
+                        )
+                        LiquidGlassSurface(
+                            shape = CircleShape,
+                            tint = if (state.isTemporaryChat) glass.attachmentTint else glass.bannerTint,
+                            borderTint = heroTint.copy(alpha = 0.6f),
+                            elevation = 14.dp,
+                            modifier = Modifier.size(68.dp),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = heroIcon,
+                                    contentDescription = null,
+                                    tint = heroTint,
+                                    modifier = Modifier.size(31.dp),
+                                )
+                            }
                         }
                     }
                     Text(
-                        text = if (state.isTemporaryChat) "Private Chat" else "Reet AI",
+                        text = if (state.isTemporaryChat) "Private Chat" else "Reet AI Squad",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val heroAgents = listOf(
+                            Triple(SquadChipMode.REET, state.isGeminiReady, "Gemini"),
+                            Triple(SquadChipMode.FRIDAY, state.isGroqReady, "Groq"),
+                            Triple(SquadChipMode.JARVIS, state.isJarvisReady, "OpenRouter"),
+                        )
+                        for ((chip, ready, _) in heroAgents) {
+                            val vis = squadChipVisual(chip, MaterialTheme.colorScheme.secondary)
+                            WaterDropButton(
+                                onClick = {
+                                    if (ready) onSelectSquadChip(chip) else onOpenSetupInSettings()
+                                },
+                                accent = state.activeSquadChip == chip,
+                                accentColor = vis.color,
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = vis.icon,
+                                        contentDescription = null,
+                                        tint = if (state.activeSquadChip == chip) Color.White else vis.color,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = chip.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (state.activeSquadChip == chip) {
+                                                    Color.White
+                                                } else if (ready) {
+                                                    Color(0xFF10B981)
+                                                } else {
+                                                    vis.color.copy(alpha = 0.28f)
+                                                }
+                                            ),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (!state.isAiReady) {
                         WaterDropButton(
                             onClick = onOpenSetupInSettings,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                         ) {
                             Text(
-                                text = "Add Gemini Key in Settings",
+                                text = "Add API Key in Settings or Chat",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
@@ -1167,7 +1330,7 @@ private fun ChatView(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Groups, null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Forum, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
                         Text("Discuss", style = MaterialTheme.typography.labelSmall)
                     }
@@ -1186,13 +1349,13 @@ private fun ChatView(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 14.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for (chip in squadBarChips) {
                 val active = state.activeSquadChip == chip
-                val dotColor = squadChipDotColor(chip, MaterialTheme.colorScheme.secondary)
+                val visual = squadChipVisual(chip, MaterialTheme.colorScheme.secondary)
                 val ready = when (chip) {
                     SquadChipMode.REET -> state.isGeminiReady
                     SquadChipMode.FRIDAY -> state.isGroqReady
@@ -1204,19 +1367,18 @@ private fun ChatView(
                 WaterDropButton(
                     onClick = { onSelectSquadChip(chip) },
                     accent = active,
+                    accentColor = visual.color,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (active) Color.White else dotColor.copy(alpha = if (ready) 1f else 0.35f)
-                                ),
+                        Icon(
+                            imageVector = visual.icon,
+                            contentDescription = null,
+                            tint = if (active) Color.White else visual.color,
+                            modifier = Modifier.size(13.dp),
                         )
                         Text(
                             text = chip.label,
@@ -1224,16 +1386,40 @@ private fun ChatView(
                             fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                             color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
                         )
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        active -> Color.White.copy(alpha = 0.9f)
+                                        ready -> Color(0xFF10B981)
+                                        else -> visual.color.copy(alpha = 0.25f)
+                                    }
+                                ),
+                        )
                     }
                 }
             }
         }
+
+        val activeComposeVisual = squadChipVisual(state.activeSquadChip, MaterialTheme.colorScheme.secondary)
+        val composeBorderTint by animateColorAsState(
+            targetValue = if (state.activeSquadChip == SquadChipMode.AUTO) {
+                Color.Transparent
+            } else {
+                activeComposeVisual.color
+            },
+            animationSpec = tween(250),
+            label = "compose-border-tint",
+        )
 
         LiquidGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             shape = RoundedCornerShape(28.dp),
+            borderTint = if (state.activeSquadChip == SquadChipMode.AUTO) null else composeBorderTint,
             alphaTop = 0.90f,
             alphaBottom = 0.72f,
             elevation = 10.dp,
@@ -1281,11 +1467,17 @@ private fun ChatView(
                                     SquadChipMode.ALL -> "All jawab do (Reet, Friday, Jarvis)..."
                                     SquadChipMode.DISCUSS -> "Apas main discuss karke jawab do..."
                                 }
-                                Text(
-                                    text = placeholderText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                AnimatedContent(
+                                    targetState = placeholderText,
+                                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                                    label = "placeholder-anim",
+                                ) { targetHint ->
+                                    Text(
+                                        text = targetHint,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                             inner()
                         },
@@ -1307,37 +1499,45 @@ private fun ChatView(
 
                 Spacer(Modifier.width(4.dp))
 
-                if (state.isGenerating) {
-                    WaterDropButton(
-                        onClick = onStopGenerating,
-                        accent = true,
-                        contentPadding = PaddingValues(10.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Stop,
-                            contentDescription = "Stop",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                } else {
-                    val canSend = (input.isNotBlank() || state.attachedDoc != null || state.attachedImage != null) &&
-                        state.pendingAction == null
-                    WaterDropButton(
-                        onClick = {
-                            attachTrayOpen = false
-                            onSendMessage(input.trim())
-                        },
-                        enabled = canSend,
-                        accent = canSend,
-                        contentPadding = PaddingValues(10.dp),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = "Send",
-                            tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
+                AnimatedContent(
+                    targetState = state.isGenerating,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "send-stop-anim",
+                ) { generating ->
+                    if (generating) {
+                        WaterDropButton(
+                            onClick = onStopGenerating,
+                            accent = true,
+                            accentColor = Color(0xFFEF4444),
+                            contentPadding = PaddingValues(10.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Stop,
+                                contentDescription = "Stop",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        val canSend = (input.isNotBlank() || state.attachedDoc != null || state.attachedImage != null) &&
+                            state.pendingAction == null
+                        WaterDropButton(
+                            onClick = {
+                                attachTrayOpen = false
+                                onSendMessage(input.trim())
+                            },
+                            enabled = canSend,
+                            accent = canSend,
+                            accentColor = if (state.activeSquadChip != SquadChipMode.AUTO) activeComposeVisual.color else null,
+                            contentPadding = PaddingValues(10.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send",
+                                tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1345,20 +1545,25 @@ private fun ChatView(
     }
 }
 
-private fun squadChipDotColor(chip: SquadChipMode, secondary: Color): Color = when (chip) {
-    SquadChipMode.REET -> Color(0xFF3B82F6)
-    SquadChipMode.FRIDAY -> Color(0xFFF97316)
-    SquadChipMode.JARVIS -> Color(0xFF10B981)
-    SquadChipMode.ALL -> Color(0xFF8B5CF6)
-    SquadChipMode.DISCUSS, SquadChipMode.AUTO -> secondary
+private data class SquadVisualStyle(
+    val icon: ImageVector,
+    val color: Color,
+)
+
+private fun squadChipVisual(chip: SquadChipMode, secondary: Color): SquadVisualStyle = when (chip) {
+    SquadChipMode.REET -> SquadVisualStyle(Icons.Rounded.AutoAwesome, Color(0xFF3B82F6))
+    SquadChipMode.FRIDAY -> SquadVisualStyle(Icons.Rounded.Bolt, Color(0xFFF97316))
+    SquadChipMode.JARVIS -> SquadVisualStyle(Icons.Rounded.SmartToy, Color(0xFF10B981))
+    SquadChipMode.ALL -> SquadVisualStyle(Icons.Rounded.Groups, Color(0xFF8B5CF6))
+    SquadChipMode.DISCUSS, SquadChipMode.AUTO -> SquadVisualStyle(Icons.Rounded.Forum, secondary)
 }
 
-private fun councilSpeakerAccentColor(accentKey: String, primary: Color, secondary: Color): Color = when (accentKey) {
-    "reet", "gemini", "gemini_pro" -> Color(0xFF3B82F6)
-    "friday", "groq_70b", "groq_8b" -> Color(0xFFF97316)
-    "jarvis", "openrouter" -> Color(0xFF10B981)
-    "consensus" -> secondary
-    else -> primary
+private fun councilSpeakerVisual(accentKey: String, primary: Color, secondary: Color): SquadVisualStyle = when (accentKey) {
+    "reet", "gemini", "gemini_pro" -> SquadVisualStyle(Icons.Rounded.AutoAwesome, Color(0xFF3B82F6))
+    "friday", "groq_70b", "groq_8b" -> SquadVisualStyle(Icons.Rounded.Bolt, Color(0xFFF97316))
+    "jarvis", "openrouter" -> SquadVisualStyle(Icons.Rounded.SmartToy, Color(0xFF10B981))
+    "consensus" -> SquadVisualStyle(Icons.Rounded.Verified, secondary)
+    else -> SquadVisualStyle(Icons.Rounded.Forum, primary)
 }
 
 @Composable
@@ -1393,9 +1598,33 @@ private fun ChatBubble(
             runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
         }
     }
+    var bubbleVisible by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id) { bubbleVisible = true }
+    val enterAlpha by animateFloatAsState(
+        targetValue = if (bubbleVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "bubble-alpha",
+    )
+    val enterOffsetY by animateFloatAsState(
+        targetValue = if (bubbleVisible) 0f else 18f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "bubble-offset",
+    )
+    val speakerVisual = parsedCouncil?.speaker?.let {
+        councilSpeakerVisual(
+            accentKey = parsedCouncil.accentKey,
+            primary = MaterialTheme.colorScheme.primary,
+            secondary = MaterialTheme.colorScheme.secondary,
+        )
+    }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = enterAlpha
+                translationY = enterOffsetY
+            },
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         LiquidGlassSurface(
@@ -1406,6 +1635,7 @@ private fun ChatBubble(
                 bottomEnd = if (isUser) 6.dp else 20.dp,
             ),
             tint = if (isUser) glass.userBubbleTint else glass.assistantBubbleTint,
+            borderTint = speakerVisual?.color,
             alphaTop = if (isUser) 0.90f else 0.88f,
             alphaBottom = if (isUser) 0.72f else 0.66f,
             elevation = 6.dp,
@@ -1419,12 +1649,8 @@ private fun ChatBubble(
                         color = glass.userBubbleText,
                     )
                 } else {
-                    if (parsedCouncil?.speaker != null) {
-                        val accent = councilSpeakerAccentColor(
-                            accentKey = parsedCouncil.accentKey,
-                            primary = MaterialTheme.colorScheme.primary,
-                            secondary = MaterialTheme.colorScheme.secondary,
-                        )
+                    if (parsedCouncil?.speaker != null && speakerVisual != null) {
+                        val accent = speakerVisual.color
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
@@ -1434,11 +1660,7 @@ private fun ChatBubble(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
-                                imageVector = if (parsedCouncil.accentKey == "consensus") {
-                                    Icons.Rounded.AutoAwesome
-                                } else {
-                                    Icons.Rounded.Groups
-                                },
+                                imageVector = speakerVisual.icon,
                                 contentDescription = null,
                                 tint = accent,
                                 modifier = Modifier.size(13.dp),
@@ -1503,7 +1725,16 @@ private fun ChatBubble(
                         }
                     }
                     val displayMarkdown = parsedImage?.textWithoutTags ?: cleanAssistantText
-                    if (displayMarkdown.isNotBlank() || decodedGeneratedBitmap == null) {
+                    val isWaitingText = displayMarkdown.isBlank() ||
+                        displayMarkdown == "Thinking..." ||
+                        displayMarkdown.startsWith("Reviewing ") ||
+                        displayMarkdown.startsWith("Combining best points")
+                    if (isWaitingText && decodedGeneratedBitmap == null) {
+                        AnimatedThinkingDots(
+                            color = speakerVisual?.color ?: MaterialTheme.colorScheme.primary,
+                            label = displayMarkdown.ifBlank { null },
+                        )
+                    } else if (displayMarkdown.isNotBlank() || decodedGeneratedBitmap == null) {
                         MarkdownMessageText(
                             markdown = displayMarkdown.ifBlank { "..." },
                             textColor = MaterialTheme.colorScheme.onBackground,
@@ -1921,7 +2152,18 @@ private fun GeneralSettingsSection(
 
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Friday • Groq Fast AI Setup (Free Key)", fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = Color(0xFFF97316),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text("Friday • Groq Fast AI Setup (Free Key)", fontWeight = FontWeight.SemiBold)
+                }
                 Text(
                     text = "Free key console.groq.com se banayein — Friday instant 0.5s replies degi.",
                     style = MaterialTheme.typography.bodySmall,
@@ -2000,7 +2242,18 @@ private fun GeneralSettingsSection(
 
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Jarvis • OpenRouter Free Setup", fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SmartToy,
+                        contentDescription = null,
+                        tint = Color(0xFF10B981),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text("Jarvis • OpenRouter Free Setup", fontWeight = FontWeight.SemiBold)
+                }
                 Text(
                     text = "OpenRouter par bina card ke free API key (sk-or-v1-...) banayein — Jarvis ke liye :free models chalenge.",
                     style = MaterialTheme.typography.bodySmall,
@@ -2176,7 +2429,18 @@ private fun GeneralSettingsSection(
 
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Gemini AI Setup", fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = Color(0xFF3B82F6),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text("Reet • Gemini AI Setup", fontWeight = FontWeight.SemiBold)
+                }
                 Text(
                     text = "1 tap mein Google AI Studio se free key banayein aur niche paste karein — Streaming Chat, Vision, Web Search, Tasks, Phone Control & IG plugins chal jayenge.",
                     style = MaterialTheme.typography.bodySmall,
