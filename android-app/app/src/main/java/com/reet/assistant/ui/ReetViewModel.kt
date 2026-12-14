@@ -886,9 +886,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val isImageRequest = attachedImg == null && ImagePromptDetector.extractImagePrompt(text) != null
-        val directLocalSkill = attachedImg == null &&
-            attachedDoc == null &&
-            LocalSkillRouter.match(text, state.customSkills)?.customPromptOverride == null
+        val sendLocalMatch = if (attachedImg == null && attachedDoc == null && !isImageRequest) {
+            LocalSkillRouter.match(text, state.customSkills)
+        } else {
+            null
+        }
+        val directLocalSkill = sendLocalMatch != null && sendLocalMatch.customPromptOverride == null
         val provider = state.resolvedProvider
         val rawParsed = if (!isImageRequest && !directLocalSkill) {
             SquadRequestRouter.parse(text, state.activeSquadChip, provider, state.customProviders)
@@ -1149,16 +1152,10 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val isTemp = stateSnapshot.isTemporaryChat
             val sessionId = if (isTemp) -1L else stateSnapshot.currentSessionId
             val isFirstMessage = stateSnapshot.messages.isEmpty()
-            val historyBeforeSend = (if (addUserMessageToDb) {
+            val historyRawBeforeSend = if (addUserMessageToDb) {
                 stateSnapshot.messages
             } else {
                 stateSnapshot.messages.dropLast(1)
-            }).map {
-                if (it.role == "assistant") {
-                    it.copy(content = CouncilMessageParser.formatForHistory(it.content))
-                } else {
-                    it
-                }
             }
 
             val reetPreferredMode = if (stateSnapshot.geminiApiKey.isNotBlank()) AiProviderMode.GEMINI else AiProviderMode.FREE_CLOUD
@@ -1279,11 +1276,19 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     isTemp = isTemp,
                     stateSnapshot = stateSnapshot,
                     squadParsed = squadParsed,
-                    historyBeforeSend = historyBeforeSend,
+                    historyBeforeSend = historyRawBeforeSend,
                     memoryContext = memoryContext,
                     firstTurnTitlePrompt = titlePrompt,
                 )
                 return@launch
+            }
+
+            val historyBeforeSend = historyRawBeforeSend.map { msg ->
+                if (msg.role == "assistant") {
+                    msg.copy(content = CouncilMessageParser.formatForViewerHistory(msg.content, singleSpeaker.first))
+                } else {
+                    msg
+                }
             }
 
             val effectiveSingleProvider = if (reetForcedSingle) {
@@ -1563,7 +1568,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         .firstOrNull { it.id == assistantMsgId }
                         ?.content
                         .orEmpty()
-                ).ifBlank { "(Stopped)" }
+                ).let { body ->
+                    if (body.isBlank() || body.startsWith("Waiting ")) "(Stopped)" else body
+                }
                 finishAssistantMessage(
                     sessionId,
                     assistantMsgId,
@@ -1844,7 +1851,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 if (body.isBlank() ||
                     body == "Thinking..." ||
                     body.startsWith("Reviewing ") ||
-                    body.startsWith("Combining best points")
+                    body.startsWith("Combining best points") ||
+                    body.startsWith("Waiting ")
                 ) {
                     fallbackNote
                 } else {

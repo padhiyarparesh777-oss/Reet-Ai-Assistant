@@ -552,13 +552,15 @@ class AppPreferences(context: Context) {
             extraTeammates: List<String> = emptyList(),
         ): String {
             val owner = nickname.trim().ifBlank { DEFAULT_COMPANION_NICKNAME }
-            val extra = if (extraTeammates.isNotEmpty()) ", ${extraTeammates.joinToString(", ")}" else ""
-            val identity = "IDENTITY & SQUAD RULES: Your name is $agentName ($engineLabel). " +
-                "Your owner is $owner — always respect and address $owner warmly. " +
-                "Your AI teammates in this chat are: Reet (Gemini AI), Friday (Groq AI), Jarvis (OpenRouter Free AI)$extra. " +
-                "Speak strictly in first person as $agentName (do NOT speak as another AI or say 'we' for teammates unless synthesizing Final Solution). " +
-                "Previous assistant messages in chat history prefixed like [Reet]:, [Friday]:, or [Jarvis]: show exactly which AI wrote each message. " +
-                "Reply naturally in $owner's language (English or Hinglish)."
+            val otherAgents = listOf("Reet", "Friday", "Jarvis")
+                .filterNot { it.equals(agentName, ignoreCase = true) } +
+                extraTeammates.filterNot { it.equals(agentName, ignoreCase = true) }
+            val identity = "IDENTITY & SQUAD RULES (STRICT):\n" +
+                "1. You are ONLY $agentName ($engineLabel). Your owner is $owner — address $owner warmly and respectfully.\n" +
+                "2. You are NEVER ${otherAgents.joinToString(" or ")}. Do NOT claim to be another AI, do NOT roleplay/imitate them, and do NOT speak on their behalf.\n" +
+                "3. NEVER start your response with [$agentName]: or [${otherAgents.joinToString("]: / [")}]: tags. Speak naturally in first person as $agentName.\n" +
+                "4. Earlier messages labeled '(Teammate <Name> wrote earlier — NOT you):' were written by another AI teammate, NOT by you.\n" +
+                "5. Reply naturally in $owner's language (English or Hinglish)."
             return if (basePrompt.isNotBlank()) {
                 "${resolvePersonaPrompt(basePrompt, owner)}\n\n$identity"
             } else {

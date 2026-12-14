@@ -77,13 +77,27 @@ data class ParsedCouncilMessage(
 
 object CouncilMessageParser {
     private val TAG_REGEX = Regex("""^\[\[COUNCIL_SPEAKER:([^|\]]+)\|([^|\]]*)\|([^\]]*)\]\]\s*""")
+    private val ACCIDENTAL_SPEAKER_BRACKET_PREFIX = Regex(
+        """^\s*\[(?:Reet|Friday|Jarvis|Assistant|Custom AI)\]\s*:?\s*""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun format(speaker: String, stage: String, accentKey: String, body: String): String {
         val s1 = speaker.replace("|", " ").replace("]", "").trim()
         val s2 = stage.replace("|", " ").replace("]", "").trim()
         val s3 = accentKey.replace("|", " ").replace("]", "").trim()
-        val cleanBody = stripTag(body)
+        val cleanBody = stripAccidentalSpeakerPrefix(stripTag(body))
         return "[[COUNCIL_SPEAKER:$s1|$s2|$s3]]\n$cleanBody"
+    }
+
+    fun stripAccidentalSpeakerPrefix(raw: String): String {
+        var current = raw
+        repeat(2) {
+            val stripped = ACCIDENTAL_SPEAKER_BRACKET_PREFIX.replaceFirst(current, "")
+            if (stripped == current || stripped.isBlank()) return current
+            current = stripped.trimStart()
+        }
+        return current
     }
 
     fun parse(content: String): ParsedCouncilMessage {
@@ -104,6 +118,17 @@ object CouncilMessageParser {
             "[${parsed.speaker}]: ${parsed.cleanBody}"
         } else {
             parsed.cleanBody
+        }
+    }
+
+    fun formatForViewerHistory(content: String, viewerAgentName: String): String {
+        val parsed = parse(content)
+        val body = stripAccidentalSpeakerPrefix(parsed.cleanBody).trim()
+        if (body.isEmpty()) return ""
+        return when {
+            parsed.speaker == null -> body
+            parsed.speaker.equals(viewerAgentName, ignoreCase = true) -> body
+            else -> "(Teammate ${parsed.speaker} wrote earlier — NOT you): $body"
         }
     }
 }
@@ -171,6 +196,7 @@ object SquadRequestRouter {
         Regex("""\b(?:hey|hi|hy|hii|helo|hlo|hlw|hello|ok|oye|yo|dear|bhai|bro|boss|ask|tell|sun|suno)\s+@?friday\b""", RegexOption.IGNORE_CASE),
         Regex("""\bfriday\s*[:,]""", RegexOption.IGNORE_CASE),
         Regex("""\bfriday\s+(?:se|tu|tum|aap|ja[vw]ab|jawaab|javaab|reply|batao|bata|explain|solve|check|likho|likh|karo|do|plz|please)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bfriday\s+ko\s+(?:bolo|bol|bolna|bolne|pucho|puch|puchho|pooch|kaho|kah|keh|ja[vw]ab|jawaab|javaab|reply|answer|samjhao|batao|bata|bhejo|chalao|lagao|check|karne|dene)\b""", RegexOption.IGNORE_CASE),
         Regex("""\bfriday\s+(?:aur|and|ya|or|&)\s+(?:reet|jarvis)\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:reet|jarvis)\s+(?:aur|and|ya|or|&)\s+friday\b""", RegexOption.IGNORE_CASE),
     )
@@ -565,6 +591,13 @@ object AiCouncilEngine {
                     reetBasePrompt = reetBaseSystemPrompt,
                     isDiscussRound1 = kind == SquadTurnKind.DISCUSS,
                 )
+                val memberHistory = history.map { msg ->
+                    if (msg.role == "assistant") {
+                        msg.copy(content = CouncilMessageParser.formatForViewerHistory(msg.content, member.displayName))
+                    } else {
+                        msg
+                    }
+                }
                 var lastPush = 0L
                 val reply = try {
                     callMember(
@@ -575,7 +608,7 @@ object AiCouncilEngine {
                         openRouterKey = openRouterKey,
                         member = member,
                         systemPrompt = sys,
-                        history = cleanHistory,
+                        history = memberHistory,
                         memoryContext = memoryContext,
                         userPrompt = userQuestion,
                         aiPlugins = aiPlugins,
@@ -593,7 +626,7 @@ object AiCouncilEngine {
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     "(Error from ${member.displayName}: ${e.message ?: "Request failed"})"
-                }.ifBlank { "(No response)" }
+                }.let(CouncilMessageParser::stripAccidentalSpeakerPrefix).ifBlank { "(No response)" }
 
                 val sec = (System.currentTimeMillis() - t0) / 1000.0
                 onFinalizeBubble(

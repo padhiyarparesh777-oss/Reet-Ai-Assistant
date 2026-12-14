@@ -20,6 +20,7 @@ import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.SquadRequestRouter
 import com.reet.assistant.engine.SquadTurnKind
 import com.reet.assistant.plugins.AiPluginRecord
+import com.reet.assistant.plugins.LocalSkillRouter
 import com.reet.assistant.plugins.ModelPluginsRouter
 import com.reet.assistant.plugins.PreInstalledPluginsCatalog
 import org.junit.Assert.assertEquals
@@ -435,5 +436,52 @@ class AiCouncilTest {
         assertEquals(SquadAgentId.JARVIS, zeroKeySquad[2].agentId)
         assertEquals(CouncilBackend.FREE_OPEN, zeroKeySquad[2].backend)
         assertEquals("DeepSeek V4 Free", zeroKeySquad[2].roleLabel)
+    }
+
+    @Test
+    fun routesAllChipFridayQuestionAndIsolatesSpeakerIdentityCleanly() {
+        // Verify non-skill prompts never evaluate LocalSkillRouter match as directLocalSkill
+        val fridayMatch = LocalSkillRouter.match("Friday kidhar hai?", emptyList())
+        assertNull(fridayMatch)
+        assertFalse(fridayMatch != null && fridayMatch.customPromptOverride == null)
+
+        val helloMatch = LocalSkillRouter.match("heyy", emptyList())
+        assertNull(helloMatch)
+        assertFalse(helloMatch != null && helloMatch.customPromptOverride == null)
+
+        // With All chip active, plain messages target ALL_DIRECT
+        val allHey = SquadRequestRouter.parse("heyy", SquadChipMode.ALL, AiProviderMode.AUTO)
+        assertEquals(SquadTurnKind.ALL_DIRECT, allHey.kind)
+        assertTrue(SquadAgentId.REET in allHey.targets)
+        assertTrue(SquadAgentId.FRIDAY in allHey.targets)
+        assertTrue(SquadAgentId.JARVIS in allHey.targets)
+
+        // Addressing Friday directly while All chip is active routes to Friday (including Hinglish "Friday ko bolo")
+        val askFriday = SquadRequestRouter.parse("Friday kidhar hai?", SquadChipMode.ALL, AiProviderMode.AUTO)
+        assertEquals(SquadTurnKind.NAMED_DIRECT, askFriday.kind)
+        assertEquals(listOf(SquadAgentId.FRIDAY), askFriday.targets)
+
+        val askFridayKoBolo = SquadRequestRouter.parse("Friday ko bolo", SquadChipMode.AUTO, AiProviderMode.AUTO)
+        assertEquals(SquadTurnKind.NAMED_DIRECT, askFridayKoBolo.kind)
+        assertEquals(listOf(SquadAgentId.FRIDAY), askFridayKoBolo.targets)
+
+        val weekdayFriday = SquadRequestRouter.parse("Friday ko meeting hai", SquadChipMode.AUTO, AiProviderMode.AUTO)
+        assertEquals(SquadTurnKind.DEFAULT_SINGLE, weekdayFriday.kind)
+
+        // Addressing Reet directly routes to Reet
+        val askReet = SquadRequestRouter.parse("Aree yaar tum reet ho", SquadChipMode.ALL, AiProviderMode.AUTO)
+        assertEquals(SquadTurnKind.NAMED_DIRECT, askReet.kind)
+        assertEquals(listOf(SquadAgentId.REET), askReet.targets)
+
+        // Hallucinated [Friday]: / [Reet]: prefixes are stripped while viewer history separates self vs teammate
+        assertEquals("Yahin hoon, Tittu!", CouncilMessageParser.stripAccidentalSpeakerPrefix("[Friday]: Yahin hoon, Tittu!"))
+        assertEquals("Hello Tittu!", CouncilMessageParser.stripAccidentalSpeakerPrefix("[Reet]: Hello Tittu!"))
+
+        val reetBubble = CouncilMessageParser.format("Reet", "Open-Source Free", "reet", "Flashlight ON.")
+        assertEquals("Flashlight ON.", CouncilMessageParser.formatForViewerHistory(reetBubble, "Reet"))
+        assertEquals(
+            "(Teammate Reet wrote earlier — NOT you): Flashlight ON.",
+            CouncilMessageParser.formatForViewerHistory(reetBubble, "Friday"),
+        )
     }
 }
