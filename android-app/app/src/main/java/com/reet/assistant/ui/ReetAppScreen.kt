@@ -216,6 +216,7 @@ fun ReetAppScreen(
     onSelectAiProvider: (AiProviderMode) -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
+    onSyncGroqModels: () -> Unit,
     onActivateOpenRouterKey: (String) -> Unit,
     onSelectOpenRouterModel: (String) -> Unit,
     onSelectSquadChip: (SquadChipMode) -> Unit,
@@ -444,6 +445,7 @@ fun ReetAppScreen(
                             onSelectAiProvider = onSelectAiProvider,
                             onActivateGroqKey = onActivateGroqKey,
                             onSelectGroqModel = onSelectGroqModel,
+                            onSyncGroqModels = onSyncGroqModels,
                             onActivateOpenRouterKey = onActivateOpenRouterKey,
                             onSelectOpenRouterModel = onSelectOpenRouterModel,
                             onSaveCompanionSettings = onSaveCompanionSettings,
@@ -1640,6 +1642,7 @@ private fun SettingsHubView(
     onSelectAiProvider: (AiProviderMode) -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
+    onSyncGroqModels: () -> Unit,
     onActivateOpenRouterKey: (String) -> Unit,
     onSelectOpenRouterModel: (String) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
@@ -1726,6 +1729,7 @@ private fun SettingsHubView(
                 onSelectAiProvider = onSelectAiProvider,
                 onActivateGroqKey = onActivateGroqKey,
                 onSelectGroqModel = onSelectGroqModel,
+                onSyncGroqModels = onSyncGroqModels,
                 onActivateOpenRouterKey = onActivateOpenRouterKey,
                 onSelectOpenRouterModel = onSelectOpenRouterModel,
                 onSaveCompanionSettings = onSaveCompanionSettings,
@@ -1799,6 +1803,7 @@ private fun GeneralSettingsSection(
     onSelectAiProvider: (AiProviderMode) -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
+    onSyncGroqModels: () -> Unit,
     onActivateOpenRouterKey: (String) -> Unit,
     onSelectOpenRouterModel: (String) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
@@ -1922,11 +1927,33 @@ private fun GeneralSettingsSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                WaterDropButton(
-                    onClick = { uriHandler.openUri(AppPreferences.GROQ_API_KEY_URL) },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Get Free Groq API Key", fontWeight = FontWeight.SemiBold)
+                    WaterDropButton(
+                        onClick = { uriHandler.openUri(AppPreferences.GROQ_API_KEY_URL) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Get Free Groq Key", fontWeight = FontWeight.SemiBold)
+                    }
+                    if (state.groqApiKey.isNotBlank()) {
+                        WaterDropButton(
+                            onClick = onSyncGroqModels,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sync Models", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                val groqOptions = if (state.discoveredGroqModels.isNotEmpty()) {
+                    val labelById = AppPreferences.GROQ_MODEL_CHOICES.associate { it.id to it.label }
+                    state.discoveredGroqModels.map { id -> id to (labelById[id] ?: id) }
+                } else {
+                    AppPreferences.GROQ_MODEL_CHOICES.map { it.id to it.label }
                 }
                 Row(
                     modifier = Modifier
@@ -1934,15 +1961,15 @@ private fun GeneralSettingsSection(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (option in AppPreferences.GROQ_MODEL_CHOICES) {
-                        val active = state.groqModel == option.id
+                    for ((modelId, modelLabel) in groqOptions) {
+                        val active = state.groqModel == modelId
                         WaterDropButton(
-                            onClick = { onSelectGroqModel(option.id) },
+                            onClick = { onSelectGroqModel(modelId) },
                             accent = active,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Text(
-                                text = option.label,
+                                text = modelLabel,
                                 color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,

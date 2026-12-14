@@ -286,6 +286,7 @@ class MainActivity : FragmentActivity() {
                     onSelectAiProvider = viewModel::setAiProvider,
                     onActivateGroqKey = viewModel::activateGroqKey,
                     onSelectGroqModel = viewModel::setGroqModel,
+                    onSyncGroqModels = viewModel::syncGroqModelsNow,
                     onActivateOpenRouterKey = viewModel::activateOpenRouterKey,
                     onSelectOpenRouterModel = viewModel::setOpenRouterModel,
                     onSelectSquadChip = viewModel::selectSquadChip,

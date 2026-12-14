@@ -70,6 +70,17 @@ internal object OpenAiSseParser {
         return "$providerLabel error ($httpCode): ${detail.ifBlank { "Request failed" }}"
     }
 
+    fun parseModelIds(rawJson: String): List<String> {
+        val root = MiniJson.parse(rawJson.trim()) as? Map<*, *> ?: return emptyList()
+        val data = root["data"] as? List<*> ?: return emptyList()
+        return data.mapNotNull { item ->
+            val obj = item as? Map<*, *> ?: return@mapNotNull null
+            val active = obj["active"] as? Boolean ?: true
+            if (!active) return@mapNotNull null
+            (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
     private class MiniJson(private val src: String) {
         private var pos = 0
 
@@ -209,13 +220,81 @@ internal object OpenAiSseParser {
     }
 }
 
+object OpenAiModelCatalog {
+    private val NON_CHAT_TOKENS = listOf(
+        "whisper", "distil-whisper", "tts", "orpheus", "guard", "safeguard", "prompt-guard",
+        "embed", "rerank", "playai", "moderation", "audio", "speech",
+    )
+
+    private val GROQ_PRIORITY_PREFIXES = listOf(
+        "openai/gpt-oss-120b",
+        "llama-3.3-70b",
+        "meta-llama/llama-4",
+        "qwen/",
+        "moonshotai/kimi",
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b",
+        "llama",
+        "gemma",
+    )
+
+    fun isGroqChatModel(modelId: String): Boolean {
+        val lower = modelId.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return NON_CHAT_TOKENS.none { token -> lower.contains(token) }
+    }
+
+    fun rankGroqChatModels(rawIds: List<String>): List<String> =
+        rawIds.distinct()
+            .filter { isGroqChatModel(it) }
+            .sortedWith(
+                compareBy<String> { id ->
+                    val lower = id.lowercase()
+                    val idx = GROQ_PRIORITY_PREFIXES.indexOfFirst { lower.startsWith(it) || lower.contains(it) }
+                    if (idx >= 0) idx else GROQ_PRIORITY_PREFIXES.size
+                }.thenBy { it }
+            )
+
+    fun pickFallbackGroqModel(rawIds: List<String>, failedModel: String): String? {
+        val cleanFailed = failedModel.trim()
+        return rankGroqChatModels(rawIds).firstOrNull { !it.equals(cleanFailed, ignoreCase = true) }
+    }
+}
+
+internal class ModelAccessException(
+    message: String,
+    val httpCode: Int,
+) : IllegalStateException(message)
+
 object PollinationsFreeClient {
     private const val POLLINATIONS_ENDPOINT_URL = "https://text.pollinations.ai/openai"
     private const val GROQ_ENDPOINT_URL = "https://api.groq.com/openai/v1/chat/completions"
+    private const val GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
     private const val OPENROUTER_ENDPOINT_URL = "https://openrouter.ai/api/v1/chat/completions"
     const val DEFAULT_FREE_MODEL = "openai-fast"
     const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
     const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+
+    suspend fun fetchAvailableGroqModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@withContext emptyList()
+        val conn = (URL(GROQ_MODELS_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+            setRequestProperty("Authorization", "Bearer $cleanKey")
+            setRequestProperty("User-Agent", "Reet-AI-Android/1.0")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val body = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            OpenAiModelCatalog.rankGroqChatModels(OpenAiSseParser.parseModelIds(body))
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     suspend fun generateStreamingChat(
         systemPrompt: String,
@@ -243,19 +322,50 @@ object PollinationsFreeClient {
         history: List<ChatMessage>,
         memoryContext: String,
         userMessage: String,
+        onModelAutoSwitched: ((String) -> Unit)? = null,
         onPartialText: (suspend (String) -> Unit)? = null,
-    ): GeminiTurnResult.FinalText = streamOpenAiChat(
-        endpointUrl = GROQ_ENDPOINT_URL,
-        modelName = modelName.trim().ifBlank { DEFAULT_GROQ_MODEL },
-        apiKey = apiKey,
-        includePrivateFlag = false,
-        providerLabel = "Groq AI",
-        systemPrompt = systemPrompt,
-        history = history,
-        memoryContext = memoryContext,
-        userMessage = userMessage,
-        onPartialText = onPartialText,
-    )
+    ): GeminiTurnResult.FinalText {
+        val requested = modelName.trim().ifBlank { DEFAULT_GROQ_MODEL }
+        return try {
+            streamOpenAiChat(
+                endpointUrl = GROQ_ENDPOINT_URL,
+                modelName = requested,
+                apiKey = apiKey,
+                includePrivateFlag = false,
+                providerLabel = "Friday (Groq)",
+                systemPrompt = systemPrompt,
+                history = history,
+                memoryContext = memoryContext,
+                userMessage = userMessage,
+                onPartialText = onPartialText,
+            )
+        } catch (err: ModelAccessException) {
+            val available = fetchAvailableGroqModels(apiKey)
+            val fallback = OpenAiModelCatalog.pickFallbackGroqModel(available, failedModel = requested)
+            if (fallback != null) {
+                onModelAutoSwitched?.invoke(fallback)
+                streamOpenAiChat(
+                    endpointUrl = GROQ_ENDPOINT_URL,
+                    modelName = fallback,
+                    apiKey = apiKey,
+                    includePrivateFlag = false,
+                    providerLabel = "Friday (Groq)",
+                    systemPrompt = systemPrompt,
+                    history = history,
+                    memoryContext = memoryContext,
+                    userMessage = userMessage,
+                    onPartialText = onPartialText,
+                )
+            } else {
+                val hint = if (available.isEmpty()) {
+                    "Aapke Groq account par koi chat model enabled nahi mila. https://console.groq.com/settings/limits par models enable karein ya apni Groq key check karein."
+                } else {
+                    "Groq account ke active models: ${available.joinToString(", ")}"
+                }
+                throw IllegalStateException("${err.message}\n$hint")
+            }
+        }
+    }
 
     suspend fun generateOpenRouterChat(
         apiKey: String,
@@ -264,23 +374,49 @@ object PollinationsFreeClient {
         history: List<ChatMessage>,
         memoryContext: String,
         userMessage: String,
+        onModelAutoSwitched: ((String) -> Unit)? = null,
         onPartialText: (suspend (String) -> Unit)? = null,
-    ): GeminiTurnResult.FinalText = streamOpenAiChat(
-        endpointUrl = OPENROUTER_ENDPOINT_URL,
-        modelName = modelName.trim().ifBlank { DEFAULT_OPENROUTER_MODEL },
-        apiKey = apiKey,
-        includePrivateFlag = false,
-        providerLabel = "Jarvis (OpenRouter)",
-        extraHeaders = mapOf(
+    ): GeminiTurnResult.FinalText {
+        val requested = modelName.trim().ifBlank { DEFAULT_OPENROUTER_MODEL }
+        val openRouterHeaders = mapOf(
             "HTTP-Referer" to "https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant",
             "X-Title" to "Reet AI",
-        ),
-        systemPrompt = systemPrompt,
-        history = history,
-        memoryContext = memoryContext,
-        userMessage = userMessage,
-        onPartialText = onPartialText,
-    )
+        )
+        return try {
+            streamOpenAiChat(
+                endpointUrl = OPENROUTER_ENDPOINT_URL,
+                modelName = requested,
+                apiKey = apiKey,
+                includePrivateFlag = false,
+                providerLabel = "Jarvis (OpenRouter)",
+                extraHeaders = openRouterHeaders,
+                systemPrompt = systemPrompt,
+                history = history,
+                memoryContext = memoryContext,
+                userMessage = userMessage,
+                onPartialText = onPartialText,
+            )
+        } catch (err: ModelAccessException) {
+            if (!requested.equals(DEFAULT_OPENROUTER_MODEL, ignoreCase = true)) {
+                onModelAutoSwitched?.invoke(DEFAULT_OPENROUTER_MODEL)
+                streamOpenAiChat(
+                    endpointUrl = OPENROUTER_ENDPOINT_URL,
+                    modelName = DEFAULT_OPENROUTER_MODEL,
+                    apiKey = apiKey,
+                    includePrivateFlag = false,
+                    providerLabel = "Jarvis (OpenRouter)",
+                    extraHeaders = openRouterHeaders,
+                    systemPrompt = systemPrompt,
+                    history = history,
+                    memoryContext = memoryContext,
+                    userMessage = userMessage,
+                    onPartialText = onPartialText,
+                )
+            } else {
+                throw err
+            }
+        }
+    }
 
     private suspend fun streamOpenAiChat(
         endpointUrl: String,
@@ -363,9 +499,14 @@ object PollinationsFreeClient {
                 val errText = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: ""
-                throw IllegalStateException(
-                    OpenAiSseParser.parseRateLimitMessage(errText, code, providerLabel)
-                )
+                val msg = OpenAiSseParser.parseRateLimitMessage(errText, code, providerLabel)
+                if (code == 404 ||
+                    errText.contains("model_not_found", ignoreCase = true) ||
+                    errText.contains("does not exist or you do not have access", ignoreCase = true)
+                ) {
+                    throw ModelAccessException(msg, code)
+                }
+                throw IllegalStateException(msg)
             }
 
             val fullText = StringBuilder()

@@ -6,6 +6,8 @@ import com.reet.assistant.engine.ApiKeyPasteDetector
 import com.reet.assistant.engine.CouncilBackend
 import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.CouncilRosterBuilder
+import com.reet.assistant.engine.OpenAiModelCatalog
+import com.reet.assistant.engine.OpenAiSseParser
 import com.reet.assistant.engine.SquadAgentId
 import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.SquadRequestRouter
@@ -71,12 +73,14 @@ class AiCouncilTest {
             groqKey = "gsk_FakeKey",
             openRouterKey = "sk-or-v1-FakeKey",
             openRouterModel = AppPreferences.DEFAULT_OPENROUTER_MODEL,
+            groqModel = "openai/gpt-oss-120b",
         )
         assertEquals(3, fullSquad.size)
         assertEquals(SquadAgentId.REET, fullSquad[0].agentId)
         assertEquals(CouncilBackend.GEMINI, fullSquad[0].backend)
         assertEquals(SquadAgentId.FRIDAY, fullSquad[1].agentId)
         assertEquals(CouncilBackend.GROQ, fullSquad[1].backend)
+        assertEquals("openai/gpt-oss-120b", fullSquad[1].modelId)
         assertEquals(SquadAgentId.JARVIS, fullSquad[2].agentId)
         assertEquals(CouncilBackend.OPENROUTER, fullSquad[2].backend)
 
@@ -133,5 +137,42 @@ class AiCouncilTest {
         assertTrue(ownerIdentityPrompt.contains("Tittu"))
         assertTrue(ownerIdentityPrompt.contains("Jarvis"))
         assertTrue(ownerIdentityPrompt.contains("Reet"))
+    }
+
+    @Test
+    fun matchesHinglishFridayGreetingsAndAutoDiscoversGroqModels() {
+        val hyFriday = SquadRequestRouter.parse("hy friday")
+        assertEquals(SquadTurnKind.NAMED_DIRECT, hyFriday.kind)
+        assertEquals(listOf(SquadAgentId.FRIDAY), hyFriday.targets)
+
+        val hyFridayMid = SquadRequestRouter.parse("hy friday kaise ho")
+        assertEquals(SquadTurnKind.NAMED_DIRECT, hyFridayMid.kind)
+        assertEquals(listOf(SquadAgentId.FRIDAY), hyFridayMid.targets)
+
+        val sampleModelsJson = """
+            {
+              "object": "list",
+              "data": [
+                {"id": "whisper-large-v3", "active": true},
+                {"id": "llama-3.3-70b-versatile", "active": true},
+                {"id": "openai/gpt-oss-120b", "active": true},
+                {"id": "meta-llama/llama-prompt-guard-2-86m", "active": true},
+                {"id": "openai/gpt-oss-20b", "active": true},
+                {"id": "inactive-old-model", "active": false}
+              ]
+            }
+        """.trimIndent()
+        val parsed = OpenAiSseParser.parseModelIds(sampleModelsJson)
+        assertFalse(parsed.contains("inactive-old-model"))
+        val ranked = OpenAiModelCatalog.rankGroqChatModels(parsed)
+        assertFalse(ranked.contains("whisper-large-v3"))
+        assertFalse(ranked.contains("meta-llama/llama-prompt-guard-2-86m"))
+        assertEquals("openai/gpt-oss-120b", ranked.first())
+
+        val fallback = OpenAiModelCatalog.pickFallbackGroqModel(
+            parsed,
+            failedModel = "openai/gpt-oss-120b",
+        )
+        assertEquals("llama-3.3-70b-versatile", fallback)
     }
 }

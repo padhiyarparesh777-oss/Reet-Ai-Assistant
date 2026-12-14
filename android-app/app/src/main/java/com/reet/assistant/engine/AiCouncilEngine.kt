@@ -145,7 +145,7 @@ object SquadRequestRouter {
         Regex("""^\s*@friday\b""", RegexOption.IGNORE_CASE),
         Regex("""^\s*friday\s*[:,]""", RegexOption.IGNORE_CASE),
         Regex("""@friday\b""", RegexOption.IGNORE_CASE),
-        Regex("""\b(?:hey|hi|hello|ok|bhai|bro|boss|ask|tell|sun|suno)\s+@?friday\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:hey|hi|hy|hii|helo|hlo|hlw|hello|ok|oye|yo|dear|bhai|bro|boss|ask|tell|sun|suno)\s+@?friday\b""", RegexOption.IGNORE_CASE),
         Regex("""\bfriday\s*[:,]""", RegexOption.IGNORE_CASE),
         Regex("""\bfriday\s+(?:se|tu|tum|aap|ja[vw]ab|jawaab|javaab|reply|batao|bata|explain|solve|check|likho|likh|karo|do|plz|please)\b""", RegexOption.IGNORE_CASE),
         Regex("""\bfriday\s+(?:aur|and|ya|or|&)\s+(?:reet|jarvis)\b""", RegexOption.IGNORE_CASE),
@@ -271,6 +271,7 @@ object CouncilRosterBuilder {
         groqKey: String,
         openRouterKey: String = "",
         openRouterModel: String = AppPreferences.DEFAULT_OPENROUTER_MODEL,
+        groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
     ): List<CouncilMember> {
         val list = mutableListOf<CouncilMember>()
 
@@ -288,6 +289,7 @@ object CouncilRosterBuilder {
             )
         }
         if (groqKey.isNotBlank()) {
+            val cleanGroq = groqModel.trim().ifBlank { AppPreferences.DEFAULT_GROQ_MODEL }
             list.add(
                 CouncilMember(
                     agentId = SquadAgentId.FRIDAY,
@@ -295,7 +297,7 @@ object CouncilRosterBuilder {
                     roleLabel = "Groq AI",
                     accentKey = SquadAgentId.FRIDAY.accentKey,
                     backend = CouncilBackend.GROQ,
-                    modelId = AppPreferences.DEFAULT_GROQ_MODEL,
+                    modelId = cleanGroq,
                 )
             )
         }
@@ -351,6 +353,7 @@ object AiCouncilEngine {
         geminiKey: String,
         geminiModel: String,
         groqKey: String,
+        groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
         openRouterKey: String,
         openRouterModel: String,
         ownerNickname: String,
@@ -358,6 +361,7 @@ object AiCouncilEngine {
         history: List<ChatMessage>,
         memoryContext: String,
         userQuestion: String,
+        onModelAutoSwitched: ((CouncilBackend, String) -> Unit)? = null,
         onCreateBubble: suspend (speaker: String, stage: String, accentKey: String, initialBody: String) -> Long,
         onUpdateBubble: suspend (msgId: Long, formattedContent: String) -> Unit,
         onFinalizeBubble: suspend (msgId: Long, formattedContent: String, meta: String) -> Unit,
@@ -368,6 +372,7 @@ object AiCouncilEngine {
             groqKey = groqKey,
             openRouterKey = openRouterKey,
             openRouterModel = openRouterModel,
+            groqModel = groqModel,
         ).associateBy { it.agentId }
 
         val targetOrder = if (requestedTargets.isNotEmpty()) requestedTargets else SquadAgentId.entries
@@ -431,6 +436,7 @@ object AiCouncilEngine {
                         history = cleanHistory,
                         memoryContext = memoryContext,
                         userPrompt = userQuestion,
+                        onModelAutoSwitched = onModelAutoSwitched,
                     ) { partial ->
                         val now = System.currentTimeMillis()
                         if (now - lastPush >= 65L) {
@@ -512,6 +518,7 @@ object AiCouncilEngine {
                 history = emptyList(),
                 memoryContext = "",
                 userPrompt = debatePrompt,
+                onModelAutoSwitched = onModelAutoSwitched,
             ) { partial ->
                 val now = System.currentTimeMillis()
                 if (now - lastDebatePush >= 55L) {
@@ -575,6 +582,7 @@ object AiCouncilEngine {
                 history = cleanHistory,
                 memoryContext = memoryContext,
                 userPrompt = consensusPrompt,
+                onModelAutoSwitched = onModelAutoSwitched,
             ) { partial ->
                 val now = System.currentTimeMillis()
                 if (now - lastConsPush >= 55L) {
@@ -643,6 +651,7 @@ object AiCouncilEngine {
         history: List<ChatMessage>,
         memoryContext: String,
         userPrompt: String,
+        onModelAutoSwitched: ((CouncilBackend, String) -> Unit)? = null,
         onPartial: suspend (String) -> Unit,
     ): String {
         return when (member.backend) {
@@ -674,6 +683,10 @@ object AiCouncilEngine {
                     history = history,
                     memoryContext = memoryContext,
                     userMessage = userPrompt,
+                    onModelAutoSwitched = { newModel ->
+                        prefs.groqModel = newModel
+                        onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel)
+                    },
                     onPartialText = onPartial,
                 ).text
             }
@@ -685,6 +698,10 @@ object AiCouncilEngine {
                     history = history,
                     memoryContext = memoryContext,
                     userMessage = userPrompt,
+                    onModelAutoSwitched = { newModel ->
+                        prefs.openRouterModel = newModel
+                        onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel)
+                    },
                     onPartialText = onPartial,
                 ).text
             }

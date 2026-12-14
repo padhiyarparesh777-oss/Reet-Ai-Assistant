@@ -46,6 +46,7 @@ import com.reet.assistant.data.TrainingExporter
 import com.reet.assistant.engine.AiCouncilEngine
 import com.reet.assistant.engine.ApiKeyPasteDetector
 import com.reet.assistant.engine.CloudHybridClient
+import com.reet.assistant.engine.CouncilBackend
 import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.CouncilRosterBuilder
 import com.reet.assistant.engine.DetectedApiKeys
@@ -131,6 +132,7 @@ data class ReetUiState(
     val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
     val groqApiKey: String = "",
     val groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
+    val discoveredGroqModels: List<String> = emptyList(),
     val openRouterApiKey: String = "",
     val openRouterModel: String = AppPreferences.DEFAULT_OPENROUTER_MODEL,
     val activeSquadChip: SquadChipMode = SquadChipMode.AUTO,
@@ -433,6 +435,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (prefs.firebaseAutoSync && firebaseEmail != null) {
             syncCloudNow(silent = true)
+        }
+        if (prefs.groqApiKey.isNotBlank()) {
+            syncDiscoveredGroqModelsAsync(prefs.groqApiKey, showFeedback = false)
         }
     }
 
@@ -814,11 +819,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             attachedDoc == null &&
             LocalSkillRouter.match(text, state.customSkills)?.customPromptOverride == null
         val provider = state.resolvedProvider
-        val squadParsed = if (!isImageRequest && !directLocalSkill) {
+        val rawParsed = if (!isImageRequest && !directLocalSkill) {
             SquadRequestRouter.parse(text, state.activeSquadChip, provider)
         } else {
             ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), text)
         }
+        val squadParsed = normalizeSquadForProvider(rawParsed, provider, attachedImg, isImageRequest, directLocalSkill)
         val useSquadMultiEngine = shouldRouteViaSquadEngine(squadParsed, attachedImg)
 
         if (!isImageRequest && !directLocalSkill) {
@@ -872,6 +878,22 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 squadParsed
             },
         )
+    }
+
+    private fun normalizeSquadForProvider(
+        parsed: ParsedSquadRequest,
+        provider: AiProviderMode,
+        attachedImage: AttachedImage?,
+        isImageRequest: Boolean,
+        runsLocalSkillDirectly: Boolean,
+    ): ParsedSquadRequest {
+        if (attachedImage != null || isImageRequest || runsLocalSkillDirectly) return parsed
+        if (parsed.kind != SquadTurnKind.DEFAULT_SINGLE) return parsed
+        return when (provider) {
+            AiProviderMode.GROQ -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.FRIDAY), parsed.cleanPrompt)
+            AiProviderMode.OPENROUTER -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.JARVIS), parsed.cleanPrompt)
+            else -> parsed
+        }
     }
 
     private fun shouldRouteViaSquadEngine(
@@ -1036,10 +1058,13 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
         val runsLocalSkillDirectly = localMatch != null && localMatch.customPromptOverride == null
         val provider = stateSnapshot.resolvedProvider
-        val squadParsed = explicitSquadParsed ?: if (imagePrompt == null && !runsLocalSkillDirectly) {
-            SquadRequestRouter.parse(modelUserText, stateSnapshot.activeSquadChip, provider)
-        } else {
-            ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), modelUserText)
+        val squadParsed = explicitSquadParsed ?: run {
+            val rawParsed = if (imagePrompt == null && !runsLocalSkillDirectly) {
+                SquadRequestRouter.parse(modelUserText, stateSnapshot.activeSquadChip, provider)
+            } else {
+                ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), modelUserText)
+            }
+            normalizeSquadForProvider(rawParsed, provider, attachedImage, imagePrompt != null, runsLocalSkillDirectly)
         }
         val isSquadMultiTurn = !runsLocalSkillDirectly && imagePrompt == null && shouldRouteViaSquadEngine(squadParsed, attachedImage)
         val reetForcedSingle = !isSquadMultiTurn &&
@@ -1242,6 +1267,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
                             userMessage = effectiveUserPrompt,
+                            onModelAutoSwitched = { newModel ->
+                                prefs.groqModel = newModel
+                                _uiState.update {
+                                    it.copy(
+                                        groqModel = newModel,
+                                        statusBanner = "Friday model auto-switched to: $newModel",
+                                    )
+                                }
+                            },
                             onPartialText = makeStreamCallback(assistantMsgId),
                         )
                     }
@@ -1253,6 +1287,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
                             userMessage = effectiveUserPrompt,
+                            onModelAutoSwitched = { newModel ->
+                                prefs.openRouterModel = newModel
+                                _uiState.update {
+                                    it.copy(
+                                        openRouterModel = newModel,
+                                        statusBanner = "Jarvis model auto-switched to: $newModel",
+                                    )
+                                }
+                            },
                             onPartialText = makeStreamCallback(assistantMsgId),
                         )
                     }
@@ -1357,6 +1400,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     statusBanner = "API key saved securely on device!",
                 )
             }
+            if (detected.groqKey != null) {
+                syncDiscoveredGroqModelsAsync(updatedGroq, showFeedback = false)
+            }
             return
         }
 
@@ -1375,6 +1421,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     messages = updatedMsgs,
                     statusBanner = "API key saved securely on device!",
                 )
+            }
+            if (detected.groqKey != null) {
+                syncDiscoveredGroqModelsAsync(updatedGroq, showFeedback = false)
             }
         }
     }
@@ -1400,6 +1449,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 geminiKey = stateSnapshot.geminiApiKey,
                 geminiModel = stateSnapshot.geminiModel,
                 groqKey = stateSnapshot.groqApiKey,
+                groqModel = stateSnapshot.groqModel,
                 openRouterKey = stateSnapshot.openRouterApiKey,
                 openRouterModel = stateSnapshot.openRouterModel,
                 ownerNickname = stateSnapshot.companionNickname,
@@ -1407,6 +1457,17 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 history = historyBeforeSend,
                 memoryContext = memoryContext,
                 userQuestion = squadParsed.cleanPrompt,
+                onModelAutoSwitched = { backend, newModel ->
+                    when (backend) {
+                        CouncilBackend.GROQ -> _uiState.update {
+                            it.copy(groqModel = newModel, statusBanner = "Friday model auto-switched to: $newModel")
+                        }
+                        CouncilBackend.OPENROUTER -> _uiState.update {
+                            it.copy(openRouterModel = newModel, statusBanner = "Jarvis model auto-switched to: $newModel")
+                        }
+                        CouncilBackend.GEMINI -> Unit
+                    }
+                },
                 onCreateBubble = { _, _, _, initialBody ->
                     bubbleMutex.withLock {
                         val newId = if (isTemp) {
@@ -2470,8 +2531,48 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 groqApiKey = clean,
-                statusBanner = "Groq Fast AI activated!",
+                statusBanner = "Friday (Groq) key saved! Checking active models...",
             )
+        }
+        syncDiscoveredGroqModelsAsync(clean, showFeedback = true)
+    }
+
+    fun syncGroqModelsNow() {
+        val key = _uiState.value.groqApiKey
+        if (key.isBlank()) {
+            _uiState.update { it.copy(statusBanner = "Pehle Groq API key add karein.") }
+            return
+        }
+        _uiState.update { it.copy(statusBanner = "Fetching active Groq models...") }
+        syncDiscoveredGroqModelsAsync(key, showFeedback = true)
+    }
+
+    private fun syncDiscoveredGroqModelsAsync(apiKey: String, showFeedback: Boolean) {
+        viewModelScope.launch {
+            val models = PollinationsFreeClient.fetchAvailableGroqModels(apiKey)
+            if (models.isNotEmpty()) {
+                val current = prefs.groqModel
+                val chosen = if (models.any { it.equals(current, ignoreCase = true) }) current else models.first()
+                prefs.groqModel = chosen
+                _uiState.update {
+                    it.copy(
+                        discoveredGroqModels = models,
+                        groqModel = chosen,
+                        statusBanner = if (showFeedback) {
+                            "Friday ready (${models.size} models found, active: $chosen)"
+                        } else {
+                            it.statusBanner
+                        },
+                    )
+                }
+            } else if (showFeedback) {
+                _uiState.update {
+                    it.copy(
+                        discoveredGroqModels = emptyList(),
+                        statusBanner = "Groq key saved, par koi chat model list nahi hua — console.groq.com/settings/limits par models check karein.",
+                    )
+                }
+            }
         }
     }
 

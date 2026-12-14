@@ -298,8 +298,11 @@ class AppPreferences(context: Context) {
         )
 
         val GROQ_MODEL_CHOICES = listOf(
-            GeminiModelOption("llama-3.3-70b-versatile", "Llama 3.3 70B (Smart)"),
-            GeminiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B (Instant)"),
+            GeminiModelOption("llama-3.3-70b-versatile", "Llama 3.3 70B"),
+            GeminiModelOption("openai/gpt-oss-120b", "GPT OSS 120B"),
+            GeminiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B"),
+            GeminiModelOption("openai/gpt-oss-20b", "GPT OSS 20B"),
+            GeminiModelOption("qwen/qwen3-32b", "Qwen 3 32B"),
         )
 
         val OPENROUTER_MODEL_CHOICES = listOf(
