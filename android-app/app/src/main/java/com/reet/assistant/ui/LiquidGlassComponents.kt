@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -97,7 +101,7 @@ fun LiquidGlassBackground(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .blur(if (glass.isDark) 65.dp else 55.dp)
+                .blur(if (glass.isDark) 75.dp else 55.dp)
         ) {
             val w = size.width
             val h = size.height
@@ -161,18 +165,19 @@ fun LiquidGlassSurface(
         )
     }
 
+    val defaultShadowSpot = if (glass.isDark) Color.Black else Color(0xFF38BDF8)
     Box(
         modifier = modifier
             .shadow(
                 elevation = elevation,
                 shape = shape,
-                ambientColor = (borderTint ?: Color(0xFF0F172A)).copy(alpha = if (glass.isDark) 0.45f else 0.16f),
-                spotColor = (borderTint ?: Color(0xFF38BDF8)).copy(alpha = if (glass.isDark) 0.28f else 0.18f),
+                ambientColor = (borderTint ?: Color(0xFF000000)).copy(alpha = if (glass.isDark) 0.55f else 0.16f),
+                spotColor = (borderTint ?: defaultShadowSpot).copy(alpha = if (glass.isDark) 0.24f else 0.18f),
             )
             .clip(shape)
             .background(Brush.verticalGradient(colors = fillColors))
             .border(
-                width = if (borderTint != null) 1.3.dp else 1.2.dp,
+                width = if (borderTint != null) 1.2.dp else if (glass.isDark) 0.9.dp else 1.2.dp,
                 brush = borderBrush,
                 shape = shape,
             ),
@@ -209,9 +214,12 @@ fun WaterDropButton(
         label = "water-btn-scale",
     )
 
+    val defaultAccentTop = if (glass.isDark) Color(0xFF10A37F) else Color(0xFF38BDF8)
+    val defaultAccentBottom = if (glass.isDark) Color(0xFF0B7D60) else Color(0xFF0284C7)
+
     val topTarget = when {
         accent && accentColor != null -> accentColor.copy(alpha = if (enabled) 0.94f else 0.45f)
-        accent -> Color(0xFF38BDF8).copy(alpha = if (enabled) 0.92f else 0.42f)
+        accent -> defaultAccentTop.copy(alpha = if (enabled) 0.96f else 0.42f)
         else -> glass.buttonTop.copy(alpha = if (enabled) glass.buttonTop.alpha else 0.45f)
     }
     val bottomTarget = when {
@@ -221,7 +229,7 @@ fun WaterDropButton(
             blue = (accentColor.blue * 0.85f).coerceIn(0f, 1f),
             alpha = if (enabled) 0.96f else 0.45f,
         )
-        accent -> Color(0xFF0284C7).copy(alpha = if (enabled) 0.95f else 0.42f)
+        accent -> defaultAccentBottom.copy(alpha = if (enabled) 0.98f else 0.42f)
         else -> glass.buttonBottom.copy(alpha = if (enabled) glass.buttonBottom.alpha else 0.35f)
     }
     val animTop by animateColorAsState(targetValue = topTarget, animationSpec = tween(220), label = "btn-top")
@@ -233,7 +241,7 @@ fun WaterDropButton(
         colors = listOf(
             glass.glassBorderStart,
             if (accent) {
-                (accentColor ?: Color(0xFFBAE6FD)).copy(alpha = 0.85f)
+                (accentColor ?: defaultAccentTop).copy(alpha = 0.75f)
             } else {
                 glass.glassBorderEnd
             },
@@ -253,14 +261,14 @@ fun WaterDropButton(
                 scaleY = scale
             }
             .shadow(
-                elevation = if (enabled) (if (accent) 10.dp else 7.dp) else 1.dp,
+                elevation = if (enabled) (if (accent) 9.dp else 5.dp) else 1.dp,
                 shape = CircleShape,
-                ambientColor = (accentColor ?: Color(0xFF0284C7)).copy(alpha = 0.24f),
-                spotColor = (accentColor ?: Color(0xFF38BDF8)).copy(alpha = 0.30f),
+                ambientColor = (accentColor ?: Color.Black).copy(alpha = if (glass.isDark) 0.40f else 0.20f),
+                spotColor = (accentColor ?: defaultAccentTop).copy(alpha = if (glass.isDark) 0.22f else 0.28f),
             )
             .clip(CircleShape)
             .background(bgBrush)
-            .border(1.2.dp, borderBrush, CircleShape)
+            .border(if (glass.isDark) 0.9.dp else 1.2.dp, borderBrush, CircleShape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -371,9 +379,9 @@ fun WaterDropBottomBar(
                     .fillMaxHeight()
                     .padding(2.dp)
                     .shadow(
-                        elevation = 6.dp,
+                        elevation = if (glass.isDark) 4.dp else 6.dp,
                         shape = RoundedCornerShape(26.dp),
-                        spotColor = Color(0xFF38BDF8).copy(alpha = 0.28f),
+                        spotColor = if (glass.isDark) Color.White.copy(alpha = 0.10f) else Color(0xFF38BDF8).copy(alpha = 0.28f),
                     )
                     .clip(RoundedCornerShape(26.dp))
                     .background(
@@ -397,7 +405,7 @@ fun WaterDropBottomBar(
                         label = "tab-item-scale",
                     )
                     val contentColor = if (isSelected) {
-                        if (glass.isDark) Color(0xFF7DD3FC) else MaterialTheme.colorScheme.primary
+                        if (glass.isDark) Color(0xFFF5F5F7) else MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     }
@@ -484,6 +492,146 @@ fun WaterDropBottomBar(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun ObsidianGroupedSection(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val glass = LocalGlassPalette.current
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = title.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+        LiquidGlassSurface(
+            shape = RoundedCornerShape(20.dp),
+            alphaTop = if (glass.isDark) 0.96f else 0.88f,
+            alphaBottom = if (glass.isDark) 0.92f else 0.68f,
+            elevation = if (glass.isDark) 4.dp else 8.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun ObsidianListRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    iconTint: Color,
+    badgeText: String? = null,
+    badgeColor: Color = iconTint,
+    showDividerAfter: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val glass = LocalGlassPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.98f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "list-row-scale",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconTint.copy(alpha = if (glass.isDark) 0.16f else 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (!badgeText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(badgeColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor,
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        if (showDividerAfter) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 62.dp, end = 14.dp),
+                thickness = 0.6.dp,
+                color = if (glass.isDark) Color.White.copy(alpha = 0.07f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+            )
         }
     }
 }

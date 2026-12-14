@@ -105,7 +105,7 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_BIOMETRIC_LOCK, value).apply()
 
     var themeMode: String
-        get() = prefs.getString(KEY_THEME_MODE, "system") ?: "system"
+        get() = prefs.getString(KEY_THEME_MODE, "dark") ?: "dark"
         set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
 
     var showResponseMeta: Boolean

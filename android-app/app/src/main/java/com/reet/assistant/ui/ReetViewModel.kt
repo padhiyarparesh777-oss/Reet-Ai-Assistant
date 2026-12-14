@@ -167,7 +167,7 @@ data class ReetUiState(
     val voiceRate: Float = 1.0f,
     val biometricLockEnabled: Boolean = false,
     val isAppLocked: Boolean = false,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val showResponseMeta: Boolean = false,
     val contactsPermissionGranted: Boolean = false,
     val notificationsPermissionGranted: Boolean = false,

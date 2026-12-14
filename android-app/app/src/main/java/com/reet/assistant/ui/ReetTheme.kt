@@ -11,13 +11,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 enum class AppThemeMode(val prefValue: String, val label: String) {
+    DARK("dark", "Obsidian Black"),
     SYSTEM("system", "Auto"),
-    LIGHT("light", "White Glass"),
-    DARK("dark", "Dark Glass");
+    LIGHT("light", "White Glass");
 
     companion object {
         fun fromPref(raw: String): AppThemeMode {
-            return entries.firstOrNull { it.prefValue == raw } ?: SYSTEM
+            return entries.firstOrNull { it.prefValue == raw } ?: DARK
         }
     }
 }
@@ -86,33 +86,33 @@ val LightGlassPalette = ReetGlassPalette(
 
 val DarkGlassPalette = ReetGlassPalette(
     isDark = true,
-    bgTop = Color(0xFF050A14),
-    bgMid = Color(0xFF0A1326),
-    bgBottom = Color(0xFF081424),
-    orbA = Color(0xFF0EA5E9).copy(alpha = 0.28f),
-    orbB = Color(0xFF8B5CF6).copy(alpha = 0.24f),
-    orbC = Color(0xFF14B8A6).copy(alpha = 0.24f),
-    glassTop = Color(0xFF1E293B).copy(alpha = 0.78f),
-    glassBottom = Color(0xFF0F172A).copy(alpha = 0.58f),
-    glassBorderStart = Color.White.copy(alpha = 0.34f),
-    glassBorderMid = Color.White.copy(alpha = 0.12f),
-    glassBorderEnd = Color(0xFF38BDF8).copy(alpha = 0.42f),
-    buttonTop = Color(0xFF1E293B).copy(alpha = 0.90f),
-    buttonBottom = Color(0xFF0F172A).copy(alpha = 0.76f),
-    buttonText = Color.White,
-    waterTabActiveTop = Color(0xFF1E3A5F).copy(alpha = 0.94f),
-    waterTabActiveBottom = Color(0xFF0C4A6E).copy(alpha = 0.86f),
-    userBubbleTint = Color(0xFF0C4A6E),
-    userBubbleText = Color.White,
-    assistantBubbleTint = Color(0xFF1E293B),
-    bannerTint = Color(0xFF0C4A6E),
-    bannerText = Color.White,
-    confirmTint = Color(0xFF451A03),
-    confirmTitle = Color(0xFFFDE68A),
+    bgTop = Color(0xFF000000),
+    bgMid = Color(0xFF050507),
+    bgBottom = Color(0xFF09090C),
+    orbA = Color(0xFF1E293B).copy(alpha = 0.22f),
+    orbB = Color(0xFF10A37F).copy(alpha = 0.11f),
+    orbC = Color(0xFF27272A).copy(alpha = 0.22f),
+    glassTop = Color(0xFF16161B).copy(alpha = 0.94f),
+    glassBottom = Color(0xFF101014).copy(alpha = 0.90f),
+    glassBorderStart = Color.White.copy(alpha = 0.16f),
+    glassBorderMid = Color.White.copy(alpha = 0.08f),
+    glassBorderEnd = Color.White.copy(alpha = 0.04f),
+    buttonTop = Color(0xFF1F1F26).copy(alpha = 0.96f),
+    buttonBottom = Color(0xFF141419).copy(alpha = 0.92f),
+    buttonText = Color(0xFFF5F5F7),
+    waterTabActiveTop = Color(0xFF282831),
+    waterTabActiveBottom = Color(0xFF1C1C23),
+    userBubbleTint = Color(0xFF232329),
+    userBubbleText = Color(0xFFF7F7F8),
+    assistantBubbleTint = Color(0xFF111115),
+    bannerTint = Color(0xFF18181D),
+    bannerText = Color(0xFFF4F4F5),
+    confirmTint = Color(0xFF291D09),
+    confirmTitle = Color(0xFFFCD34D),
     confirmBody = Color(0xFFFEF3C7),
-    attachmentTint = Color(0xFF134E4A),
-    drawerContainer = Color(0xFF0B1324).copy(alpha = 0.96f),
-    inlineCodeBg = Color(0xFF0284C7).copy(alpha = 0.35f),
+    attachmentTint = Color(0xFF14241F),
+    drawerContainer = Color(0xFF0A0A0D).copy(alpha = 0.98f),
+    inlineCodeBg = Color(0xFF272730),
 )
 
 val LocalGlassPalette = staticCompositionLocalOf { LightGlassPalette }
@@ -137,21 +137,21 @@ private val ReetWhiteGlassColors = lightColorScheme(
 )
 
 private val ReetDarkGlassColors = darkColorScheme(
-    primary = Color(0xFF38BDF8),
-    onPrimary = Color(0xFF041E30),
-    primaryContainer = Color(0xFF0C4A6E),
-    onPrimaryContainer = Color(0xFFE0F2FE),
-    secondary = Color(0xFF2DD4BF),
-    onSecondary = Color(0xFF042F2E),
-    secondaryContainer = Color(0xFF134E4A),
-    onSecondaryContainer = Color(0xFFCCFBF1),
-    background = Color(0xFF070D19),
-    onBackground = Color.White,
-    surface = Color(0xFF0F172A),
-    onSurface = Color.White,
-    surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFFCBD5E1),
-    outline = Color(0xFF64748B),
+    primary = Color(0xFF10A37F),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF152A24),
+    onPrimaryContainer = Color(0xFFD1FAE5),
+    secondary = Color(0xFF34D399),
+    onSecondary = Color(0xFF022C22),
+    secondaryContainer = Color(0xFF122620),
+    onSecondaryContainer = Color(0xFFA7F3D0),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF5F5F7),
+    surface = Color(0xFF111115),
+    onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = Color(0xFF1C1C22),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0xFF3F3F46),
     error = Color(0xFFF87171),
 )
 
@@ -166,7 +166,7 @@ fun resolveIsDarkGlass(themeMode: AppThemeMode): Boolean {
 
 @Composable
 fun ReetTheme(
-    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    themeMode: AppThemeMode = AppThemeMode.DARK,
     content: @Composable () -> Unit,
 ) {
     val isDark = resolveIsDarkGlass(themeMode)
