@@ -10,33 +10,38 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 data class DetectedApiKeys(
-    val geminiKey: String?,
-    val groqKey: String?,
-    val shouldInterceptMessage: Boolean,
+    val geminiKey: String? = null,
+    val groqKey: String? = null,
+    val openRouterKey: String? = null,
+    val shouldInterceptMessage: Boolean = false,
 )
 
 object ApiKeyPasteDetector {
     private val GEMINI_KEY_REGEX = Regex("""\bAIzaSy[0-9A-Za-z_-]{20,}\b""")
     private val GROQ_KEY_REGEX = Regex("""\bgsk_[0-9A-Za-z_]{20,}\b""")
+    private val OPENROUTER_KEY_REGEX = Regex("""\bsk-or-v1-[0-9A-Za-z_-]{20,}\b""")
     private val ALLOWED_FILLER_WORDS = setOf(
         "ye", "lo", "le", "mera", "meri", "mere", "apni", "apna", "add", "kar", "karo", "kardo",
-        "lagao", "laga", "set", "save", "paste", "api", "key", "keys", "gemini", "groq",
-        "hai", "aur", "and", "or", "ya", "here", "is", "are", "my", "the", "for", "please", "plz", "ok",
+        "lagao", "laga", "set", "save", "paste", "api", "key", "keys", "gemini", "groq", "openrouter",
+        "reet", "friday", "jarvis", "hai", "aur", "and", "or", "ya", "here", "is", "are", "my",
+        "the", "for", "please", "plz", "ok", "free",
     )
 
     fun inspect(rawInput: String): DetectedApiKeys {
         val text = rawInput.trim()
-        if (text.isEmpty()) return DetectedApiKeys(null, null, false)
+        if (text.isEmpty()) return DetectedApiKeys()
 
         val geminiMatch = GEMINI_KEY_REGEX.find(text)?.value
         val groqMatch = GROQ_KEY_REGEX.find(text)?.value
-        if (geminiMatch == null && groqMatch == null) {
-            return DetectedApiKeys(null, null, false)
+        val openRouterMatch = OPENROUTER_KEY_REGEX.find(text)?.value
+        if (geminiMatch == null && groqMatch == null && openRouterMatch == null) {
+            return DetectedApiKeys()
         }
 
         var remainder = text
         geminiMatch?.let { remainder = remainder.replace(it, " ") }
         groqMatch?.let { remainder = remainder.replace(it, " ") }
+        openRouterMatch?.let { remainder = remainder.replace(it, " ") }
 
         val leftoverTokens = remainder
             .lowercase()
@@ -47,6 +52,7 @@ object ApiKeyPasteDetector {
         return DetectedApiKeys(
             geminiKey = geminiMatch,
             groqKey = groqMatch,
+            openRouterKey = openRouterMatch,
             shouldInterceptMessage = leftoverTokens.isEmpty(),
         )
     }
@@ -54,7 +60,7 @@ object ApiKeyPasteDetector {
     fun maskKey(key: String): String {
         val clean = key.trim()
         if (clean.length <= 12) return "****"
-        return "${clean.take(6)}...${clean.takeLast(4)}"
+        return "${clean.take(8)}...${clean.takeLast(4)}"
     }
 }
 
@@ -88,13 +94,169 @@ object CouncilMessageParser {
     fun stripTag(content: String): String = parse(content).cleanBody
 }
 
+enum class SquadChipMode(val label: String) {
+    AUTO("Auto"),
+    REET("Reet"),
+    FRIDAY("Friday"),
+    JARVIS("Jarvis"),
+    ALL("All"),
+    DISCUSS("Discuss"),
+}
+
+enum class SquadAgentId(
+    val displayName: String,
+    val engineLabel: String,
+    val accentKey: String,
+    val missingKeyHint: String,
+) {
+    REET("Reet", "Gemini AI", "reet", "Reet (Gemini Key AIzaSy...)"),
+    FRIDAY("Friday", "Groq AI", "friday", "Friday (Groq Key gsk_...)"),
+    JARVIS("Jarvis", "OpenRouter Free", "jarvis", "Jarvis (OpenRouter Free Key sk-or-v1-...)"),
+}
+
+enum class SquadTurnKind {
+    DEFAULT_SINGLE,
+    NAMED_DIRECT,
+    ALL_DIRECT,
+    DISCUSS,
+}
+
+data class ParsedSquadRequest(
+    val kind: SquadTurnKind,
+    val targets: List<SquadAgentId>,
+    val cleanPrompt: String,
+)
+
+object SquadRequestRouter {
+    private val DISCUSS_TRIGGERS = listOf(
+        Regex("""\b(?:a?pas|aapas)\s+(?:mai[n]?|me(?:in)?)\s+(?:discuss|baat|talk|chat|soch)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:discuss\s+kar(?:ke|o)?|debate\s+kar(?:ke|o)?|mil\s*kar\s+(?:discuss|baat|jawab|javab)|ek\s+do?osre\s+se\s+(?:baat|discuss)|roundtable)\b""", RegexOption.IGNORE_CASE),
+        Regex("""^(?:discuss|debate)\s*[:,]\s*""", RegexOption.IGNORE_CASE),
+    )
+
+    private val ALL_DIRECT_TRIGGERS = listOf(
+        Regex("""\b(?:all|sab|sabhi|saare|sare|teeno|tino)(?:\s+log|\s+ai|\s+models)?\s+(?:ja[vw]ab|jawaab|javaab|reply|answer|batao|bata|bolo|likho|solve)(?:\s+do)?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:all\s+of\s+you|teeno\s+ai|sabhi\s+ai)\b""", RegexOption.IGNORE_CASE),
+    )
+
+    private val REET_MENTION = Regex("""(?:^|[\s,(])@?reet\b""", RegexOption.IGNORE_CASE)
+    private val JARVIS_MENTION = Regex("""(?:^|[\s,(])@?jarvis\b""", RegexOption.IGNORE_CASE)
+    private val FRIDAY_EXPLICIT_PATTERNS = listOf(
+        Regex("""^\s*@friday\b""", RegexOption.IGNORE_CASE),
+        Regex("""^\s*friday\s*[:,]""", RegexOption.IGNORE_CASE),
+        Regex("""@friday\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:hey|hi|hello|ok|bhai|bro|boss|ask|tell|sun|suno)\s+@?friday\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bfriday\s*[:,]""", RegexOption.IGNORE_CASE),
+        Regex("""\bfriday\s+(?:se|tu|tum|aap|ja[vw]ab|jawaab|javaab|reply|batao|bata|explain|solve|check|likho|likh|karo|do|plz|please)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bfriday\s+(?:aur|and|ya|or|&)\s+(?:reet|jarvis)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:reet|jarvis)\s+(?:aur|and|ya|or|&)\s+friday\b""", RegexOption.IGNORE_CASE),
+    )
+    private val FRIDAY_LEADING_SIMPLE = Regex("""^\s*friday\b(?:\s+([a-zA-Z]+))?""", RegexOption.IGNORE_CASE)
+    private val FRIDAY_WEEKDAY_NEXT_WORDS = setOf("ko", "ke", "ka", "ki", "night", "morning", "evening", "afternoon", "midnight", "market", "prayer", "is", "was")
+    private val FRIDAY_WEEKDAY_PREV_WORDS = setOf("next", "last", "this", "on", "every", "good", "black", "coming", "happy", "until", "before", "after", "since", "till")
+    private val FRIDAY_TRAILING = Regex("""(?:^|[\s,])(@?friday)[\s\?\.\!]*$""", RegexOption.IGNORE_CASE)
+
+    fun parse(
+        rawInput: String,
+        chipMode: SquadChipMode = SquadChipMode.AUTO,
+        providerMode: AiProviderMode = AiProviderMode.AUTO,
+    ): ParsedSquadRequest {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), "")
+        }
+
+        val hasSlashCouncil = trimmed.startsWith("/council", ignoreCase = true)
+        val hasSlashAll = trimmed.startsWith("/all", ignoreCase = true) || trimmed.startsWith("@all", ignoreCase = true)
+        val wantsDiscuss = hasSlashCouncil || DISCUSS_TRIGGERS.any { it.containsMatchIn(trimmed) }
+        val wantsAllDirect = !wantsDiscuss && (hasSlashAll || ALL_DIRECT_TRIGGERS.any { it.containsMatchIn(trimmed) })
+
+        val mentioned = detectMentionedAgents(trimmed)
+        val cleaned = stripCommandTags(trimmed)
+
+        if (wantsDiscuss) {
+            val targets = if (mentioned.size >= 2) mentioned else SquadAgentId.entries
+            return ParsedSquadRequest(SquadTurnKind.DISCUSS, targets, cleaned)
+        }
+        if (wantsAllDirect) {
+            val targets = if (mentioned.size >= 2) mentioned else SquadAgentId.entries
+            return ParsedSquadRequest(SquadTurnKind.ALL_DIRECT, targets, cleaned)
+        }
+        if (mentioned.isNotEmpty()) {
+            return ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, mentioned, cleaned)
+        }
+
+        return when (chipMode) {
+            SquadChipMode.REET -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.REET), cleaned)
+            SquadChipMode.FRIDAY -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.FRIDAY), cleaned)
+            SquadChipMode.JARVIS -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.JARVIS), cleaned)
+            SquadChipMode.ALL -> ParsedSquadRequest(SquadTurnKind.ALL_DIRECT, SquadAgentId.entries, cleaned)
+            SquadChipMode.DISCUSS -> ParsedSquadRequest(SquadTurnKind.DISCUSS, SquadAgentId.entries, cleaned)
+            SquadChipMode.AUTO -> {
+                if (providerMode == AiProviderMode.COUNCIL) {
+                    ParsedSquadRequest(SquadTurnKind.DISCUSS, SquadAgentId.entries, cleaned)
+                } else {
+                    ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), trimmed)
+                }
+            }
+        }
+    }
+
+    private fun detectMentionedAgents(text: String): List<SquadAgentId> {
+        val found = mutableListOf<SquadAgentId>()
+        if (REET_MENTION.containsMatchIn(text)) found.add(SquadAgentId.REET)
+        if (isFridayAddressed(text)) found.add(SquadAgentId.FRIDAY)
+        if (JARVIS_MENTION.containsMatchIn(text)) found.add(SquadAgentId.JARVIS)
+        return found
+    }
+
+    private fun isFridayAddressed(text: String): Boolean {
+        if (FRIDAY_EXPLICIT_PATTERNS.any { it.containsMatchIn(text) }) return true
+        val leading = FRIDAY_LEADING_SIMPLE.find(text)
+        if (leading != null) {
+            val nextWord = leading.groupValues.getOrNull(1).orEmpty().lowercase()
+            if (nextWord !in FRIDAY_WEEKDAY_NEXT_WORDS) return true
+        }
+        val trimmed = text.trim()
+        val trailingMatch = FRIDAY_TRAILING.find(trimmed)
+        if (trailingMatch != null) {
+            val prevWord = trimmed
+                .substring(0, trailingMatch.range.first)
+                .trim()
+                .lowercase()
+                .split(Regex("""\s+"""))
+                .lastOrNull()
+                .orEmpty()
+                .trim(',', ':', ';')
+            if (prevWord !in FRIDAY_WEEKDAY_PREV_WORDS) return true
+        }
+        return false
+    }
+
+    private fun stripCommandTags(input: String): String {
+        var s = input.trim()
+        val prefixes = listOf(
+            Regex("""^/council\b[:,?\-\s]*""", RegexOption.IGNORE_CASE),
+            Regex("""^(?:/all|@all)\b[:,?\-\s]*""", RegexOption.IGNORE_CASE),
+            Regex("""^@(?:reet|friday|jarvis)\b[:,?\-\s]*""", RegexOption.IGNORE_CASE),
+            Regex("""^(?:reet|friday|jarvis)\s*[:,]\s+""", RegexOption.IGNORE_CASE),
+        )
+        for (regex in prefixes) {
+            val replaced = regex.replaceFirst(s, "").trim()
+            if (replaced.isNotBlank()) s = replaced
+        }
+        return s.ifBlank { input.trim() }
+    }
+}
+
 enum class CouncilBackend {
     GEMINI,
     GROQ,
+    OPENROUTER,
 }
 
 data class CouncilMember(
-    val id: String,
+    val agentId: SquadAgentId,
     val displayName: String,
     val roleLabel: String,
     val accentKey: String,
@@ -107,129 +269,163 @@ object CouncilRosterBuilder {
         geminiKey: String,
         geminiModel: String,
         groqKey: String,
+        openRouterKey: String = "",
+        openRouterModel: String = AppPreferences.DEFAULT_OPENROUTER_MODEL,
     ): List<CouncilMember> {
-        val hasGemini = geminiKey.isNotBlank()
-        val hasGroq = groqKey.isNotBlank()
         val list = mutableListOf<CouncilMember>()
 
-        if (hasGemini) {
-            val cleanModel = geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
-            val shortLabel = if (cleanModel.contains("pro", ignoreCase = true)) "Gemini Pro" else "Gemini Flash"
+        if (geminiKey.isNotBlank()) {
+            val cleanGemini = geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
             list.add(
                 CouncilMember(
-                    id = "gemini_main",
-                    displayName = shortLabel,
-                    roleLabel = "Architect & Solution Lead",
-                    accentKey = "gemini",
+                    agentId = SquadAgentId.REET,
+                    displayName = SquadAgentId.REET.displayName,
+                    roleLabel = "Gemini AI",
+                    accentKey = SquadAgentId.REET.accentKey,
                     backend = CouncilBackend.GEMINI,
-                    modelId = cleanModel,
+                    modelId = cleanGemini,
                 )
             )
         }
-        if (hasGroq) {
+        if (groqKey.isNotBlank()) {
             list.add(
                 CouncilMember(
-                    id = "groq_70b",
-                    displayName = "Groq Llama 3.3 70B",
-                    roleLabel = if (hasGemini) "Deep Critic & Alternative Strategist" else "Lead Architect",
-                    accentKey = "groq_70b",
+                    agentId = SquadAgentId.FRIDAY,
+                    displayName = SquadAgentId.FRIDAY.displayName,
+                    roleLabel = "Groq AI",
+                    accentKey = SquadAgentId.FRIDAY.accentKey,
                     backend = CouncilBackend.GROQ,
-                    modelId = "llama-3.3-70b-versatile",
+                    modelId = AppPreferences.DEFAULT_GROQ_MODEL,
                 )
             )
+        }
+        if (openRouterKey.isNotBlank()) {
+            val cleanOr = openRouterModel.trim().ifBlank { AppPreferences.DEFAULT_OPENROUTER_MODEL }
             list.add(
                 CouncilMember(
-                    id = "groq_8b",
-                    displayName = "Groq Llama 3.1 8B",
-                    roleLabel = "Fast Edge-Case & Practical Checker",
-                    accentKey = "groq_8b",
-                    backend = CouncilBackend.GROQ,
-                    modelId = "llama-3.1-8b-instant",
-                )
-            )
-        } else if (hasGemini) {
-            val altGemini = if (geminiModel.contains("pro", ignoreCase = true)) "gemini-2.5-flash" else "gemini-2.5-pro"
-            val altLabel = if (altGemini.contains("pro")) "Gemini 2.5 Pro" else "Gemini 2.5 Flash"
-            list.add(
-                CouncilMember(
-                    id = "gemini_alt",
-                    displayName = altLabel,
-                    roleLabel = "Critical Reviewer",
-                    accentKey = "gemini_pro",
-                    backend = CouncilBackend.GEMINI,
-                    modelId = altGemini,
+                    agentId = SquadAgentId.JARVIS,
+                    displayName = SquadAgentId.JARVIS.displayName,
+                    roleLabel = "OpenRouter Free",
+                    accentKey = SquadAgentId.JARVIS.accentKey,
+                    backend = CouncilBackend.OPENROUTER,
+                    modelId = cleanOr,
                 )
             )
         }
         return list
     }
 
-    fun extractCouncilRequest(rawInput: String, mode: AiProviderMode): Pair<Boolean, String> {
-        val trimmed = rawInput.trim()
-        if (trimmed.startsWith("/council", ignoreCase = true)) {
-            val rest = trimmed.removeRange(0, 8).trim().trimStart(':', '-', ' ')
-            return true to rest.ifBlank { trimmed }
+    fun missingHintsForTargets(
+        requestedTargets: List<SquadAgentId>,
+        geminiKey: String,
+        groqKey: String,
+        openRouterKey: String,
+    ): List<String> = requestedTargets.mapNotNull { id ->
+        val missing = when (id) {
+            SquadAgentId.REET -> geminiKey.isBlank()
+            SquadAgentId.FRIDAY -> groqKey.isBlank()
+            SquadAgentId.JARVIS -> openRouterKey.isBlank()
         }
-        return (mode == AiProviderMode.COUNCIL) to trimmed
+        if (missing) id.missingKeyHint else null
+    }
+
+    fun extractCouncilRequest(rawInput: String, mode: AiProviderMode): Pair<Boolean, String> {
+        val parsed = SquadRequestRouter.parse(rawInput, SquadChipMode.AUTO, mode)
+        return (parsed.kind == SquadTurnKind.DISCUSS) to parsed.cleanPrompt
     }
 }
 
 object AiCouncilEngine {
-    data class CouncilResult(
-        val finalConsensusText: String,
+    data class SquadTurnResult(
+        val finalReplyText: String,
         val finalMessageId: Long,
         val activeNames: List<String>,
+        val missingTargetHints: List<String>,
     )
 
-    suspend fun runCouncilDebate(
+    suspend fun runSquadTurn(
         context: Context,
         prefs: AppPreferences,
+        kind: SquadTurnKind,
+        requestedTargets: List<SquadAgentId>,
         geminiKey: String,
         geminiModel: String,
         groqKey: String,
-        baseSystemPrompt: String,
+        openRouterKey: String,
+        openRouterModel: String,
+        ownerNickname: String,
+        reetBaseSystemPrompt: String,
         history: List<ChatMessage>,
         memoryContext: String,
         userQuestion: String,
         onCreateBubble: suspend (speaker: String, stage: String, accentKey: String, initialBody: String) -> Long,
         onUpdateBubble: suspend (msgId: Long, formattedContent: String) -> Unit,
         onFinalizeBubble: suspend (msgId: Long, formattedContent: String, meta: String) -> Unit,
-    ): CouncilResult = coroutineScope {
-        val members = CouncilRosterBuilder.buildMembers(geminiKey, geminiModel, groqKey)
-        require(members.size >= 2) {
-            "Add your Gemini and/or Groq API keys (paste directly in Chat or Settings) to start AI Council."
+    ): SquadTurnResult = coroutineScope {
+        val configuredById = CouncilRosterBuilder.buildMembers(
+            geminiKey = geminiKey,
+            geminiModel = geminiModel,
+            groqKey = groqKey,
+            openRouterKey = openRouterKey,
+            openRouterModel = openRouterModel,
+        ).associateBy { it.agentId }
+
+        val targetOrder = if (requestedTargets.isNotEmpty()) requestedTargets else SquadAgentId.entries
+        val activeMembers = targetOrder.mapNotNull { configuredById[it] }
+        val missingHints = CouncilRosterBuilder.missingHintsForTargets(
+            requestedTargets = targetOrder,
+            geminiKey = geminiKey,
+            groqKey = groqKey,
+            openRouterKey = openRouterKey,
+        )
+
+        require(activeMembers.isNotEmpty()) {
+            "Requested AI active nahi hai. Pehle key paste karein:\n• ${missingHints.joinToString("\n• ")}"
+        }
+        if (kind == SquadTurnKind.DISCUSS) {
+            require(activeMembers.size >= 2) {
+                "Apas mein discuss karwane ke liye kam se kam 2 AIs ki keys add karein:\n• ${missingHints.joinToString("\n• ")}"
+            }
         }
 
+        val cleanOwner = ownerNickname.trim().ifBlank { AppPreferences.DEFAULT_COMPANION_NICKNAME }
         val cleanHistory = history.map { it.copy(content = CouncilMessageParser.stripTag(it.content)) }
 
-        // Round 1: Open bubbles & run all active AI models in parallel!
-        val round1MsgIds = members.map { member ->
+        val stageForDirect = { m: CouncilMember ->
+            if (kind == SquadTurnKind.DISCUSS) "Round 1 • ${m.roleLabel}" else m.roleLabel
+        }
+
+        // Create live bubbles for every active squad member first
+        val bubbleIds = activeMembers.map { member ->
+            val stage = stageForDirect(member)
             onCreateBubble(
                 member.displayName,
-                "Round 1 • ${member.roleLabel}",
+                stage,
                 member.accentKey,
-                CouncilMessageParser.format(
-                    member.displayName,
-                    "Round 1 • ${member.roleLabel}",
-                    member.accentKey,
-                    "Thinking...",
-                ),
+                CouncilMessageParser.format(member.displayName, stage, member.accentKey, "Thinking..."),
             )
         }
 
-        val round1Answers = members.mapIndexed { idx, member ->
+        // Run targeted members in parallel
+        val parallelAnswers = activeMembers.mapIndexed { idx, member ->
             async {
-                val msgId = round1MsgIds[idx]
+                val msgId = bubbleIds[idx]
                 val t0 = System.currentTimeMillis()
-                val stage = "Round 1 • ${member.roleLabel}"
-                val sys = "$baseSystemPrompt\n\n[COUNCIL ROLE: You are ${member.displayName}, acting as '${member.roleLabel}'. Give a sharp, practical, independent answer in the user's language (concise, max ~180 words) so the AI Council can compare approaches.]"
-                var lastUiPush = 0L
+                val stage = stageForDirect(member)
+                val sys = buildMemberPrompt(
+                    member = member,
+                    ownerName = cleanOwner,
+                    reetBasePrompt = reetBaseSystemPrompt,
+                    isDiscussRound1 = kind == SquadTurnKind.DISCUSS,
+                )
+                var lastPush = 0L
                 val reply = try {
                     callMember(
                         context = context,
                         prefs = prefs,
                         geminiKey = geminiKey,
                         groqKey = groqKey,
+                        openRouterKey = openRouterKey,
                         member = member,
                         systemPrompt = sys,
                         history = cleanHistory,
@@ -237,48 +433,66 @@ object AiCouncilEngine {
                         userPrompt = userQuestion,
                     ) { partial ->
                         val now = System.currentTimeMillis()
-                        if (now - lastUiPush >= 70L) {
-                            lastUiPush = now
-                            onUpdateBubble(msgId, CouncilMessageParser.format(member.displayName, stage, member.accentKey, partial))
+                        if (now - lastPush >= 65L) {
+                            lastPush = now
+                            onUpdateBubble(
+                                msgId,
+                                CouncilMessageParser.format(member.displayName, stage, member.accentKey, partial),
+                            )
                         }
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     "(Error from ${member.displayName}: ${e.message ?: "Request failed"})"
                 }.ifBlank { "(No response)" }
+
                 val sec = (System.currentTimeMillis() - t0) / 1000.0
-                val formatted = CouncilMessageParser.format(member.displayName, stage, member.accentKey, reply)
-                onFinalizeBubble(msgId, formatted, "%.1fs • %s".format(sec, member.modelId))
-                member to reply
+                onFinalizeBubble(
+                    msgId,
+                    CouncilMessageParser.format(member.displayName, stage, member.accentKey, reply),
+                    "%.1fs • %s".format(sec, member.roleLabel),
+                )
+                Triple(member, msgId, reply)
             }
         }.awaitAll()
 
-        val summaryForDebate = round1Answers.joinToString("\n\n") { (m, txt) ->
-            "### ${m.displayName} (${m.roleLabel}):\n$txt"
+        if (kind != SquadTurnKind.DISCUSS) {
+            val last = parallelAnswers.last()
+            val combinedTts = parallelAnswers.joinToString("\n\n") { (m, _, txt) -> "${m.displayName}: $txt" }
+            return@coroutineScope SquadTurnResult(
+                finalReplyText = combinedTts,
+                finalMessageId = last.second,
+                activeNames = activeMembers.map { it.displayName },
+                missingTargetHints = missingHints,
+            )
         }
 
-        // Round 2: Direct AI-to-AI Peer Debate Bubble
-        val debater = members[1]
-        val debateStage = "Peer Discussion"
+        // Round 2 (Only in DISCUSS mode): Peer-to-peer AI discussion bubble
+        val summaryForDebate = parallelAnswers.joinToString("\n\n") { (m, _, txt) ->
+            "### ${m.displayName} (${m.roleLabel}):\n$txt"
+        }
+        val debater = activeMembers.firstOrNull { it.agentId == SquadAgentId.FRIDAY } ?: activeMembers[1]
+        val otherNames = activeMembers.filter { it.agentId != debater.agentId }.joinToString(", ") { "@${it.displayName}" }
+        val debateStage = "Apas Mein Discussion"
         val debateMsgId = onCreateBubble(
             debater.displayName,
             debateStage,
             debater.accentKey,
-            CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, "Reviewing other AIs' points..."),
+            CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, "Reviewing teammates' replies..."),
         )
         val tDebate = System.currentTimeMillis()
         val debatePrompt = """
-            User problem:
+            Owner $cleanOwner's question:
             $userQuestion
 
-            Other AI answers in Round 1:
+            Team Round 1 answers:
             $summaryForDebate
 
-            Now talk directly to the other AI models by name (e.g., "@${members[0].displayName}", etc.):
-            1. Say clearly where you agree or disagree with each AI's answer.
-            2. Catch any bugs, missing steps, or risky assumptions.
-            3. Propose improvements to combine the strongest ideas.
-            Keep it crisp, natural, and in the user's language (English or Hinglish).
+            Now discuss directly with your teammates ($otherNames):
+            1. Call them by name ($otherNames) and state what you agree or disagree with.
+            2. Point out any bug, missing edge case, or weak step.
+            3. Suggest how to merge the strongest points into one answer for $cleanOwner.
+            Reply crisply in $cleanOwner's language (English or Hinglish).
         """.trimIndent()
 
         var lastDebatePush = 0L
@@ -288,8 +502,13 @@ object AiCouncilEngine {
                 prefs = prefs,
                 geminiKey = geminiKey,
                 groqKey = groqKey,
+                openRouterKey = openRouterKey,
                 member = debater,
-                systemPrompt = "$baseSystemPrompt\n\nYou are ${debater.displayName} in a live multi-AI roundtable discussion.",
+                systemPrompt = AppPreferences.buildSquadIdentityPrompt(
+                    agentName = debater.displayName,
+                    engineLabel = debater.roleLabel,
+                    nickname = cleanOwner,
+                ) + "\nYou are leading Round 2 peer discussion among Reet, Friday, and Jarvis.",
                 history = emptyList(),
                 memoryContext = "",
                 userPrompt = debatePrompt,
@@ -297,42 +516,46 @@ object AiCouncilEngine {
                 val now = System.currentTimeMillis()
                 if (now - lastDebatePush >= 55L) {
                     lastDebatePush = now
-                    onUpdateBubble(debateMsgId, CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, partial))
+                    onUpdateBubble(
+                        debateMsgId,
+                        CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, partial),
+                    )
                 }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            "Peer discussion unavailable: ${e.message ?: "Error"}"
+            "Team discussion unavailable: ${e.message ?: "Error"}"
         }.ifBlank { "(No response)" }
+
         val debateSec = (System.currentTimeMillis() - tDebate) / 1000.0
         onFinalizeBubble(
             debateMsgId,
             CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, debateText),
-            "%.1fs • Debate".format(debateSec),
+            "%.1fs • Discussion".format(debateSec),
         )
 
-        // Round 3: Final Consensus Solution Bubble
-        val chair = members[0]
-        val consensusSpeaker = "Council Final Solution"
-        val consensusStage = "Consensus (${chair.displayName})"
+        // Round 3: Final combined verified solution for Owner Tittu
+        val chair = activeMembers.firstOrNull { it.agentId == SquadAgentId.REET } ?: activeMembers.first()
+        val consensusSpeaker = "Final Combined Solution"
+        val consensusStage = "Verified by ${chair.displayName} for $cleanOwner"
         val consensusMsgId = onCreateBubble(
             consensusSpeaker,
             consensusStage,
             "consensus",
-            CouncilMessageParser.format(consensusSpeaker, consensusStage, "consensus", "Combining best points into final answer..."),
+            CouncilMessageParser.format(consensusSpeaker, consensusStage, "consensus", "Combining best points for $cleanOwner..."),
         )
         val tCons = System.currentTimeMillis()
         val consensusPrompt = """
-            User problem:
+            Owner $cleanOwner asked:
             $userQuestion
 
-            Round 1 AI Perspectives:
+            Round 1 Team Answers:
             $summaryForDebate
 
-            Round 2 Peer Discussion (${debater.displayName}):
+            Round 2 Discussion (${debater.displayName}):
             $debateText
 
-            Now deliver the FINAL COMBINED SOLUTION for the user. Merge the best verified ideas from every AI, fix every flaw pointed out in the debate, and give a clear, actionable step-by-step final answer in the user's language (English or Hinglish).
+            Now give the FINAL COMBINED SOLUTION directly to $cleanOwner. Merge every verified point, resolve disagreements from Round 2, and keep it clear and actionable in $cleanOwner's language (English or Hinglish).
         """.trimIndent()
 
         var lastConsPush = 0L
@@ -342,8 +565,13 @@ object AiCouncilEngine {
                 prefs = prefs,
                 geminiKey = geminiKey,
                 groqKey = groqKey,
+                openRouterKey = openRouterKey,
                 member = chair,
-                systemPrompt = "$baseSystemPrompt\n\nYou are the AI Council Chair delivering the final verified consensus solution.",
+                systemPrompt = AppPreferences.buildSquadIdentityPrompt(
+                    agentName = chair.displayName,
+                    engineLabel = chair.roleLabel,
+                    nickname = cleanOwner,
+                ) + "\nDeliver the final consensus solution directly to owner $cleanOwner.",
                 history = cleanHistory,
                 memoryContext = memoryContext,
                 userPrompt = consensusPrompt,
@@ -351,25 +579,57 @@ object AiCouncilEngine {
                 val now = System.currentTimeMillis()
                 if (now - lastConsPush >= 55L) {
                     lastConsPush = now
-                    onUpdateBubble(consensusMsgId, CouncilMessageParser.format(consensusSpeaker, consensusStage, "consensus", partial))
+                    onUpdateBubble(
+                        consensusMsgId,
+                        CouncilMessageParser.format(consensusSpeaker, consensusStage, "consensus", partial),
+                    )
                 }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            "Combined summary fallback (${round1Answers.firstOrNull()?.second ?: e.message})"
-        }.ifBlank { round1Answers.firstOrNull()?.second.orEmpty().ifBlank { "(No response)" } }
+            "Summary fallback: ${parallelAnswers.firstOrNull()?.third ?: e.message}"
+        }.ifBlank { parallelAnswers.firstOrNull()?.third.orEmpty().ifBlank { "(No response)" } }
+
         val consSec = (System.currentTimeMillis() - tCons) / 1000.0
         onFinalizeBubble(
             consensusMsgId,
             CouncilMessageParser.format(consensusSpeaker, consensusStage, "consensus", finalSolution),
-            "%.1fs • Consensus".format(consSec),
+            "%.1fs • Final Solution".format(consSec),
         )
 
-        CouncilResult(
-            finalConsensusText = finalSolution,
+        SquadTurnResult(
+            finalReplyText = finalSolution,
             finalMessageId = consensusMsgId,
-            activeNames = members.map { it.displayName },
+            activeNames = activeMembers.map { it.displayName },
+            missingTargetHints = missingHints,
         )
+    }
+
+    private fun buildMemberPrompt(
+        member: CouncilMember,
+        ownerName: String,
+        reetBasePrompt: String,
+        isDiscussRound1: Boolean,
+    ): String {
+        val base = if (member.agentId == SquadAgentId.REET) {
+            AppPreferences.buildSquadIdentityPrompt(
+                agentName = member.displayName,
+                engineLabel = member.roleLabel,
+                nickname = ownerName,
+                basePrompt = reetBasePrompt,
+            )
+        } else {
+            AppPreferences.buildSquadIdentityPrompt(
+                agentName = member.displayName,
+                engineLabel = member.roleLabel,
+                nickname = ownerName,
+            )
+        }
+        return if (isDiscussRound1) {
+            "$base\nGive your sharpest independent answer (concise, max ~180 words) for $ownerName so the team can discuss it next."
+        } else {
+            "$base\nAnswer $ownerName directly and clearly as ${member.displayName}."
+        }
     }
 
     private suspend fun callMember(
@@ -377,6 +637,7 @@ object AiCouncilEngine {
         prefs: AppPreferences,
         geminiKey: String,
         groqKey: String,
+        openRouterKey: String,
         member: CouncilMember,
         systemPrompt: String,
         history: List<ChatMessage>,
@@ -408,6 +669,17 @@ object AiCouncilEngine {
             CouncilBackend.GROQ -> {
                 PollinationsFreeClient.generateGroqChat(
                     apiKey = groqKey,
+                    modelName = member.modelId,
+                    systemPrompt = systemPrompt,
+                    history = history,
+                    memoryContext = memoryContext,
+                    userMessage = userPrompt,
+                    onPartialText = onPartial,
+                ).text
+            }
+            CouncilBackend.OPENROUTER -> {
+                PollinationsFreeClient.generateOpenRouterChat(
+                    apiKey = openRouterKey,
                     modelName = member.modelId,
                     systemPrompt = systemPrompt,
                     history = history,

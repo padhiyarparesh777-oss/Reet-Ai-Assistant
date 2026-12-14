@@ -53,7 +53,12 @@ import com.reet.assistant.engine.GeminiTurnResult
 import com.reet.assistant.engine.ImageGenClient
 import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.ImagePromptDetector
+import com.reet.assistant.engine.ParsedSquadRequest
 import com.reet.assistant.engine.PollinationsFreeClient
+import com.reet.assistant.engine.SquadAgentId
+import com.reet.assistant.engine.SquadChipMode
+import com.reet.assistant.engine.SquadRequestRouter
+import com.reet.assistant.engine.SquadTurnKind
 import com.reet.assistant.engine.VoiceHelper
 import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.CompanionCheckInScheduler
@@ -126,6 +131,9 @@ data class ReetUiState(
     val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
     val groqApiKey: String = "",
     val groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
+    val openRouterApiKey: String = "",
+    val openRouterModel: String = AppPreferences.DEFAULT_OPENROUTER_MODEL,
+    val activeSquadChip: SquadChipMode = SquadChipMode.AUTO,
     val aiProvider: AiProviderMode = AppPreferences.DEFAULT_GEMINI_MODEL.let { AiProviderMode.AUTO },
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
     val companionNickname: String = AppPreferences.DEFAULT_COMPANION_NICKNAME,
@@ -175,15 +183,20 @@ data class ReetUiState(
     val isGroqReady: Boolean
         get() = groqApiKey.isNotBlank()
 
+    val isJarvisReady: Boolean
+        get() = openRouterApiKey.isNotBlank()
+
     val resolvedProvider: AiProviderMode
         get() = when (aiProvider) {
             AiProviderMode.GEMINI -> AiProviderMode.GEMINI
             AiProviderMode.GROQ -> AiProviderMode.GROQ
+            AiProviderMode.OPENROUTER -> AiProviderMode.OPENROUTER
             AiProviderMode.FREE_CLOUD -> AiProviderMode.FREE_CLOUD
             AiProviderMode.COUNCIL -> AiProviderMode.COUNCIL
             AiProviderMode.AUTO -> when {
                 geminiApiKey.isNotBlank() -> AiProviderMode.GEMINI
                 groqApiKey.isNotBlank() -> AiProviderMode.GROQ
+                openRouterApiKey.isNotBlank() -> AiProviderMode.OPENROUTER
                 else -> AiProviderMode.FREE_CLOUD
             }
         }
@@ -195,32 +208,38 @@ data class ReetUiState(
         get() = when (resolvedProvider) {
             AiProviderMode.FREE_CLOUD, AiProviderMode.AUTO -> true
             AiProviderMode.GROQ -> groqApiKey.isNotBlank()
+            AiProviderMode.OPENROUTER -> openRouterApiKey.isNotBlank()
             AiProviderMode.GEMINI -> geminiApiKey.isNotBlank()
             AiProviderMode.COUNCIL -> CouncilRosterBuilder.buildMembers(
                 geminiKey = geminiApiKey,
                 geminiModel = geminiModel,
                 groqKey = groqApiKey,
+                openRouterKey = openRouterApiKey,
+                openRouterModel = openRouterModel,
             ).size >= 2
         }
 
     val activeProviderLabel: String
         get() = when (resolvedProvider) {
             AiProviderMode.FREE_CLOUD -> "Free AI (GPT-6 Luna)"
-            AiProviderMode.GROQ -> AppPreferences.GROQ_MODEL_CHOICES
-                .firstOrNull { it.id == groqModel }
-                ?.label
-                ?: groqModel
-            AiProviderMode.GEMINI, AiProviderMode.AUTO -> AppPreferences.GEMINI_MODEL_CHOICES
-                .firstOrNull { it.id == geminiModel }
-                ?.label
-                ?: geminiModel
+            AiProviderMode.GROQ -> "Friday • " + (
+                AppPreferences.GROQ_MODEL_CHOICES.firstOrNull { it.id == groqModel }?.label ?: groqModel
+                )
+            AiProviderMode.OPENROUTER -> "Jarvis • " + (
+                AppPreferences.OPENROUTER_MODEL_CHOICES.firstOrNull { it.id == openRouterModel }?.label ?: openRouterModel
+                )
+            AiProviderMode.GEMINI, AiProviderMode.AUTO -> "Reet • " + (
+                AppPreferences.GEMINI_MODEL_CHOICES.firstOrNull { it.id == geminiModel }?.label ?: geminiModel
+                )
             AiProviderMode.COUNCIL -> {
                 val count = CouncilRosterBuilder.buildMembers(
                     geminiKey = geminiApiKey,
                     geminiModel = geminiModel,
                     groqKey = groqApiKey,
+                    openRouterKey = openRouterApiKey,
+                    openRouterModel = openRouterModel,
                 ).size
-                if (count >= 2) "AI Council ($count models)" else "AI Council (Add Key)"
+                if (count >= 2) "AI Council ($count AIs)" else "AI Council (Add 2+ Keys)"
             }
         }
 
@@ -357,6 +376,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 geminiModel = prefs.geminiModel,
                 groqApiKey = prefs.groqApiKey,
                 groqModel = prefs.groqModel,
+                openRouterApiKey = prefs.openRouterApiKey,
+                openRouterModel = prefs.openRouterModel,
                 aiProvider = AiProviderMode.fromPref(prefs.aiProvider),
                 systemPrompt = prefs.systemPrompt,
                 companionNickname = prefs.companionNickname,
@@ -789,43 +810,28 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val isImageRequest = attachedImg == null && ImagePromptDetector.extractImagePrompt(text) != null
-        val (requestedCouncil, _) = CouncilRosterBuilder.extractCouncilRequest(text, state.resolvedProvider)
         val directLocalSkill = attachedImg == null &&
             attachedDoc == null &&
             LocalSkillRouter.match(text, state.customSkills)?.customPromptOverride == null
         val provider = state.resolvedProvider
-        val effectiveCouncil = requestedCouncil && !isImageRequest && !directLocalSkill && attachedImg == null
-        if (effectiveCouncil) {
-            val roster = CouncilRosterBuilder.buildMembers(
-                geminiKey = state.geminiApiKey,
-                geminiModel = state.geminiModel,
-                groqKey = state.groqApiKey,
-            )
-            if (roster.size < 2) {
-                _uiState.update {
-                    it.copy(statusBanner = "AI Council ke liye apni Gemini ya Groq API key Chat box mein paste karein (ya Settings mein add karein).")
-                }
-                return
-            }
+        val squadParsed = if (!isImageRequest && !directLocalSkill) {
+            SquadRequestRouter.parse(text, state.activeSquadChip, provider)
         } else {
-            if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GEMINI && state.geminiApiKey.isBlank()) {
-                _uiState.update {
-                    it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
-                }
-                return
-            }
-            if (!isImageRequest && !directLocalSkill && provider == AiProviderMode.GROQ && state.groqApiKey.isBlank()) {
-                _uiState.update {
-                    it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
-                }
-                return
-            }
+            ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), text)
         }
-        if (provider != AiProviderMode.GEMINI && attachedImg != null) {
-            _uiState.update {
-                it.copy(statusBanner = "Photo Vision needs Gemini API Key (select Gemini Key or add Gemini key in Settings).")
+        val useSquadMultiEngine = shouldRouteViaSquadEngine(squadParsed, attachedImg)
+
+        if (!isImageRequest && !directLocalSkill) {
+            val validationError = validateSquadOrProviderKeys(
+                state = state,
+                provider = provider,
+                parsed = squadParsed,
+                attachedImage = attachedImg,
+            )
+            if (validationError != null) {
+                _uiState.update { it.copy(statusBanner = validationError) }
+                return
             }
-            return
         }
 
         val defaultPrompt = when {
@@ -846,10 +852,9 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val modelUserPrompt = if (attachedDoc != null) {
-            val (docCouncil, cleanDocQuestion) = CouncilRosterBuilder.extractCouncilRequest(effectiveQuestion, provider)
-            val topChunks = DocumentChunker.retrieveTopChunks(cleanDocQuestion, attachedDoc.chunks, limit = 4)
-            val docBody = "Document (${attachedDoc.name}) relevant excerpts:\n```\n${topChunks.joinToString("\n---\n")}\n```\n\nUser request: $cleanDocQuestion"
-            if (docCouncil) "/council $docBody" else docBody
+            val docQuestion = if (useSquadMultiEngine) squadParsed.cleanPrompt else effectiveQuestion
+            val topChunks = DocumentChunker.retrieveTopChunks(docQuestion, attachedDoc.chunks, limit = 4)
+            "Document (${attachedDoc.name}) relevant excerpts:\n```\n${topChunks.joinToString("\n---\n")}\n```\n\nUser request: $docQuestion"
         } else {
             effectiveQuestion
         }
@@ -861,7 +866,108 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             modelUserText = modelUserPrompt,
             attachedImage = attachedImg,
             addUserMessageToDb = true,
+            explicitSquadParsed = if (attachedDoc != null && useSquadMultiEngine) {
+                squadParsed.copy(cleanPrompt = modelUserPrompt)
+            } else {
+                squadParsed
+            },
         )
+    }
+
+    private fun shouldRouteViaSquadEngine(
+        parsed: ParsedSquadRequest,
+        attachedImage: AttachedImage?,
+    ): Boolean {
+        if (attachedImage != null) return false
+        return when (parsed.kind) {
+            SquadTurnKind.ALL_DIRECT, SquadTurnKind.DISCUSS -> true
+            SquadTurnKind.NAMED_DIRECT -> parsed.targets != listOf(SquadAgentId.REET)
+            SquadTurnKind.DEFAULT_SINGLE -> false
+        }
+    }
+
+    private fun validateSquadOrProviderKeys(
+        state: ReetUiState,
+        provider: AiProviderMode,
+        parsed: ParsedSquadRequest,
+        attachedImage: AttachedImage?,
+    ): String? {
+        if (attachedImage != null) {
+            val reetExplicit = parsed.kind == SquadTurnKind.NAMED_DIRECT && parsed.targets == listOf(SquadAgentId.REET)
+            if (provider != AiProviderMode.GEMINI && !(reetExplicit && state.geminiApiKey.isNotBlank())) {
+                return "Photo Vision needs Reet's Gemini API Key (add Gemini key in Settings or paste in Chat)."
+            }
+            return null
+        }
+
+        val activeTargets = CouncilRosterBuilder.buildMembers(
+            geminiKey = state.geminiApiKey,
+            geminiModel = state.geminiModel,
+            groqKey = state.groqApiKey,
+            openRouterKey = state.openRouterApiKey,
+            openRouterModel = state.openRouterModel,
+        ).associateBy { it.agentId }
+
+        return when (parsed.kind) {
+            SquadTurnKind.NAMED_DIRECT -> {
+                if (parsed.targets == listOf(SquadAgentId.REET)) {
+                    if (state.geminiApiKey.isBlank()) {
+                        "Reet (Gemini AI) ke liye Gemini Key (AIzaSy...) Chat box mein paste karein ya Settings mein add karein."
+                    } else {
+                        null
+                    }
+                } else {
+                    val missing = CouncilRosterBuilder.missingHintsForTargets(
+                        parsed.targets,
+                        state.geminiApiKey,
+                        state.groqApiKey,
+                        state.openRouterApiKey,
+                    )
+                    if (parsed.targets.none { it in activeTargets }) {
+                        "Is AI ko chalane ke liye key Chat box mein paste karein: ${missing.joinToString(", ")}"
+                    } else {
+                        null
+                    }
+                }
+            }
+            SquadTurnKind.ALL_DIRECT -> {
+                if (activeTargets.isEmpty()) {
+                    "Kam se kam ek AI key (Reet=Gemini, Friday=Groq, Jarvis=OpenRouter) Chat box mein paste karein."
+                } else {
+                    null
+                }
+            }
+            SquadTurnKind.DISCUSS -> {
+                if (parsed.targets.count { it in activeTargets } < 2) {
+                    "Apas mein discuss karwane ke liye kam se kam 2 AIs ki API keys paste karein (Reet=AIzaSy..., Friday=gsk_..., Jarvis=sk-or-v1-...)."
+                } else {
+                    null
+                }
+            }
+            SquadTurnKind.DEFAULT_SINGLE -> when (provider) {
+                AiProviderMode.GEMINI -> if (state.geminiApiKey.isBlank()) {
+                    "Add Reet's Gemini API key (AIzaSy...) in Chat or Settings, or switch AI Mode."
+                } else {
+                    null
+                }
+                AiProviderMode.GROQ -> if (state.groqApiKey.isBlank()) {
+                    "Add Friday's Groq API key (gsk_...) in Chat or Settings, or switch AI Mode."
+                } else {
+                    null
+                }
+                AiProviderMode.OPENROUTER -> if (state.openRouterApiKey.isBlank()) {
+                    "Add Jarvis's OpenRouter Free key (sk-or-v1-...) in Chat or Settings, or switch AI Mode."
+                } else {
+                    null
+                }
+                AiProviderMode.COUNCIL -> if (activeTargets.size < 2) {
+                    "AI Council (Discuss) ke liye kam se kam 2 AIs ki keys paste karein."
+                } else {
+                    null
+                }
+                AiProviderMode.AUTO, AiProviderMode.FREE_CLOUD -> null
+            }
+        }
     }
 
     fun regenerateLastReply() {
@@ -919,6 +1025,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         modelUserText: String,
         attachedImage: AttachedImage?,
         addUserMessageToDb: Boolean,
+        explicitSquadParsed: ParsedSquadRequest? = null,
     ) {
         val stateSnapshot = _uiState.value
         val imagePrompt = if (attachedImage == null) ImagePromptDetector.extractImagePrompt(modelUserText) else null
@@ -927,48 +1034,31 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             null
         }
-        val effectiveUserPrompt = localMatch?.customPromptOverride ?: modelUserText
         val runsLocalSkillDirectly = localMatch != null && localMatch.customPromptOverride == null
-        val (requestedCouncil, councilCleanPrompt) = CouncilRosterBuilder.extractCouncilRequest(
-            modelUserText,
-            stateSnapshot.resolvedProvider,
-        )
-        val isCouncilTurn = requestedCouncil &&
-            attachedImage == null &&
-            imagePrompt == null &&
-            !runsLocalSkillDirectly
         val provider = stateSnapshot.resolvedProvider
-        if (isCouncilTurn) {
-            val roster = CouncilRosterBuilder.buildMembers(
-                geminiKey = stateSnapshot.geminiApiKey,
-                geminiModel = stateSnapshot.geminiModel,
-                groqKey = stateSnapshot.groqApiKey,
-            )
-            if (roster.size < 2) {
-                _uiState.update {
-                    it.copy(statusBanner = "AI Council ke liye apni Gemini ya Groq API key Chat box mein paste karein (ya Settings mein add karein).")
-                }
-                return
-            }
+        val squadParsed = explicitSquadParsed ?: if (imagePrompt == null && !runsLocalSkillDirectly) {
+            SquadRequestRouter.parse(modelUserText, stateSnapshot.activeSquadChip, provider)
         } else {
-            if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GEMINI && stateSnapshot.geminiApiKey.isBlank()) {
-                _uiState.update {
-                    it.copy(statusBanner = "Add your Gemini API key in Settings, or switch AI Mode to Auto / Free AI.")
-                }
-                return
-            }
-            if (imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GROQ && stateSnapshot.groqApiKey.isBlank()) {
-                _uiState.update {
-                    it.copy(statusBanner = "Add your Groq API key in Settings, or switch AI Mode to Auto / Free AI.")
-                }
-                return
-            }
+            ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), modelUserText)
         }
-        if (provider != AiProviderMode.GEMINI && attachedImage != null) {
-            _uiState.update {
-                it.copy(statusBanner = "Photo Vision needs Gemini API Key (add Gemini key in Settings).")
+        val isSquadMultiTurn = !runsLocalSkillDirectly && imagePrompt == null && shouldRouteViaSquadEngine(squadParsed, attachedImage)
+        val reetForcedSingle = !isSquadMultiTurn &&
+            squadParsed.kind == SquadTurnKind.NAMED_DIRECT &&
+            squadParsed.targets == listOf(SquadAgentId.REET)
+        val effectiveUserPrompt = localMatch?.customPromptOverride
+            ?: if (reetForcedSingle) squadParsed.cleanPrompt else modelUserText
+
+        if (imagePrompt == null && !runsLocalSkillDirectly) {
+            val err = validateSquadOrProviderKeys(
+                state = stateSnapshot,
+                provider = provider,
+                parsed = squadParsed,
+                attachedImage = attachedImage,
+            )
+            if (err != null) {
+                _uiState.update { it.copy(statusBanner = err) }
+                return
             }
-            return
         }
 
         generationJob = viewModelScope.launch {
@@ -989,7 +1079,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             if (isTemp) {
                 relevantMemories = emptyList()
                 val userTempId = tempMessageSeq--
-                if (!isCouncilTurn) {
+                if (!isSquadMultiTurn) {
                     assistantMsgId = tempMessageSeq--
                 }
                 val nextMessages = buildList {
@@ -997,7 +1087,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     if (addUserMessageToDb) {
                         add(ChatMessage(id = userTempId, sessionId = -1L, role = "user", content = displayUserText))
                     }
-                    if (!isCouncilTurn) {
+                    if (!isSquadMultiTurn) {
                         add(ChatMessage(id = assistantMsgId, sessionId = -1L, role = "assistant", content = ""))
                     }
                 }
@@ -1027,7 +1117,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     MemoryEngine.retrieveRelevant(modelUserText, entries, limit = 6)
                 }
 
-                if (!isCouncilTurn) {
+                if (!isSquadMultiTurn) {
                     assistantMsgId = withContext(Dispatchers.IO) {
                         db.addMessage(sessionId, "assistant", "")
                     }
@@ -1068,35 +1158,51 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             )
             val memoryContext = MemoryEngine.formatMemoryContext(relevantMemories)
             val titlePrompt = if (isFirstMessage && !isTemp && addUserMessageToDb) displayUserText else null
-            val resolvedSystemPrompt = AppPreferences.resolvePersonaPrompt(
-                rawPrompt = stateSnapshot.systemPrompt,
-                nickname = stateSnapshot.companionNickname,
-            )
-            val modelLabel = when {
-                runsLocalSkillDirectly -> "Local Skill"
-                imagePrompt != null -> "Free Image AI"
-                provider == AiProviderMode.FREE_CLOUD -> "Free AI"
-                provider == AiProviderMode.GROQ -> stateSnapshot.groqModel
-                else -> stateSnapshot.geminiModel
-            }
 
-            if (isCouncilTurn) {
+            if (isSquadMultiTurn) {
                 executeCouncilDebateTurn(
                     sessionId = sessionId,
                     isTemp = isTemp,
                     stateSnapshot = stateSnapshot,
-                    resolvedSystemPrompt = resolvedSystemPrompt,
+                    squadParsed = squadParsed,
                     historyBeforeSend = historyBeforeSend,
                     memoryContext = memoryContext,
-                    userQuestion = councilCleanPrompt,
                     firstTurnTitlePrompt = titlePrompt,
                 )
                 return@launch
             }
 
+            val effectiveSingleProvider = if (reetForcedSingle) AiProviderMode.GEMINI else provider
+            val singlePrompt = when (effectiveSingleProvider) {
+                AiProviderMode.GROQ -> AppPreferences.buildSquadIdentityPrompt(
+                    agentName = "Friday",
+                    engineLabel = "Groq AI",
+                    nickname = stateSnapshot.companionNickname,
+                )
+                AiProviderMode.OPENROUTER -> AppPreferences.buildSquadIdentityPrompt(
+                    agentName = "Jarvis",
+                    engineLabel = "OpenRouter Free",
+                    nickname = stateSnapshot.companionNickname,
+                )
+                else -> AppPreferences.buildSquadIdentityPrompt(
+                    agentName = "Reet",
+                    engineLabel = if (effectiveSingleProvider == AiProviderMode.FREE_CLOUD) "Free AI" else "Gemini AI",
+                    nickname = stateSnapshot.companionNickname,
+                    basePrompt = stateSnapshot.systemPrompt,
+                )
+            }
+            val modelLabel = when {
+                runsLocalSkillDirectly -> "Local Skill"
+                imagePrompt != null -> "Free Image AI"
+                effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> "Free AI"
+                effectiveSingleProvider == AiProviderMode.GROQ -> "Friday • ${stateSnapshot.groqModel}"
+                effectiveSingleProvider == AiProviderMode.OPENROUTER -> "Jarvis • ${stateSnapshot.openRouterModel}"
+                else -> "Reet • ${stateSnapshot.geminiModel}"
+            }
+
             try {
                 val turnResult = when {
-                    runsLocalSkillDirectly && localMatch != null -> {
+                    localMatch != null && runsLocalSkillDirectly -> {
                         val toolOutput = PluginRegistry.executeTool(
                             context = getApplication(),
                             prefs = prefs,
@@ -1119,20 +1225,31 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             citations = emptyList(),
                         )
                     }
-                    provider == AiProviderMode.FREE_CLOUD -> {
+                    effectiveSingleProvider == AiProviderMode.FREE_CLOUD -> {
                         PollinationsFreeClient.generateStreamingChat(
-                            systemPrompt = resolvedSystemPrompt,
+                            systemPrompt = singlePrompt,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
                             userMessage = effectiveUserPrompt,
                             onPartialText = makeStreamCallback(assistantMsgId),
                         )
                     }
-                    provider == AiProviderMode.GROQ -> {
+                    effectiveSingleProvider == AiProviderMode.GROQ -> {
                         PollinationsFreeClient.generateGroqChat(
                             apiKey = stateSnapshot.groqApiKey,
                             modelName = stateSnapshot.groqModel,
-                            systemPrompt = resolvedSystemPrompt,
+                            systemPrompt = singlePrompt,
+                            history = historyBeforeSend,
+                            memoryContext = memoryContext,
+                            userMessage = effectiveUserPrompt,
+                            onPartialText = makeStreamCallback(assistantMsgId),
+                        )
+                    }
+                    effectiveSingleProvider == AiProviderMode.OPENROUTER -> {
+                        PollinationsFreeClient.generateOpenRouterChat(
+                            apiKey = stateSnapshot.openRouterApiKey,
+                            modelName = stateSnapshot.openRouterModel,
+                            systemPrompt = singlePrompt,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
                             userMessage = effectiveUserPrompt,
@@ -1145,7 +1262,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                             prefs = prefs,
                             apiKey = stateSnapshot.geminiApiKey,
                             modelName = stateSnapshot.geminiModel,
-                            systemPrompt = resolvedSystemPrompt,
+                            systemPrompt = singlePrompt,
                             history = historyBeforeSend,
                             memoryContext = memoryContext,
                             userMessage = effectiveUserPrompt,
@@ -1163,7 +1280,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                     geminiModel = modelLabel,
                     firstTurnTitlePrompt = titlePrompt,
                     result = turnResult,
-                    allowSmartTitle = imagePrompt == null && !runsLocalSkillDirectly && provider == AiProviderMode.GEMINI,
+                    allowSmartTitle = imagePrompt == null && !runsLocalSkillDirectly && stateSnapshot.geminiApiKey.isNotBlank(),
                 )
             } catch (_: CancellationException) {
                 val currentPartial = _uiState.value.messages
@@ -1186,6 +1303,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private fun handlePrivateKeyPaste(detected: DetectedApiKeys) {
         detected.geminiKey?.let { prefs.geminiApiKey = it }
         detected.groqKey?.let { prefs.groqApiKey = it }
+        detected.openRouterKey?.let { prefs.openRouterApiKey = it }
         if (prefs.aiProvider == AiProviderMode.FREE_CLOUD.prefValue) {
             prefs.aiProvider = AiProviderMode.AUTO.prefValue
         }
@@ -1193,26 +1311,33 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val updatedGemini = prefs.geminiApiKey
         val updatedGroq = prefs.groqApiKey
+        val updatedOpenRouter = prefs.openRouterApiKey
         val roster = CouncilRosterBuilder.buildMembers(
             geminiKey = updatedGemini,
             geminiModel = state.geminiModel,
             groqKey = updatedGroq,
+            openRouterKey = updatedOpenRouter,
+            openRouterModel = state.openRouterModel,
         )
         val savedLines = buildList {
             detected.geminiKey?.let {
-                add("• Gemini Key saved locally: `${ApiKeyPasteDetector.maskKey(it)}`")
+                add("• **Reet (Gemini AI)** key saved: `${ApiKeyPasteDetector.maskKey(it)}`")
             }
             detected.groqKey?.let {
-                add("• Groq Key saved locally: `${ApiKeyPasteDetector.maskKey(it)}`")
+                add("• **Friday (Groq AI)** key saved: `${ApiKeyPasteDetector.maskKey(it)}`")
+            }
+            detected.openRouterKey?.let {
+                add("• **Jarvis (OpenRouter Free)** key saved: `${ApiKeyPasteDetector.maskKey(it)}`")
             }
         }.joinToString("\n")
 
-        val councilReadyHint = if (roster.size >= 2) {
-            "Active AI Council models (${roster.size}): ${roster.joinToString(", ") { it.displayName }}.\n\nAb aap **+ button -> Council** dabake ya `/council <apna sawaal>` likhkar sabhi AIs ko ek hi chat mein live debate karwa sakte hain, ya **Settings -> AI Mode -> AI Council** chun sakte hain."
+        val owner = state.companionNickname
+        val teamReady = if (roster.isNotEmpty()) {
+            "Active Team (${roster.size}/3): ${roster.joinToString(", ") { "${it.displayName} (${it.roleLabel})" }}.\n\n$owner, ab aap kisi ka bhi naam lekar baat kar sakte hain:\n• `Friday ye batao` (sirf Friday)\n• `Jarvis ye batao` (sirf Jarvis)\n• `All javab do` (sabhi jawab denge)\n• `Apas main discuss karke javab do` (team aapas mein baat karke final answer degi)"
         } else {
             "Key private device storage mein save ho gayi hai."
         }
-        val confirmationMarkdown = "🔒 **API Key Saved Privately (Device Only)**\n\n$savedLines\n\n_Security ke liye aapki key chat history aur GitHub se bilkul alag rakhi gayi hai._\n\n$councilReadyHint"
+        val confirmationMarkdown = "🔒 **API Key Saved Privately (Phone Only)**\n\n$savedLines\n\n_Security ke liye aapki key chat history ya GitHub par nahi jaati._\n\n$teamReady"
 
         if (state.isTemporaryChat) {
             val confirmMsg = ChatMessage(
@@ -1226,6 +1351,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     geminiApiKey = updatedGemini,
                     groqApiKey = updatedGroq,
+                    openRouterApiKey = updatedOpenRouter,
                     aiProvider = nextProviderMode,
                     messages = it.messages + confirmMsg,
                     statusBanner = "API key saved securely on device!",
@@ -1244,6 +1370,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     geminiApiKey = updatedGemini,
                     groqApiKey = updatedGroq,
+                    openRouterApiKey = updatedOpenRouter,
                     aiProvider = nextProviderMode,
                     messages = updatedMsgs,
                     statusBanner = "API key saved securely on device!",
@@ -1256,26 +1383,30 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         sessionId: Long,
         isTemp: Boolean,
         stateSnapshot: ReetUiState,
-        resolvedSystemPrompt: String,
+        squadParsed: ParsedSquadRequest,
         historyBeforeSend: List<ChatMessage>,
         memoryContext: String,
-        userQuestion: String,
         firstTurnTitlePrompt: String?,
     ) {
         val bubbleMutex = Mutex()
         val councilBubbleIds = mutableListOf<Long>()
         val finalContentById = mutableMapOf<Long, Pair<String, String>>()
         try {
-            val councilResult = AiCouncilEngine.runCouncilDebate(
+            val squadResult = AiCouncilEngine.runSquadTurn(
                 context = getApplication(),
                 prefs = prefs,
+                kind = squadParsed.kind,
+                requestedTargets = squadParsed.targets,
                 geminiKey = stateSnapshot.geminiApiKey,
                 geminiModel = stateSnapshot.geminiModel,
                 groqKey = stateSnapshot.groqApiKey,
-                baseSystemPrompt = resolvedSystemPrompt,
+                openRouterKey = stateSnapshot.openRouterApiKey,
+                openRouterModel = stateSnapshot.openRouterModel,
+                ownerNickname = stateSnapshot.companionNickname,
+                reetBaseSystemPrompt = stateSnapshot.systemPrompt,
                 history = historyBeforeSend,
                 memoryContext = memoryContext,
-                userQuestion = userQuestion,
+                userQuestion = squadParsed.cleanPrompt,
                 onCreateBubble = { _, _, _, initialBody ->
                     bubbleMutex.withLock {
                         val newId = if (isTemp) {
@@ -1329,10 +1460,15 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             )
             refreshAndFinishPostTurn(
                 sessionId = sessionId,
-                focusMessageId = councilResult.finalMessageId,
-                replyTextForExtras = councilResult.finalConsensusText,
+                focusMessageId = squadResult.finalMessageId,
+                replyTextForExtras = squadResult.finalReplyText,
                 firstTurnTitlePrompt = firstTurnTitlePrompt,
                 allowSmartTitle = stateSnapshot.geminiApiKey.isNotBlank(),
+                optionalBanner = if (squadResult.missingTargetHints.isNotEmpty() && squadParsed.kind != SquadTurnKind.NAMED_DIRECT) {
+                    "Key add karke poori team chalayein: ${squadResult.missingTargetHints.joinToString(", ")}"
+                } else {
+                    null
+                },
             )
         } catch (_: CancellationException) {
             finalizeInterruptedCouncilTurn(
@@ -1350,7 +1486,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 bubbleIds = councilBubbleIds,
                 finalizedMap = finalContentById,
                 statusMeta = "Error",
-                fallbackNote = "AI Council error: ${e.message ?: "Request failed"}",
+                fallbackNote = "Squad error: ${e.message ?: "Request failed"}",
             )
         }
     }
@@ -1371,8 +1507,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             val cleanBody = parsed.cleanBody.let { body ->
                 if (body.isBlank() ||
                     body == "Thinking..." ||
-                    body == "Reviewing other AIs' points..." ||
-                    body == "Combining best points into final answer..."
+                    body.startsWith("Reviewing ") ||
+                    body.startsWith("Combining best points")
                 ) {
                     fallbackNote
                 } else {
@@ -1429,6 +1565,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         replyTextForExtras: String,
         firstTurnTitlePrompt: String?,
         allowSmartTitle: Boolean,
+        optionalBanner: String? = null,
     ) {
         val refreshBundle = withContext(NonCancellable + Dispatchers.IO) {
             val msgs = if (sessionId > 0L) db.getMessages(sessionId) else null
@@ -1453,6 +1590,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 weeklySpendPoints = refreshBundle.weekly,
                 isGenerating = false,
                 pendingAction = null,
+                statusBanner = optionalBanner ?: state.statusBanner,
             )
         }
         if (sessionId > 0L && prefs.firebaseAutoSync && _uiState.value.firebaseUserEmail != null) {
@@ -2340,6 +2478,33 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     fun setGroqModel(modelId: String) {
         prefs.groqModel = modelId
         _uiState.update { it.copy(groqModel = prefs.groqModel) }
+    }
+
+    fun activateOpenRouterKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Please paste a valid OpenRouter API key.") }
+            return
+        }
+        prefs.openRouterApiKey = clean
+        _uiState.update {
+            it.copy(
+                openRouterApiKey = clean,
+                statusBanner = "Jarvis (OpenRouter Free) activated!",
+            )
+        }
+    }
+
+    fun setOpenRouterModel(modelId: String) {
+        prefs.openRouterModel = modelId
+        _uiState.update { it.copy(openRouterModel = prefs.openRouterModel) }
+    }
+
+    fun selectSquadChip(chip: SquadChipMode) {
+        _uiState.update { state ->
+            val next = if (state.activeSquadChip == chip) SquadChipMode.AUTO else chip
+            state.copy(activeSquadChip = next)
+        }
     }
 
     fun saveCompanionSettings(

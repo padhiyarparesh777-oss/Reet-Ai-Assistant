@@ -19,10 +19,11 @@ enum class AiProviderMode(
     val label: String,
 ) {
     AUTO("auto", "Auto (Smart)"),
-    COUNCIL("council", "AI Council (Multi-AI)"),
+    COUNCIL("council", "AI Council (Discuss)"),
     FREE_CLOUD("free_cloud", "Free AI (No Key)"),
-    GROQ("groq", "Groq Fast"),
-    GEMINI("gemini", "Gemini Key"),
+    GROQ("groq", "Friday (Groq)"),
+    OPENROUTER("openrouter", "Jarvis (Free Key)"),
+    GEMINI("gemini", "Reet (Gemini)"),
     ;
 
     companion object {
@@ -139,6 +140,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_GROQ_MODEL, DEFAULT_GROQ_MODEL) ?: DEFAULT_GROQ_MODEL
         set(value) = prefs.edit().putString(KEY_GROQ_MODEL, value.trim().ifBlank { DEFAULT_GROQ_MODEL }).apply()
 
+    var openRouterApiKey: String
+        get() = prefs.getString(KEY_OPENROUTER_API_KEY, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_OPENROUTER_API_KEY, value.trim()).apply()
+
+    var openRouterModel: String
+        get() = prefs.getString(KEY_OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL) ?: DEFAULT_OPENROUTER_MODEL
+        set(value) = prefs.edit().putString(KEY_OPENROUTER_MODEL, value.trim().ifBlank { DEFAULT_OPENROUTER_MODEL }).apply()
+
     var companionNickname: String
         get() = prefs.getString(KEY_COMPANION_NICKNAME, DEFAULT_COMPANION_NICKNAME)
             ?.trim()
@@ -223,6 +232,8 @@ class AppPreferences(context: Context) {
         private const val KEY_AI_PROVIDER = "ai_provider"
         private const val KEY_GROQ_API_KEY = "groq_api_key"
         private const val KEY_GROQ_MODEL = "groq_model"
+        private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"
+        private const val KEY_OPENROUTER_MODEL = "openrouter_model"
         private const val KEY_COMPANION_NICKNAME = "companion_nickname"
         private const val KEY_COMPANION_CHECKIN_ENABLED = "companion_checkin_enabled"
         private const val KEY_CHECKIN_SLOT_1 = "checkin_slot_1"
@@ -265,10 +276,12 @@ class AppPreferences(context: Context) {
 
         const val GEMINI_API_KEY_URL = "https://aistudio.google.com/apikey"
         const val GROQ_API_KEY_URL = "https://console.groq.com/keys"
+        const val OPENROUTER_API_KEY_URL = "https://openrouter.ai/settings/keys"
         const val META_DEV_URL =
             "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login"
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+        const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
         const val DEFAULT_COMPANION_NICKNAME = "Tittu"
         const val DEFAULT_CHECKIN_SLOT_1 = "09:30"
         const val DEFAULT_CHECKIN_SLOT_2 = "15:00"
@@ -277,7 +290,7 @@ class AppPreferences(context: Context) {
         const val DEFAULT_MCP_PORT = 8765
         const val SHIZUKU_DOWNLOAD_URL = "https://shizuku.rikka.app/download/"
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are Reet, a helpful, concise, and friendly personal AI assistant on Android. Match the user's language (English or Hinglish), use remembered personal facts naturally, and call available phone, web search, or Instagram plugins when helpful."
+            "You are Reet (powered by Gemini AI), a helpful, concise, and caring personal AI assistant on Android. Your owner is {NICKNAME}. Your AI teammates in this app are Friday (Groq AI) and Jarvis (OpenRouter Free AI). Match {NICKNAME}'s language (English or Hinglish), use remembered personal facts naturally, and call available phone, web search, or Instagram plugins when helpful."
 
         val GEMINI_MODEL_CHOICES = listOf(
             GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash (Fast)"),
@@ -289,9 +302,34 @@ class AppPreferences(context: Context) {
             GeminiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B (Instant)"),
         )
 
+        val OPENROUTER_MODEL_CHOICES = listOf(
+            GeminiModelOption("openrouter/free", "Auto Free Router"),
+            GeminiModelOption("meta-llama/llama-3.3-70b-instruct:free", "Llama 3.3 70B Free"),
+            GeminiModelOption("deepseek/deepseek-r1-0528:free", "DeepSeek R1 Free"),
+            GeminiModelOption("google/gemma-3-27b-it:free", "Gemma 3 27B Free"),
+        )
+
         fun resolvePersonaPrompt(rawPrompt: String, nickname: String): String {
             val cleanNick = nickname.trim().ifBlank { DEFAULT_COMPANION_NICKNAME }
             return rawPrompt.replace("{NICKNAME}", cleanNick)
+        }
+
+        fun buildSquadIdentityPrompt(
+            agentName: String,
+            engineLabel: String,
+            nickname: String,
+            basePrompt: String = "",
+        ): String {
+            val owner = nickname.trim().ifBlank { DEFAULT_COMPANION_NICKNAME }
+            val identity = "IDENTITY & SQUAD RULES: Your name is $agentName ($engineLabel). " +
+                "Your owner is $owner — always respect and address $owner warmly. " +
+                "Your AI teammates in this chat are: Reet (Gemini AI), Friday (Groq AI), and Jarvis (OpenRouter Free AI). " +
+                "Speak naturally as $agentName in $owner's language (English or Hinglish)."
+            return if (basePrompt.isNotBlank()) {
+                "${resolvePersonaPrompt(basePrompt, owner)}\n\n$identity"
+            } else {
+                identity
+            }
         }
 
         val PERSONA_PRESETS = listOf(

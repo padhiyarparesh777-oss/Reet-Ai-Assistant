@@ -126,6 +126,7 @@ import com.reet.assistant.data.PersonaPreset
 import com.reet.assistant.data.TaskItem
 import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.ImageMessageParser
+import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.WebCitation
 import com.reet.assistant.plugins.CompanionMessageBank
 import com.reet.assistant.plugins.McpRemoteToolMapper
@@ -215,6 +216,9 @@ fun ReetAppScreen(
     onSelectAiProvider: (AiProviderMode) -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
+    onActivateOpenRouterKey: (String) -> Unit,
+    onSelectOpenRouterModel: (String) -> Unit,
+    onSelectSquadChip: (SquadChipMode) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
@@ -428,6 +432,7 @@ fun ReetAppScreen(
                             onRequestCorrection = { correctionTarget = it },
                             onSaveGeneratedImage = onSaveGeneratedImage,
                             onShareGeneratedImage = onShareGeneratedImage,
+                            onSelectSquadChip = onSelectSquadChip,
                         )
 
                         1 -> SettingsHubView(
@@ -439,6 +444,8 @@ fun ReetAppScreen(
                             onSelectAiProvider = onSelectAiProvider,
                             onActivateGroqKey = onActivateGroqKey,
                             onSelectGroqModel = onSelectGroqModel,
+                            onActivateOpenRouterKey = onActivateOpenRouterKey,
+                            onSelectOpenRouterModel = onSelectOpenRouterModel,
                             onSaveCompanionSettings = onSaveCompanionSettings,
                             onTestCompanionCheckIn = onTestCompanionCheckIn,
                             onSelectThemeMode = onSelectThemeMode,
@@ -816,6 +823,7 @@ private fun ChatView(
     onRequestCorrection: (ChatMessage) -> Unit,
     onSaveGeneratedImage: (String, String) -> Unit,
     onShareGeneratedImage: (String, String) -> Unit,
+    onSelectSquadChip: (SquadChipMode) -> Unit,
 ) {
     val listState = rememberLazyListState()
     val glass = LocalGlassPalette.current
@@ -1150,20 +1158,70 @@ private fun ChatView(
                 WaterDropButton(
                     onClick = {
                         attachTrayOpen = false
-                        val trimmed = input.trim()
-                        val nextText = when {
-                            trimmed.startsWith("/council", ignoreCase = true) -> input
-                            trimmed.isEmpty() -> "/council "
-                            else -> "/council $trimmed"
+                        if (state.activeSquadChip != SquadChipMode.DISCUSS) {
+                            onSelectSquadChip(SquadChipMode.DISCUSS)
                         }
-                        onInputChange(nextText)
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Groups, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Council", style = MaterialTheme.typography.labelSmall)
+                        Text("Discuss", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        val squadBarChips = listOf(
+            SquadChipMode.REET,
+            SquadChipMode.FRIDAY,
+            SquadChipMode.JARVIS,
+            SquadChipMode.ALL,
+            SquadChipMode.DISCUSS,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (chip in squadBarChips) {
+                val active = state.activeSquadChip == chip
+                val dotColor = squadChipDotColor(chip, MaterialTheme.colorScheme.secondary)
+                val ready = when (chip) {
+                    SquadChipMode.REET -> state.isGeminiReady
+                    SquadChipMode.FRIDAY -> state.isGroqReady
+                    SquadChipMode.JARVIS -> state.isJarvisReady
+                    SquadChipMode.ALL -> state.isGeminiReady || state.isGroqReady || state.isJarvisReady
+                    SquadChipMode.DISCUSS -> listOf(state.isGeminiReady, state.isGroqReady, state.isJarvisReady).count { it } >= 2
+                    SquadChipMode.AUTO -> true
+                }
+                WaterDropButton(
+                    onClick = { onSelectSquadChip(chip) },
+                    accent = active,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) Color.White else dotColor.copy(alpha = if (ready) 1f else 0.35f)
+                                ),
+                        )
+                        Text(
+                            text = chip.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                        )
                     }
                 }
             }
@@ -1213,8 +1271,16 @@ private fun ChatView(
                         ),
                         decorationBox = { inner ->
                             if (input.isEmpty()) {
+                                val placeholderText = when (state.activeSquadChip) {
+                                    SquadChipMode.AUTO -> "Ask Reet, Friday or Jarvis..."
+                                    SquadChipMode.REET -> "Ask Reet (Gemini)..."
+                                    SquadChipMode.FRIDAY -> "Ask Friday (Groq)..."
+                                    SquadChipMode.JARVIS -> "Ask Jarvis (OpenRouter Free)..."
+                                    SquadChipMode.ALL -> "All jawab do (Reet, Friday, Jarvis)..."
+                                    SquadChipMode.DISCUSS -> "Apas main discuss karke jawab do..."
+                                }
                                 Text(
-                                    text = "Ask Reet...",
+                                    text = placeholderText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1277,10 +1343,18 @@ private fun ChatView(
     }
 }
 
+private fun squadChipDotColor(chip: SquadChipMode, secondary: Color): Color = when (chip) {
+    SquadChipMode.REET -> Color(0xFF3B82F6)
+    SquadChipMode.FRIDAY -> Color(0xFFF97316)
+    SquadChipMode.JARVIS -> Color(0xFF10B981)
+    SquadChipMode.ALL -> Color(0xFF8B5CF6)
+    SquadChipMode.DISCUSS, SquadChipMode.AUTO -> secondary
+}
+
 private fun councilSpeakerAccentColor(accentKey: String, primary: Color, secondary: Color): Color = when (accentKey) {
-    "gemini", "gemini_pro" -> Color(0xFF3B82F6)
-    "groq_70b" -> Color(0xFFF97316)
-    "groq_8b" -> Color(0xFF14B8A6)
+    "reet", "gemini", "gemini_pro" -> Color(0xFF3B82F6)
+    "friday", "groq_70b", "groq_8b" -> Color(0xFFF97316)
+    "jarvis", "openrouter" -> Color(0xFF10B981)
     "consensus" -> secondary
     else -> primary
 }
@@ -1566,6 +1640,8 @@ private fun SettingsHubView(
     onSelectAiProvider: (AiProviderMode) -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
+    onActivateOpenRouterKey: (String) -> Unit,
+    onSelectOpenRouterModel: (String) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
@@ -1650,6 +1726,8 @@ private fun SettingsHubView(
                 onSelectAiProvider = onSelectAiProvider,
                 onActivateGroqKey = onActivateGroqKey,
                 onSelectGroqModel = onSelectGroqModel,
+                onActivateOpenRouterKey = onActivateOpenRouterKey,
+                onSelectOpenRouterModel = onSelectOpenRouterModel,
                 onSaveCompanionSettings = onSaveCompanionSettings,
                 onTestCompanionCheckIn = onTestCompanionCheckIn,
                 onRequestNotificationPermission = onRequestNotificationPermission,
@@ -1721,6 +1799,8 @@ private fun GeneralSettingsSection(
     onSelectAiProvider: (AiProviderMode) -> Unit,
     onActivateGroqKey: (String) -> Unit,
     onSelectGroqModel: (String) -> Unit,
+    onActivateOpenRouterKey: (String) -> Unit,
+    onSelectOpenRouterModel: (String) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
@@ -1736,6 +1816,7 @@ private fun GeneralSettingsSection(
     var apiKey by remember(state.geminiApiKey) { mutableStateOf(state.geminiApiKey) }
     var modelName by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
     var groqKey by remember(state.groqApiKey) { mutableStateOf(state.groqApiKey) }
+    var openRouterKey by remember(state.openRouterApiKey) { mutableStateOf(state.openRouterApiKey) }
     var nickname by remember(state.companionNickname) { mutableStateOf(state.companionNickname) }
     var checkInEnabled by remember(state.companionCheckInEnabled) { mutableStateOf(state.companionCheckInEnabled) }
     var slot1 by remember(state.checkInSlot1) { mutableStateOf(state.checkInSlot1) }
@@ -1826,7 +1907,7 @@ private fun GeneralSettingsSection(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "Free AI bina API key ke chalta hai (1 reply / 45s). Fast 0.5s chat ke liye Groq key aur full Vision + Web + Plugins ke liye Gemini key add karein. AI Council (Multi-AI) mode ya '/council' command se saare Gemini + Groq models ek hi chat mein aapas mein debate karke final solution dete hain — apni keys seedha Chat box mein bhi paste kar sakte hain.",
+                    text = "Reet = Gemini AI • Friday = Groq Fast AI • Jarvis = OpenRouter Free AI (Owner: ${state.companionNickname}). Jiska naam chat mein loge wahi bolega, 'All jawab do' par teeno jawab denge, aur 'Apas main discuss' par team baat karke final solution degi. Keys seedha Chat box mein bhi paste kar sakte hain.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1835,9 +1916,9 @@ private fun GeneralSettingsSection(
 
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Groq Fast AI Setup (Free Key)", fontWeight = FontWeight.SemiBold)
+                Text("Friday • Groq Fast AI Setup (Free Key)", fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "Free key console.groq.com se banayein — instant 0.5s replies bina cooldown ke chalenge.",
+                    text = "Free key console.groq.com se banayein — Friday instant 0.5s replies degi.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1884,7 +1965,64 @@ private fun GeneralSettingsSection(
                         accent = true,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Activate Groq Key", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Activate Friday (Groq)", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Jarvis • OpenRouter Free Setup", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "OpenRouter par bina card ke free API key (sk-or-v1-...) banayein — Jarvis ke liye :free models chalenge.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                WaterDropButton(
+                    onClick = { uriHandler.openUri(AppPreferences.OPENROUTER_API_KEY_URL) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Get Free OpenRouter Key", fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (option in AppPreferences.OPENROUTER_MODEL_CHOICES) {
+                        val active = state.openRouterModel == option.id
+                        WaterDropButton(
+                            onClick = { onSelectOpenRouterModel(option.id) },
+                            accent = active,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = option.label,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = openRouterKey,
+                    onValueChange = { openRouterKey = it },
+                    label = { Text("OpenRouter API Key (sk-or-v1-...)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                if (openRouterKey.isNotBlank() && openRouterKey.trim() != state.openRouterApiKey) {
+                    WaterDropButton(
+                        onClick = { onActivateOpenRouterKey(openRouterKey) },
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Activate Jarvis (OpenRouter)", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }

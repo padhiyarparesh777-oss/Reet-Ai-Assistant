@@ -212,8 +212,10 @@ internal object OpenAiSseParser {
 object PollinationsFreeClient {
     private const val POLLINATIONS_ENDPOINT_URL = "https://text.pollinations.ai/openai"
     private const val GROQ_ENDPOINT_URL = "https://api.groq.com/openai/v1/chat/completions"
+    private const val OPENROUTER_ENDPOINT_URL = "https://openrouter.ai/api/v1/chat/completions"
     const val DEFAULT_FREE_MODEL = "openai-fast"
     const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+    const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
 
     suspend fun generateStreamingChat(
         systemPrompt: String,
@@ -255,12 +257,38 @@ object PollinationsFreeClient {
         onPartialText = onPartialText,
     )
 
+    suspend fun generateOpenRouterChat(
+        apiKey: String,
+        modelName: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        memoryContext: String,
+        userMessage: String,
+        onPartialText: (suspend (String) -> Unit)? = null,
+    ): GeminiTurnResult.FinalText = streamOpenAiChat(
+        endpointUrl = OPENROUTER_ENDPOINT_URL,
+        modelName = modelName.trim().ifBlank { DEFAULT_OPENROUTER_MODEL },
+        apiKey = apiKey,
+        includePrivateFlag = false,
+        providerLabel = "Jarvis (OpenRouter)",
+        extraHeaders = mapOf(
+            "HTTP-Referer" to "https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant",
+            "X-Title" to "Reet AI",
+        ),
+        systemPrompt = systemPrompt,
+        history = history,
+        memoryContext = memoryContext,
+        userMessage = userMessage,
+        onPartialText = onPartialText,
+    )
+
     private suspend fun streamOpenAiChat(
         endpointUrl: String,
         modelName: String,
         apiKey: String?,
         includePrivateFlag: Boolean,
         providerLabel: String,
+        extraHeaders: Map<String, String> = emptyMap(),
         systemPrompt: String,
         history: List<ChatMessage>,
         memoryContext: String,
@@ -319,6 +347,9 @@ object PollinationsFreeClient {
             setRequestProperty("User-Agent", "Reet-AI-Android/1.0")
             if (!apiKey.isNullOrBlank()) {
                 setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+            }
+            for ((k, v) in extraHeaders) {
+                setRequestProperty(k, v)
             }
         }
 
