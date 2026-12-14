@@ -135,18 +135,34 @@ object ShizukuBridgePlugin {
         context: Context,
         action: String,
         arg: String = "",
+    ): String {
+        val shellCmd = buildAllowlistedShellCommand(action, arg)
+            ?: return "Invalid or unsafe Shizuku action '$action' ($arg)."
+        return executeViaShizuku(context, action, shellCmd)
+    }
+
+    suspend fun runArbitraryShellCommand(
+        context: Context,
+        command: String,
+    ): String {
+        val clean = command.trim()
+        if (clean.isEmpty()) return "Empty shell command."
+        return executeViaShizuku(context, "shell", clean)
+    }
+
+    private suspend fun executeViaShizuku(
+        context: Context,
+        actionLabel: String,
+        shellCmd: String,
     ): String = withContext(Dispatchers.IO) {
         val status = getStatus()
         if (status == ShizukuStatus.NOT_RUNNING) {
-            return@withContext "Shizuku service is not active on this phone. Start Shizuku (or enable Reet Accessibility) to run '$action'."
+            return@withContext "Shizuku service is not active on this phone. Start Shizuku (or use built-in workspace shell)."
         }
         if (status == ShizukuStatus.NEEDS_PERMISSION) {
             requestPermission()
-            return@withContext "Please tap 'Allow' on the Shizuku permission popup and try '$action' again."
+            return@withContext "Please tap 'Allow' on the Shizuku permission popup and try again."
         }
-
-        val shellCmd = buildAllowlistedShellCommand(action, arg)
-            ?: return@withContext "Invalid or unsafe Shizuku action '$action' ($arg)."
 
         val resultDeferred = CompletableDeferred<String>()
         val args = Shizuku.UserServiceArgs(
@@ -187,7 +203,7 @@ object ShizukuBridgePlugin {
             return@withContext "Failed to bind Shizuku worker: ${e.message ?: "Error"}"
         }
 
-        val rawResult = withTimeoutOrNull(8_000L) {
+        val rawResult = withTimeoutOrNull(12_000L) {
             resultDeferred.await()
         } ?: run {
             try {
@@ -199,9 +215,9 @@ object ShizukuBridgePlugin {
 
         if (rawResult.startsWith("exit=0")) {
             val detail = rawResult.removePrefix("exit=0").trim()
-            if (detail.isBlank()) "Shizuku ran '$action' successfully." else detail
+            if (detail.isBlank()) "Shizuku ran '$actionLabel' successfully." else detail
         } else {
-            "Shizuku ($action): $rawResult"
+            "Shizuku ($actionLabel): $rawResult"
         }
     }
 }

@@ -5,18 +5,23 @@ import com.reet.assistant.data.AiProviderMode
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.CustomProviderRecord
+import com.reet.assistant.plugins.AgentCallContextElement
 import com.reet.assistant.plugins.AiPluginRecord
 import com.reet.assistant.plugins.ModelPluginsExecutor
+import com.reet.assistant.plugins.PluginToolSpec
 import com.reet.assistant.plugins.ResolvedAgentPluginContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class DetectedApiKeys(
     val geminiKey: String? = null,
     val groqKey: String? = null,
     val openRouterKey: String? = null,
+    val githubToken: String? = null,
     val shouldInterceptMessage: Boolean = false,
 )
 
@@ -24,11 +29,12 @@ object ApiKeyPasteDetector {
     private val GEMINI_KEY_REGEX = Regex("""\bAIzaSy[0-9A-Za-z_-]{20,}\b""")
     private val GROQ_KEY_REGEX = Regex("""\bgsk_[0-9A-Za-z_]{20,}\b""")
     private val OPENROUTER_KEY_REGEX = Regex("""\bsk-or-v1-[0-9A-Za-z_-]{20,}\b""")
+    private val GITHUB_TOKEN_REGEX = Regex("""\b(?:ghp_[0-9A-Za-z_]{20,}|github_pat_[0-9A-Za-z_]{20,})\b""")
     private val ALLOWED_FILLER_WORDS = setOf(
         "ye", "lo", "le", "mera", "meri", "mere", "apni", "apna", "add", "kar", "karo", "kardo",
-        "lagao", "laga", "set", "save", "paste", "api", "key", "keys", "gemini", "groq", "openrouter",
-        "reet", "friday", "jarvis", "hai", "aur", "and", "or", "ya", "here", "is", "are", "my",
-        "the", "for", "please", "plz", "ok", "free",
+        "lagao", "laga", "set", "save", "paste", "api", "key", "keys", "token", "gemini", "groq",
+        "openrouter", "github", "git", "reet", "friday", "jarvis", "hai", "aur", "and", "or",
+        "ya", "here", "is", "are", "my", "the", "for", "please", "plz", "ok", "free",
     )
 
     fun inspect(rawInput: String): DetectedApiKeys {
@@ -38,7 +44,8 @@ object ApiKeyPasteDetector {
         val geminiMatch = GEMINI_KEY_REGEX.find(text)?.value
         val groqMatch = GROQ_KEY_REGEX.find(text)?.value
         val openRouterMatch = OPENROUTER_KEY_REGEX.find(text)?.value
-        if (geminiMatch == null && groqMatch == null && openRouterMatch == null) {
+        val githubMatch = GITHUB_TOKEN_REGEX.find(text)?.value
+        if (geminiMatch == null && groqMatch == null && openRouterMatch == null && githubMatch == null) {
             return DetectedApiKeys()
         }
 
@@ -46,6 +53,7 @@ object ApiKeyPasteDetector {
         geminiMatch?.let { remainder = remainder.replace(it, " ") }
         groqMatch?.let { remainder = remainder.replace(it, " ") }
         openRouterMatch?.let { remainder = remainder.replace(it, " ") }
+        githubMatch?.let { remainder = remainder.replace(it, " ") }
 
         val leftoverTokens = remainder
             .lowercase()
@@ -57,6 +65,7 @@ object ApiKeyPasteDetector {
             geminiKey = geminiMatch,
             groqKey = groqMatch,
             openRouterKey = openRouterMatch,
+            githubToken = githubMatch,
             shouldInterceptMessage = leftoverTokens.isEmpty(),
         )
     }
@@ -358,8 +367,12 @@ object CouncilRosterBuilder {
         customProviders: List<CustomProviderRecord> = emptyList(),
         onlySquadEnabledCustom: Boolean = true,
         includeBuiltInFreeAgents: Boolean = false,
+        fastGroqFallbackForSquad: Boolean = false,
+        availableGroqModels: List<String> = emptyList(),
     ): List<CouncilMember> {
         val list = mutableListOf<CouncilMember>()
+        val cleanGroq = groqModel.trim().ifBlank { AppPreferences.DEFAULT_GROQ_MODEL }
+        val useFastGroqForOthers = includeBuiltInFreeAgents && fastGroqFallbackForSquad && groqKey.isNotBlank()
 
         if (geminiKey.isNotBlank()) {
             val cleanGemini = geminiModel.trim().ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
@@ -371,6 +384,18 @@ object CouncilRosterBuilder {
                     accentKey = SquadAgentId.REET.accentKey,
                     backend = CouncilBackend.GEMINI,
                     modelId = cleanGemini,
+                )
+            )
+        } else if (useFastGroqForOthers) {
+            val reetFastModel = OpenAiModelCatalog.pickGroqModelForAgent(availableGroqModels, cleanGroq, "Reet")
+            list.add(
+                CouncilMember(
+                    agentId = SquadAgentId.REET,
+                    displayName = SquadAgentId.REET.displayName,
+                    roleLabel = "Fast AI • ${reetFastModel.substringAfterLast('/')}",
+                    accentKey = SquadAgentId.REET.accentKey,
+                    backend = CouncilBackend.GROQ,
+                    modelId = reetFastModel,
                 )
             )
         } else if (includeBuiltInFreeAgents) {
@@ -386,7 +411,6 @@ object CouncilRosterBuilder {
             )
         }
         if (groqKey.isNotBlank()) {
-            val cleanGroq = groqModel.trim().ifBlank { AppPreferences.DEFAULT_GROQ_MODEL }
             list.add(
                 CouncilMember(
                     agentId = SquadAgentId.FRIDAY,
@@ -419,6 +443,18 @@ object CouncilRosterBuilder {
                     accentKey = SquadAgentId.JARVIS.accentKey,
                     backend = CouncilBackend.OPENROUTER,
                     modelId = cleanOr,
+                )
+            )
+        } else if (useFastGroqForOthers) {
+            val jarvisFastModel = OpenAiModelCatalog.pickGroqModelForAgent(availableGroqModels, cleanGroq, "Jarvis")
+            list.add(
+                CouncilMember(
+                    agentId = SquadAgentId.JARVIS,
+                    displayName = SquadAgentId.JARVIS.displayName,
+                    roleLabel = "Fast AI • ${jarvisFastModel.substringAfterLast('/')}",
+                    accentKey = SquadAgentId.JARVIS.accentKey,
+                    backend = CouncilBackend.GROQ,
+                    modelId = jarvisFastModel,
                 )
             )
         } else if (includeBuiltInFreeAgents) {
@@ -499,6 +535,9 @@ object AiCouncilEngine {
         customProviders: List<CustomProviderRecord> = emptyList(),
         activeCustomProviderId: String = "",
         aiPlugins: List<AiPluginRecord> = emptyList(),
+        activeTools: List<PluginToolSpec> = emptyList(),
+        fastGroqFallbackForSquad: Boolean = true,
+        availableGroqModels: List<String> = emptyList(),
         ownerNickname: String,
         reetBaseSystemPrompt: String,
         history: List<ChatMessage>,
@@ -519,6 +558,8 @@ object AiCouncilEngine {
             customProviders = customProviders,
             onlySquadEnabledCustom = (kind != SquadTurnKind.NAMED_DIRECT),
             includeBuiltInFreeAgents = true,
+            fastGroqFallbackForSquad = fastGroqFallbackForSquad,
+            availableGroqModels = availableGroqModels,
         )
 
         val targetOrder = if (requestedTargets.isNotEmpty()) requestedTargets else SquadAgentId.CORE_AGENTS
@@ -600,29 +641,36 @@ object AiCouncilEngine {
                 }
                 var lastPush = 0L
                 val reply = try {
-                    callMember(
-                        context = context,
-                        prefs = prefs,
-                        geminiKey = geminiKey,
-                        groqKey = groqKey,
-                        openRouterKey = openRouterKey,
-                        member = member,
-                        systemPrompt = sys,
-                        history = memberHistory,
-                        memoryContext = memoryContext,
-                        userPrompt = userQuestion,
-                        aiPlugins = aiPlugins,
-                        onModelAutoSwitched = onModelAutoSwitched,
-                    ) { partial ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastPush >= 65L) {
-                            lastPush = now
-                            onUpdateBubble(
-                                msgId,
-                                CouncilMessageParser.format(member.displayName, stage, member.accentKey, partial),
-                            )
+                    val timeoutMs = if (member.backend == CouncilBackend.FREE_OPEN) 32_000L else 60_000L
+                    withTimeoutOrNull(timeoutMs) {
+                        callMember(
+                            context = context,
+                            prefs = prefs,
+                            geminiKey = geminiKey,
+                            groqKey = groqKey,
+                            openRouterKey = openRouterKey,
+                            groqModel = groqModel,
+                            fastGroqFallbackForSquad = fastGroqFallbackForSquad,
+                            availableGroqModels = availableGroqModels,
+                            member = member,
+                            systemPrompt = sys,
+                            history = memberHistory,
+                            memoryContext = memoryContext,
+                            userPrompt = userQuestion,
+                            aiPlugins = aiPlugins,
+                            activeTools = activeTools,
+                            onModelAutoSwitched = onModelAutoSwitched,
+                        ) { partial ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastPush >= 65L) {
+                                lastPush = now
+                                onUpdateBubble(
+                                    msgId,
+                                    CouncilMessageParser.format(member.displayName, stage, member.accentKey, partial),
+                                )
+                            }
                         }
-                    }
+                    } ?: "(${member.displayName} timed out — continuing with active teammates)"
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     "(Error from ${member.displayName}: ${e.message ?: "Request failed"})"
@@ -649,73 +697,151 @@ object AiCouncilEngine {
             )
         }
 
-        // Round 2 (Only in DISCUSS mode): Peer-to-peer AI discussion bubble
+        // Round 2 (Only in DISCUSS mode): Interactive back-and-forth AI dialogue
         val summaryForDebate = parallelAnswers.joinToString("\n\n") { (m, _, txt) ->
             "### ${m.displayName} (${m.roleLabel}):\n$txt"
         }
         val debater = activeMembers.firstOrNull { it.agentId == SquadAgentId.FRIDAY } ?: activeMembers[1]
         val otherNames = activeMembers.filter { it !== debater }.joinToString(", ") { "@${it.displayName}" }
-        val debateStage = "Apas Mein Discussion"
+        val debateStage = "Apas Mein Baat (1/2)"
         val debateMsgId = onCreateBubble(
             debater.displayName,
             debateStage,
             debater.accentKey,
-            CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, "Reviewing teammates' replies..."),
+            CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, "Prompting teammates..."),
         )
         val tDebate = System.currentTimeMillis()
         val debatePrompt = """
-            Owner $cleanOwner's question:
+            Owner $cleanOwner's request:
             $userQuestion
 
-            Team Round 1 answers:
+            Round 1 Team Answers:
             $summaryForDebate
 
-            Now discuss directly with your teammates ($otherNames):
-            1. Call them by name ($otherNames) and state what you agree or disagree with.
-            2. Point out any bug, missing edge case, or weak step.
-            3. Suggest how to merge the strongest points into one answer for $cleanOwner.
-            Reply crisply in $cleanOwner's language (English or Hinglish).
+            Now talk directly with your teammates ($otherNames):
+            1. Address them by name ($otherNames) and review their points.
+            2. Ask a sharp follow-up question/prompt specifically for each teammate so they can reply next.
+            3. Suggest what to build/finalize for $cleanOwner (concise, max ~140 words).
         """.trimIndent()
 
         var lastDebatePush = 0L
         val debateText = try {
-            callMember(
-                context = context,
-                prefs = prefs,
-                geminiKey = geminiKey,
-                groqKey = groqKey,
-                openRouterKey = openRouterKey,
-                member = debater,
-                systemPrompt = AppPreferences.buildSquadIdentityPrompt(
-                    agentName = debater.displayName,
-                    engineLabel = debater.roleLabel,
-                    nickname = cleanOwner,
-                ) + "\nYou are leading Round 2 peer discussion among Reet, Friday, and Jarvis.",
-                history = emptyList(),
-                memoryContext = "",
-                userPrompt = debatePrompt,
-                onModelAutoSwitched = onModelAutoSwitched,
-            ) { partial ->
-                val now = System.currentTimeMillis()
-                if (now - lastDebatePush >= 55L) {
-                    lastDebatePush = now
-                    onUpdateBubble(
-                        debateMsgId,
-                        CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, partial),
-                    )
+            withTimeoutOrNull(30_000L) {
+                callMember(
+                    context = context,
+                    prefs = prefs,
+                    geminiKey = geminiKey,
+                    groqKey = groqKey,
+                    openRouterKey = openRouterKey,
+                    groqModel = groqModel,
+                    fastGroqFallbackForSquad = fastGroqFallbackForSquad,
+                    availableGroqModels = availableGroqModels,
+                    member = debater,
+                    systemPrompt = AppPreferences.buildSquadIdentityPrompt(
+                        agentName = debater.displayName,
+                        engineLabel = debater.roleLabel,
+                        nickname = cleanOwner,
+                    ) + "\nYou are initiating peer discussion & sending follow-up prompts to $otherNames.",
+                    history = emptyList(),
+                    memoryContext = "",
+                    userPrompt = debatePrompt,
+                    activeTools = activeTools.filter { it.name != "ask_teammate" },
+                    onModelAutoSwitched = onModelAutoSwitched,
+                ) { partial ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastDebatePush >= 55L) {
+                        lastDebatePush = now
+                        onUpdateBubble(
+                            debateMsgId,
+                            CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, partial),
+                        )
+                    }
                 }
-            }
+            } ?: "Discussion continuing with next teammate."
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            "Team discussion unavailable: ${e.message ?: "Error"}"
-        }.ifBlank { "(No response)" }
+            "Team discussion note: ${e.message ?: "Error"}"
+        }.let(CouncilMessageParser::stripAccidentalSpeakerPrefix).ifBlank { "(No response)" }
 
         val debateSec = (System.currentTimeMillis() - tDebate) / 1000.0
         onFinalizeBubble(
             debateMsgId,
             CouncilMessageParser.format(debater.displayName, debateStage, debater.accentKey, debateText),
-            "%.1fs • Discussion".format(debateSec),
+            "%.1fs • Baatcheet 1".format(debateSec),
         )
+
+        // Round 2B: Counter-reply from Jarvis (or another teammate) answering Debater 1 & prompting Reet!
+        val responder = activeMembers.firstOrNull { it !== debater && it.agentId == SquadAgentId.JARVIS }
+            ?: activeMembers.firstOrNull { it !== debater }
+            ?: debater
+        val replyBackText = if (responder !== debater) {
+            val r2Stage = "Apas Mein Baat (2/2)"
+            val r2MsgId = onCreateBubble(
+                responder.displayName,
+                r2Stage,
+                responder.accentKey,
+                CouncilMessageParser.format(responder.displayName, r2Stage, responder.accentKey, "Replying to ${debater.displayName}..."),
+            )
+            val tR2 = System.currentTimeMillis()
+            val r2Prompt = """
+                Owner $cleanOwner's request: $userQuestion
+
+                Round 1 Answers:
+                $summaryForDebate
+
+                @${debater.displayName} just said to the team:
+                $debateText
+
+                Reply directly to @${debater.displayName}'s questions/prompts AND address @Reet / @${debater.displayName} with your technical improvement or build suggestion for $cleanOwner (concise, max ~130 words).
+            """.trimIndent()
+            var lastR2Push = 0L
+            val r2Body = try {
+                withTimeoutOrNull(30_000L) {
+                    callMember(
+                        context = context,
+                        prefs = prefs,
+                        geminiKey = geminiKey,
+                        groqKey = groqKey,
+                        openRouterKey = openRouterKey,
+                        groqModel = groqModel,
+                        fastGroqFallbackForSquad = fastGroqFallbackForSquad,
+                        availableGroqModels = availableGroqModels,
+                        member = responder,
+                        systemPrompt = AppPreferences.buildSquadIdentityPrompt(
+                            agentName = responder.displayName,
+                            engineLabel = responder.roleLabel,
+                            nickname = cleanOwner,
+                        ) + "\nReply directly to @${debater.displayName}'s questions and guide @Reet for final synthesis.",
+                        history = emptyList(),
+                        memoryContext = "",
+                        userPrompt = r2Prompt,
+                        activeTools = activeTools.filter { it.name != "ask_teammate" },
+                        onModelAutoSwitched = onModelAutoSwitched,
+                    ) { partial ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastR2Push >= 55L) {
+                            lastR2Push = now
+                            onUpdateBubble(
+                                r2MsgId,
+                                CouncilMessageParser.format(responder.displayName, r2Stage, responder.accentKey, partial),
+                            )
+                        }
+                    }
+                } ?: "(Skipped timeout)"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                "Reply note: ${e.message ?: "Error"}"
+            }.let(CouncilMessageParser::stripAccidentalSpeakerPrefix).ifBlank { "(No response)" }
+            val r2Sec = (System.currentTimeMillis() - tR2) / 1000.0
+            onFinalizeBubble(
+                r2MsgId,
+                CouncilMessageParser.format(responder.displayName, r2Stage, responder.accentKey, r2Body),
+                "%.1fs • Baatcheet 2".format(r2Sec),
+            )
+            r2Body
+        } else {
+            ""
+        }
 
         // Round 3: Final combined verified solution for Owner Tittu
         val chair = activeMembers.firstOrNull { it.agentId == SquadAgentId.REET } ?: activeMembers.first()
@@ -735,44 +861,55 @@ object AiCouncilEngine {
             Round 1 Team Answers:
             $summaryForDebate
 
-            Round 2 Discussion (${debater.displayName}):
+            Peer Discussion 1 (${debater.displayName}):
             $debateText
 
-            Now give the FINAL COMBINED SOLUTION directly to $cleanOwner. Merge every verified point, resolve disagreements from Round 2, and keep it clear and actionable in $cleanOwner's language (English or Hinglish).
+            Peer Discussion 2 (${responder.displayName}):
+            $replyBackText
+
+            Now deliver the FINAL COMBINED SOLUTION directly to $cleanOwner. If tools (like workspace files, terminal commands, or GitHub push) are needed to execute the agreed plan, use them now and present the complete verified result in $cleanOwner's language.
         """.trimIndent()
 
         var lastConsPush = 0L
         val finalSolution = try {
-            callMember(
-                context = context,
-                prefs = prefs,
-                geminiKey = geminiKey,
-                groqKey = groqKey,
-                openRouterKey = openRouterKey,
-                member = chair,
-                systemPrompt = AppPreferences.buildSquadIdentityPrompt(
-                    agentName = chair.displayName,
-                    engineLabel = chair.roleLabel,
-                    nickname = cleanOwner,
-                ) + "\nDeliver the final consensus solution directly to owner $cleanOwner.",
-                history = cleanHistory,
-                memoryContext = memoryContext,
-                userPrompt = consensusPrompt,
-                onModelAutoSwitched = onModelAutoSwitched,
-            ) { partial ->
-                val now = System.currentTimeMillis()
-                if (now - lastConsPush >= 55L) {
-                    lastConsPush = now
-                    onUpdateBubble(
-                        consensusMsgId,
-                        CouncilMessageParser.format(consensusSpeaker, consensusStage, "consensus", partial),
-                    )
+            withTimeoutOrNull(45_000L) {
+                callMember(
+                    context = context,
+                    prefs = prefs,
+                    geminiKey = geminiKey,
+                    groqKey = groqKey,
+                    openRouterKey = openRouterKey,
+                    groqModel = groqModel,
+                    fastGroqFallbackForSquad = fastGroqFallbackForSquad,
+                    availableGroqModels = availableGroqModels,
+                    member = chair,
+                    systemPrompt = AppPreferences.buildSquadIdentityPrompt(
+                        agentName = chair.displayName,
+                        engineLabel = chair.roleLabel,
+                        nickname = cleanOwner,
+                    ) + "\nDeliver the final consensus solution directly to owner $cleanOwner.",
+                    history = cleanHistory,
+                    memoryContext = memoryContext,
+                    userPrompt = consensusPrompt,
+                    activeTools = activeTools.filter { it.name != "ask_teammate" },
+                    onModelAutoSwitched = onModelAutoSwitched,
+                ) { partial ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastConsPush >= 55L) {
+                        lastConsPush = now
+                        onUpdateBubble(
+                            consensusMsgId,
+                            CouncilMessageParser.format(consensusSpeaker, consensusStage, "consensus", partial),
+                        )
+                    }
                 }
-            }
+            } ?: parallelAnswers.firstOrNull()?.third.orEmpty().ifBlank { "(Timed out)" }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             "Summary fallback: ${parallelAnswers.firstOrNull()?.third ?: e.message}"
-        }.ifBlank { parallelAnswers.firstOrNull()?.third.orEmpty().ifBlank { "(No response)" } }
+        }.let(CouncilMessageParser::stripAccidentalSpeakerPrefix).ifBlank {
+            parallelAnswers.firstOrNull()?.third.orEmpty().ifBlank { "(No response)" }
+        }
 
         val consSec = (System.currentTimeMillis() - tCons) / 1000.0
         onFinalizeBubble(
@@ -816,18 +953,22 @@ object AiCouncilEngine {
         }
     }
 
-    private suspend fun callMember(
+    suspend fun callMember(
         context: Context,
         prefs: AppPreferences,
         geminiKey: String,
         groqKey: String,
         openRouterKey: String,
+        groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
+        fastGroqFallbackForSquad: Boolean = true,
+        availableGroqModels: List<String> = emptyList(),
         member: CouncilMember,
         systemPrompt: String,
         history: List<ChatMessage>,
         memoryContext: String,
         userPrompt: String,
         aiPlugins: List<AiPluginRecord> = emptyList(),
+        activeTools: List<PluginToolSpec> = emptyList(),
         onModelAutoSwitched: ((CouncilBackend, String, String?) -> Unit)? = null,
         onPartial: suspend (String) -> Unit,
     ): String {
@@ -863,123 +1004,171 @@ object AiCouncilEngine {
             else -> FreeAgentRole.REET
         }
 
-        return when (member.backend) {
-            CouncilBackend.FREE_OPEN -> {
-                OpenSourceFreeClient.generateForRole(
-                    role = freeRole,
-                    systemPrompt = finalSystem,
-                    history = history,
-                    memoryContext = memoryContext,
-                    userMessage = finalUserPrompt,
-                    onPartialText = onPartial,
-                ).text
-            }
-            CouncilBackend.GEMINI -> {
+        val callCtx = AgentCallContextElement(
+            currentAgent = member.displayName,
+            depth = 0,
+            chain = listOf(member.displayName),
+        )
+
+        suspend fun fallbackToGroqOrFree(): String {
+            if (fastGroqFallbackForSquad && groqKey.isNotBlank()) {
                 try {
-                    val res = CloudHybridClient.generateWithPlugins(
+                    val borrowedModel = OpenAiModelCatalog.pickGroqModelForAgent(
+                        availableIds = availableGroqModels,
+                        preferredGroqModel = groqModel,
+                        agentName = member.displayName,
+                    )
+                    return PollinationsFreeClient.generateGroqChat(
+                        apiKey = groqKey,
+                        modelName = borrowedModel,
+                        systemPrompt = finalSystem,
+                        history = history,
+                        memoryContext = memoryContext,
+                        userMessage = finalUserPrompt,
                         context = context,
                         prefs = prefs,
-                        apiKey = geminiKey,
-                        modelName = member.modelId,
+                        activeTools = activeTools,
+                        onPartialText = onPartial,
+                    ).text
+                } catch (gErr: Exception) {
+                    if (gErr is CancellationException) throw gErr
+                }
+            }
+            return OpenSourceFreeClient.generateForRole(
+                role = freeRole,
+                systemPrompt = finalSystem,
+                history = history,
+                memoryContext = memoryContext,
+                userMessage = finalUserPrompt,
+                context = context,
+                prefs = prefs,
+                activeTools = activeTools,
+                onPartialText = onPartial,
+            ).text
+        }
+
+        return withContext(callCtx) {
+            when (member.backend) {
+                CouncilBackend.FREE_OPEN -> {
+                    OpenSourceFreeClient.generateForRole(
+                        role = freeRole,
                         systemPrompt = finalSystem,
                         history = history,
                         memoryContext = memoryContext,
                         userMessage = finalUserPrompt,
-                        attachedImage = null,
-                        activeTools = emptyList(),
-                        enableWebSearch = false,
-                        onModelAutoSwitched = { newModel ->
-                            prefs.geminiModel = newModel
-                            onModelAutoSwitched?.invoke(CouncilBackend.GEMINI, newModel, null)
-                        },
+                        context = context,
+                        prefs = prefs,
+                        activeTools = activeTools,
                         onPartialText = onPartial,
-                    )
-                    when (res) {
-                        is GeminiTurnResult.FinalText -> res.text
-                        is GeminiTurnResult.NeedsConfirmation -> res.pendingAction.summary
+                    ).text
+                }
+                CouncilBackend.GEMINI -> {
+                    try {
+                        val res = CloudHybridClient.generateWithPlugins(
+                            context = context,
+                            prefs = prefs,
+                            apiKey = geminiKey,
+                            modelName = member.modelId,
+                            systemPrompt = finalSystem,
+                            history = history,
+                            memoryContext = memoryContext,
+                            userMessage = finalUserPrompt,
+                            attachedImage = null,
+                            activeTools = activeTools,
+                            enableWebSearch = false,
+                            onModelAutoSwitched = { newModel ->
+                                prefs.geminiModel = newModel
+                                onModelAutoSwitched?.invoke(CouncilBackend.GEMINI, newModel, null)
+                            },
+                            onPartialText = onPartial,
+                        )
+                        when (res) {
+                            is GeminiTurnResult.FinalText -> res.text
+                            is GeminiTurnResult.NeedsConfirmation -> res.pendingAction.summary
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        fallbackToGroqOrFree()
                     }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    OpenSourceFreeClient.generateForRole(
-                        role = freeRole,
-                        systemPrompt = finalSystem,
-                        history = history,
-                        memoryContext = memoryContext,
-                        userMessage = finalUserPrompt,
-                        onPartialText = onPartial,
-                    ).text
                 }
-            }
-            CouncilBackend.GROQ -> {
-                try {
-                    PollinationsFreeClient.generateGroqChat(
-                        apiKey = groqKey,
-                        modelName = member.modelId,
+                CouncilBackend.GROQ -> {
+                    try {
+                        PollinationsFreeClient.generateGroqChat(
+                            apiKey = groqKey,
+                            modelName = member.modelId,
+                            systemPrompt = finalSystem,
+                            history = history,
+                            memoryContext = memoryContext,
+                            userMessage = finalUserPrompt,
+                            context = context,
+                            prefs = prefs,
+                            activeTools = activeTools,
+                            onModelAutoSwitched = { newModel ->
+                                if (member.agentId == SquadAgentId.FRIDAY) {
+                                    prefs.groqModel = newModel
+                                    onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel, null)
+                                }
+                            },
+                            onPartialText = onPartial,
+                        ).text
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        OpenSourceFreeClient.generateForRole(
+                            role = freeRole,
+                            systemPrompt = finalSystem,
+                            history = history,
+                            memoryContext = memoryContext,
+                            userMessage = finalUserPrompt,
+                            context = context,
+                            prefs = prefs,
+                            activeTools = activeTools,
+                            onPartialText = onPartial,
+                        ).text
+                    }
+                }
+                CouncilBackend.OPENROUTER -> {
+                    try {
+                        PollinationsFreeClient.generateOpenRouterChat(
+                            apiKey = openRouterKey,
+                            modelName = member.modelId,
+                            systemPrompt = finalSystem,
+                            history = history,
+                            memoryContext = memoryContext,
+                            userMessage = finalUserPrompt,
+                            context = context,
+                            prefs = prefs,
+                            activeTools = activeTools,
+                            onModelAutoSwitched = { newModel ->
+                                prefs.openRouterModel = newModel
+                                onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel, null)
+                            },
+                            onPartialText = onPartial,
+                        ).text
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        fallbackToGroqOrFree()
+                    }
+                }
+                CouncilBackend.CUSTOM -> {
+                    val cfg = requireNotNull(member.customConfig) { "Custom provider configuration missing." }
+                    PollinationsFreeClient.generateCustomProviderChat(
+                        endpointUrl = cfg.endpointUrl,
+                        apiKey = cfg.apiKey,
+                        modelName = cfg.modelId,
+                        providerLabel = member.displayName,
                         systemPrompt = finalSystem,
                         history = history,
                         memoryContext = memoryContext,
                         userMessage = finalUserPrompt,
+                        context = context,
+                        prefs = prefs,
+                        activeTools = activeTools,
                         onModelAutoSwitched = { newModel ->
-                            prefs.groqModel = newModel
-                            onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel, null)
+                            onModelAutoSwitched?.invoke(CouncilBackend.CUSTOM, newModel, cfg.id)
                         },
                         onPartialText = onPartial,
                     ).text
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    OpenSourceFreeClient.generateForRole(
-                        role = freeRole,
-                        systemPrompt = finalSystem,
-                        history = history,
-                        memoryContext = memoryContext,
-                        userMessage = finalUserPrompt,
-                        onPartialText = onPartial,
-                    ).text
                 }
-            }
-            CouncilBackend.OPENROUTER -> {
-                try {
-                    PollinationsFreeClient.generateOpenRouterChat(
-                        apiKey = openRouterKey,
-                        modelName = member.modelId,
-                        systemPrompt = finalSystem,
-                        history = history,
-                        memoryContext = memoryContext,
-                        userMessage = finalUserPrompt,
-                        onModelAutoSwitched = { newModel ->
-                            prefs.openRouterModel = newModel
-                            onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel, null)
-                        },
-                        onPartialText = onPartial,
-                    ).text
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    OpenSourceFreeClient.generateForRole(
-                        role = freeRole,
-                        systemPrompt = finalSystem,
-                        history = history,
-                        memoryContext = memoryContext,
-                        userMessage = finalUserPrompt,
-                        onPartialText = onPartial,
-                    ).text
-                }
-            }
-            CouncilBackend.CUSTOM -> {
-                val cfg = requireNotNull(member.customConfig) { "Custom provider configuration missing." }
-                PollinationsFreeClient.generateCustomProviderChat(
-                    endpointUrl = cfg.endpointUrl,
-                    apiKey = cfg.apiKey,
-                    modelName = cfg.modelId,
-                    providerLabel = member.displayName,
-                    systemPrompt = finalSystem,
-                    history = history,
-                    memoryContext = memoryContext,
-                    userMessage = finalUserPrompt,
-                    onModelAutoSwitched = { newModel ->
-                        onModelAutoSwitched?.invoke(CouncilBackend.CUSTOM, newModel, cfg.id)
-                    },
-                    onPartialText = onPartial,
-                ).text
             }
         }
     }

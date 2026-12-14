@@ -20,14 +20,22 @@ import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.SquadRequestRouter
 import com.reet.assistant.engine.SquadTurnKind
 import com.reet.assistant.plugins.AiPluginRecord
+import com.reet.assistant.plugins.AppPreviewTagParser
+import com.reet.assistant.plugins.GitHubPlugin
+import com.reet.assistant.plugins.InterAiAgentBus
 import com.reet.assistant.plugins.LocalSkillRouter
 import com.reet.assistant.plugins.ModelPluginsRouter
+import com.reet.assistant.plugins.PluginRegistry
 import com.reet.assistant.plugins.PreInstalledPluginsCatalog
+import com.reet.assistant.plugins.UniversalToolCallParser
+import com.reet.assistant.plugins.WorkspacePathHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class AiCouncilTest {
     @Test
@@ -483,5 +491,93 @@ class AiCouncilTest {
             "(Teammate Reet wrote earlier — NOT you): Flashlight ON.",
             CouncilMessageParser.formatForViewerHistory(reetBubble, "Friday"),
         )
+    }
+
+    @Test
+    fun validatesFastGroqSquadAssignmentTerminalWorkspaceGitHubAndAgentTools() {
+        // 1. GitHub token paste detection
+        val ghPaste = ApiKeyPasteDetector.inspect("github token ghp_DemoGitHubToken123456789012345")
+        assertEquals("ghp_DemoGitHubToken123456789012345", ghPaste.githubToken)
+        assertTrue(ghPaste.shouldInterceptMessage)
+        assertEquals(
+            "owner/my-repo",
+            GitHubPlugin.normalizeRepoSlug("https://github.com/owner/my-repo.git"),
+        )
+
+        // 2. Distinct fast Groq models per agent when Groq key exists
+        val groqPool = listOf(
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-20b",
+            "llama-3.1-8b-instant",
+        )
+        val reetGroq = OpenAiModelCatalog.pickGroqModelForAgent(groqPool, "llama-3.3-70b-versatile", "Reet")
+        val jarvisGroq = OpenAiModelCatalog.pickGroqModelForAgent(groqPool, "llama-3.3-70b-versatile", "Jarvis")
+        assertNotEquals("llama-3.3-70b-versatile", reetGroq)
+        assertNotEquals("llama-3.3-70b-versatile", jarvisGroq)
+        assertNotEquals(reetGroq, jarvisGroq)
+
+        val fastGroqSquad = CouncilRosterBuilder.buildMembers(
+            geminiKey = "",
+            geminiModel = AppPreferences.DEFAULT_GEMINI_MODEL,
+            groqKey = "gsk_FakeKey123456789012345678",
+            groqModel = "llama-3.3-70b-versatile",
+            openRouterKey = "",
+            includeBuiltInFreeAgents = true,
+            fastGroqFallbackForSquad = true,
+            availableGroqModels = groqPool,
+        )
+        assertEquals(3, fastGroqSquad.size)
+        assertEquals(CouncilBackend.GROQ, fastGroqSquad[0].backend)
+        assertEquals(CouncilBackend.GROQ, fastGroqSquad[1].backend)
+        assertEquals(CouncilBackend.GROQ, fastGroqSquad[2].backend)
+
+        // 3. Universal text tool-call extraction & stripping (supports nested JSON braces)
+        val rawModelOut = """
+            Creating app now...
+            [TOOL_CALL:ws_write_file|{"path":"index.html","content":"<style>body{color:#fff;}</style><h1>Hi</h1>"}]
+            Done!
+        """.trimIndent()
+        val parsedCalls = UniversalToolCallParser.extractToolCalls(rawModelOut)
+        assertEquals(1, parsedCalls.size)
+        assertEquals("ws_write_file", parsedCalls[0].toolName)
+        assertEquals("index.html", parsedCalls[0].args["path"])
+        assertEquals("<style>body{color:#fff;}</style><h1>Hi</h1>", parsedCalls[0].args["content"])
+        assertEquals("Creating app now...\n\nDone!", UniversalToolCallParser.stripToolCalls(rawModelOut))
+
+        // 4. OpenAI delta tool_calls chunk parsing
+        val sseDelta = """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"ws_run_terminal","arguments":"{\"command\":\"ls\"}"}}]}}]}"""
+        val parsedDelta = OpenAiSseParser.parseDeltaLine(sseDelta)
+        assertEquals(1, parsedDelta.toolChunks.size)
+        assertEquals("call_1", parsedDelta.toolChunks[0].id)
+        assertEquals("ws_run_terminal", parsedDelta.toolChunks[0].nameDelta)
+
+        // 5. App preview tag & workspace traversal guard
+        val taggedApp = "Built cleanly.\n${AppPreviewTagParser.formatTag("calc app!", "dist/index.html", "Calc Pro")}"
+        val appParsed = AppPreviewTagParser.parse(taggedApp)
+        assertEquals("Built cleanly.", appParsed.textWithoutTags)
+        assertEquals("calc-app", appParsed.preview?.workspace)
+        assertEquals("dist/index.html", appParsed.preview?.entryFile)
+        assertEquals("Calc Pro", appParsed.preview?.title)
+
+        val wsDir = File(System.getProperty("java.io.tmpdir"), "reet_ws_test")
+        val inside = WorkspacePathHelper.resolveSafePath(wsDir, "sub/app.js")
+        assertTrue(inside.path.contains("sub"))
+        var blockedEscape = false
+        try {
+            WorkspacePathHelper.resolveSafePath(wsDir, "../../etc/passwd")
+        } catch (_: SecurityException) {
+            blockedEscape = true
+        }
+        assertTrue(blockedEscape)
+
+        // 6. Inter-AI collaboration cycle/depth protection & workspace tool registration
+        assertTrue(InterAiAgentBus.canDelegate(listOf("Reet"), "Jarvis", depth = 0))
+        assertFalse(InterAiAgentBus.canDelegate(listOf("Reet", "Friday"), "Reet", depth = 1))
+        assertFalse(InterAiAgentBus.canDelegate(listOf("Reet", "Friday"), "Jarvis", depth = 2))
+        assertTrue(PluginRegistry.findSpec("ask_teammate") != null)
+        assertTrue(PluginRegistry.findSpec("ws_run_terminal") != null)
+        assertTrue(PluginRegistry.findSpec("github_push_workspace") != null)
     }
 }

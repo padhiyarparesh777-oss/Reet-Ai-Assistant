@@ -356,6 +356,29 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ENABLE_UTILITIES_PLUGIN, true)
         set(value) = prefs.edit().putBoolean(KEY_ENABLE_UTILITIES_PLUGIN, value).apply()
 
+    var enableWorkspacePlugin: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_WORKSPACE_PLUGIN, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_WORKSPACE_PLUGIN, value).apply()
+
+    var fastGroqFallbackForSquad: Boolean
+        get() = prefs.getBoolean(KEY_FAST_GROQ_SQUAD_FALLBACK, true)
+        set(value) = prefs.edit().putBoolean(KEY_FAST_GROQ_SQUAD_FALLBACK, value).apply()
+
+    var githubToken: String
+        get() = prefs.getString(KEY_GITHUB_TOKEN, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_GITHUB_TOKEN, value.trim()).apply()
+
+    var githubDefaultRepo: String
+        get() = prefs.getString(KEY_GITHUB_DEFAULT_REPO, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_GITHUB_DEFAULT_REPO, value.trim()).apply()
+
+    var activeWorkspaceName: String
+        get() = prefs.getString(KEY_ACTIVE_WORKSPACE_NAME, "default")
+            ?.trim()
+            ?.ifBlank { "default" }
+            ?: "default"
+        set(value) = prefs.edit().putString(KEY_ACTIVE_WORKSPACE_NAME, value.trim().ifBlank { "default" }).apply()
+
     var mcpServerEnabled: Boolean
         get() = prefs.getBoolean(KEY_MCP_SERVER_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_MCP_SERVER_ENABLED, value).apply()
@@ -408,6 +431,11 @@ class AppPreferences(context: Context) {
         private const val KEY_DEFAULT_CITY = "default_city"
         private const val KEY_ENABLE_SCREEN_CONTROL_PLUGIN = "enable_screen_control_plugin"
         private const val KEY_ENABLE_UTILITIES_PLUGIN = "enable_utilities_plugin"
+        private const val KEY_ENABLE_WORKSPACE_PLUGIN = "enable_workspace_plugin"
+        private const val KEY_FAST_GROQ_SQUAD_FALLBACK = "fast_groq_squad_fallback"
+        private const val KEY_GITHUB_TOKEN = "github_token"
+        private const val KEY_GITHUB_DEFAULT_REPO = "github_default_repo"
+        private const val KEY_ACTIVE_WORKSPACE_NAME = "active_workspace_name"
         private const val KEY_MCP_SERVER_ENABLED = "mcp_server_enabled"
         private const val KEY_MCP_SERVER_PORT = "mcp_server_port"
         private const val KEY_MCP_ALLOW_LAN = "mcp_allow_lan"

@@ -3,6 +3,9 @@ package com.reet.assistant.plugins
 import android.content.Context
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.ReetDatabase
+import kotlinx.coroutines.currentCoroutineContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class ToolParamSpec(
     val name: String,
@@ -457,12 +460,189 @@ object PluginRegistry {
         ),
     )
 
+    val WORKSPACE_GITHUB_TOOLS = listOf(
+        PluginToolSpec(
+            name = "ws_run_terminal",
+            category = "workspace",
+            description = "Run a shell/terminal command in the in-app project workspace (ls, mkdir, cat, grep, sh, preview, files, or 'shizuku <cmd>'). Returns stdout/stderr and logs to the Terminal tab.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("command", "STRING", "Shell command to execute"),
+                ToolParamSpec("workspace", "STRING", "Workspace folder name (default uses active workspace)", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "ws_list_files",
+            category = "workspace",
+            description = "List all files and folders in the in-app project workspace.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("workspace", "STRING", "Workspace name", required = false),
+                ToolParamSpec("sub_dir", "STRING", "Optional relative subdirectory", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "ws_read_file",
+            category = "workspace",
+            description = "Read lines from a file inside the project workspace.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("path", "STRING", "Relative file path inside workspace e.g. index.html"),
+                ToolParamSpec("workspace", "STRING", "Workspace name", required = false),
+                ToolParamSpec("start_line", "INTEGER", "1-based start line", required = false),
+                ToolParamSpec("end_line", "INTEGER", "1-based end line", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "ws_write_file",
+            category = "workspace",
+            description = "Create or overwrite a file in the project workspace (use this to build HTML/CSS/JS mini-apps, scripts, or project files).",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("path", "STRING", "Relative file path e.g. calculator/index.html or index.html"),
+                ToolParamSpec("content", "STRING", "Complete file contents"),
+                ToolParamSpec("workspace", "STRING", "Workspace name", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "ws_edit_file",
+            category = "workspace",
+            description = "Replace an exact target snippet inside an existing workspace file.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("path", "STRING", "Relative file path"),
+                ToolParamSpec("target", "STRING", "Exact existing text to replace"),
+                ToolParamSpec("replacement", "STRING", "New replacement text"),
+                ToolParamSpec("workspace", "STRING", "Workspace name", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "ws_grep",
+            category = "workspace",
+            description = "Search text across files in the project workspace.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("query", "STRING", "Text pattern to search"),
+                ToolParamSpec("workspace", "STRING", "Workspace name", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "ws_preview_app",
+            category = "workspace",
+            description = "Launch an in-app live WebView card for an HTML app built in the workspace so the user can open and interact with it immediately.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("workspace", "STRING", "Workspace name", required = false),
+                ToolParamSpec("entry_file", "STRING", "Entry HTML path e.g. index.html", required = false),
+                ToolParamSpec("title", "STRING", "App title shown in chat", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "github_list_repos",
+            category = "github",
+            description = "List the user's GitHub repositories.",
+            requiresConfirmation = false,
+            params = listOf(ToolParamSpec("limit", "INTEGER", "Max repos to list (default 12)", required = false)),
+        ),
+        PluginToolSpec(
+            name = "github_create_repo",
+            category = "github",
+            description = "Create a new GitHub repository on the user's account.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("name", "STRING", "New repository name"),
+                ToolParamSpec("description", "STRING", "Optional description", required = false),
+                ToolParamSpec("private", "BOOLEAN", "true for private repo", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "github_read_file",
+            category = "github",
+            description = "Read a file or directory listing from a GitHub repository.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("repo", "STRING", "owner/repo slug (optional if Default Repo saved)", required = false),
+                ToolParamSpec("path", "STRING", "File or folder path inside repo", required = false),
+                ToolParamSpec("branch", "STRING", "Branch name", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "github_push_file",
+            category = "github",
+            description = "Create or update a file directly in a GitHub repository commit.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("path", "STRING", "File path in repo e.g. index.html or README.md"),
+                ToolParamSpec("content", "STRING", "Full text content to commit"),
+                ToolParamSpec("repo", "STRING", "owner/repo slug (optional if Default Repo saved)", required = false),
+                ToolParamSpec("message", "STRING", "Git commit message", required = false),
+                ToolParamSpec("branch", "STRING", "Branch name (default main)", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "github_push_workspace",
+            category = "github",
+            description = "Push all files from the local in-app workspace directly to a GitHub repository.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("repo", "STRING", "owner/repo slug (optional if Default Repo saved)", required = false),
+                ToolParamSpec("workspace", "STRING", "Workspace folder name", required = false),
+                ToolParamSpec("message", "STRING", "Commit message", required = false),
+                ToolParamSpec("branch", "STRING", "Target branch (default main)", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "github_list_issues",
+            category = "github",
+            description = "List open issues in a GitHub repository.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("repo", "STRING", "owner/repo slug", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "github_create_issue",
+            category = "github",
+            description = "Create an issue on a GitHub repository.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("title", "STRING", "Issue title"),
+                ToolParamSpec("body", "STRING", "Issue details", required = false),
+                ToolParamSpec("repo", "STRING", "owner/repo slug", required = false),
+            ),
+        ),
+        PluginToolSpec(
+            name = "github_workflow_runs",
+            category = "github",
+            description = "Check recent GitHub Actions workflow runs and build statuses for a repository.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("repo", "STRING", "owner/repo slug", required = false),
+            ),
+        ),
+    )
+
+    val AGENT_COLLAB_TOOLS = listOf(
+        PluginToolSpec(
+            name = "ask_teammate",
+            category = "collaboration",
+            description = "Send a direct prompt/question to another AI teammate (Reet, Friday, or Jarvis) inside this chat to brainstorm, review code, run tasks together, or collaborate and get their reply.",
+            requiresConfirmation = false,
+            params = listOf(
+                ToolParamSpec("teammate", "STRING", "Target AI teammate: Reet, Friday, or Jarvis"),
+                ToolParamSpec("prompt", "STRING", "Exact question or task prompt for that AI"),
+            ),
+        ),
+    )
+
     fun activeTools(
         enablePhone: Boolean,
         enableInstagram: Boolean,
         enableProductivity: Boolean = false,
         enableScreenControl: Boolean = false,
         enableUtilities: Boolean = false,
+        enableWorkspace: Boolean = true,
+        includeAgentCollab: Boolean = false,
     ): List<PluginToolSpec> {
         val list = mutableListOf<PluginToolSpec>()
         if (enablePhone) list.addAll(PHONE_TOOLS)
@@ -470,6 +650,8 @@ object PluginRegistry {
         if (enableProductivity) list.addAll(PRODUCTIVITY_TOOLS)
         if (enableScreenControl) list.addAll(SCREEN_CONTROL_TOOLS)
         if (enableUtilities) list.addAll(UTILITY_TOOLS)
+        if (enableWorkspace) list.addAll(WORKSPACE_GITHUB_TOOLS)
+        if (includeAgentCollab) list.addAll(AGENT_COLLAB_TOOLS)
         return list
     }
 
@@ -480,6 +662,8 @@ object PluginRegistry {
         enableProductivity: Boolean = false,
         enableScreenControl: Boolean = false,
         enableUtilities: Boolean = false,
+        enableWorkspace: Boolean = true,
+        includeAgentCollab: Boolean = true,
     ): List<PluginToolSpec> {
         val list = activeTools(
             enablePhone = enablePhone,
@@ -487,6 +671,8 @@ object PluginRegistry {
             enableProductivity = enableProductivity,
             enableScreenControl = enableScreenControl,
             enableUtilities = enableUtilities,
+            enableWorkspace = enableWorkspace,
+            includeAgentCollab = includeAgentCollab,
         ).toMutableList()
 
         val servers = runCatching {
@@ -518,8 +704,66 @@ object PluginRegistry {
     }
 
     fun findSpec(toolName: String): PluginToolSpec? {
-        return (PHONE_TOOLS + INSTAGRAM_TOOLS + PRODUCTIVITY_TOOLS + SCREEN_CONTROL_TOOLS + UTILITY_TOOLS)
-            .firstOrNull { it.name == toolName }
+        return (
+            PHONE_TOOLS + INSTAGRAM_TOOLS + PRODUCTIVITY_TOOLS + SCREEN_CONTROL_TOOLS +
+                UTILITY_TOOLS + WORKSPACE_GITHUB_TOOLS + AGENT_COLLAB_TOOLS
+            ).firstOrNull { it.name == toolName }
+    }
+
+    fun toOpenAiToolsJsonArray(tools: List<PluginToolSpec>): JSONArray {
+        val arr = JSONArray()
+        for (spec in tools) {
+            val props = JSONObject()
+            val req = JSONArray()
+            for (p in spec.params) {
+                val jsonType = when (p.type.uppercase()) {
+                    "INTEGER" -> "integer"
+                    "NUMBER" -> "number"
+                    "BOOLEAN" -> "boolean"
+                    else -> "string"
+                }
+                props.put(
+                    p.name,
+                    JSONObject()
+                        .put("type", jsonType)
+                        .put("description", p.description),
+                )
+                if (p.required) req.put(p.name)
+            }
+            arr.put(
+                JSONObject()
+                    .put("type", "function")
+                    .put(
+                        "function",
+                        JSONObject()
+                            .put("name", spec.name)
+                            .put("description", spec.description)
+                            .put(
+                                "parameters",
+                                JSONObject()
+                                    .put("type", "object")
+                                    .put("properties", props)
+                                    .put("required", req),
+                            ),
+                    ),
+            )
+        }
+        return arr
+    }
+
+    fun buildTextToolInstruction(tools: List<PluginToolSpec>): String {
+        if (tools.isEmpty()) return ""
+        val keyTools = tools.filter {
+            it.name == "ask_teammate" || it.category == "workspace" || it.category == "github" || it.category == "mcp"
+        }.take(24)
+        if (keyTools.isEmpty()) return ""
+        val summary = keyTools.joinToString("\n") { t ->
+            val pNames = t.params.joinToString(",") { it.name }
+            "- ${t.name}($pNames): ${t.description}"
+        }
+        return "\nAVAILABLE AGENT TOOLS (use ONLY when user asks to run terminal commands, build/edit files/apps, preview apps, push/read GitHub, call MCP, or ask a teammate):\n" +
+            "$summary\n" +
+            "To invoke a tool cleanly, output ONLY: [TOOL_CALL:tool_name|{\"param\":\"value\"}]"
     }
 
     fun buildActionSummary(toolName: String, args: Map<String, String>): String {
@@ -718,6 +962,108 @@ object PluginRegistry {
             "wiki_summary" -> PublicKnowledgePlugin.wikiSummary(args["topic"].orEmpty())
             "calculate_math" -> SafeMathEvaluator.formatResult(args["expression"].orEmpty())
                 ?: "Could not evaluate math expression."
+            "ws_run_terminal" -> WorkspaceTerminalPlugin.runTerminalCommand(
+                context = context,
+                command = args["command"].orEmpty(),
+                workspaceName = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName },
+                actor = currentCoroutineContext()[AgentCallContextElement]?.currentAgent ?: "AI",
+            )
+            "ws_list_files" -> {
+                val ws = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName }
+                val items = WorkspaceTerminalPlugin.listFiles(context, ws, args["sub_dir"].orEmpty())
+                if (items.isEmpty()) "Workspace '$ws' has no files yet." else items.joinToString("\n") {
+                    if (it.isDirectory) "[DIR] ${it.relativePath}/" else "${it.relativePath} (${it.sizeBytes}B)"
+                }
+            }
+            "ws_read_file" -> WorkspaceTerminalPlugin.readFile(
+                context = context,
+                relativePath = args["path"].orEmpty(),
+                workspaceName = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName },
+                startLine = args["start_line"]?.toIntOrNull() ?: 1,
+                endLine = args["end_line"]?.toIntOrNull() ?: 200,
+            )
+            "ws_write_file" -> WorkspaceTerminalPlugin.writeFile(
+                context = context,
+                relativePath = args["path"].orEmpty(),
+                content = args["content"].orEmpty(),
+                workspaceName = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName },
+                actor = currentCoroutineContext()[AgentCallContextElement]?.currentAgent ?: "AI",
+            )
+            "ws_edit_file" -> WorkspaceTerminalPlugin.editFile(
+                context = context,
+                relativePath = args["path"].orEmpty(),
+                target = args["target"].orEmpty(),
+                replacement = args["replacement"].orEmpty(),
+                workspaceName = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName },
+                actor = currentCoroutineContext()[AgentCallContextElement]?.currentAgent ?: "AI",
+            )
+            "ws_grep" -> WorkspaceTerminalPlugin.grepFiles(
+                context = context,
+                query = args["query"].orEmpty(),
+                workspaceName = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName },
+            )
+            "ws_preview_app" -> WorkspaceTerminalPlugin.previewApp(
+                context = context,
+                workspaceName = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName },
+                entryFile = args["entry_file"].orEmpty().ifBlank { "index.html" },
+                title = args["title"].orEmpty(),
+            )
+            "github_list_repos" -> GitHubPlugin.listRepos(
+                token = prefs.githubToken,
+                limit = args["limit"]?.toIntOrNull() ?: 12,
+            )
+            "github_create_repo" -> GitHubPlugin.createRepo(
+                token = prefs.githubToken,
+                name = args["name"].orEmpty(),
+                description = args["description"].orEmpty().ifBlank { "Created from Reet AI" },
+                isPrivate = args["private"]?.equals("true", ignoreCase = true) == true,
+            )
+            "github_read_file" -> GitHubPlugin.readRepoPath(
+                token = prefs.githubToken,
+                ownerRepoRaw = args["repo"].orEmpty(),
+                defaultRepo = prefs.githubDefaultRepo,
+                path = args["path"].orEmpty(),
+                branch = args["branch"].orEmpty(),
+            )
+            "github_push_file" -> GitHubPlugin.pushFile(
+                token = prefs.githubToken,
+                ownerRepoRaw = args["repo"].orEmpty(),
+                defaultRepo = prefs.githubDefaultRepo,
+                path = args["path"].orEmpty(),
+                content = args["content"].orEmpty(),
+                commitMessage = args["message"].orEmpty(),
+                branch = args["branch"].orEmpty().ifBlank { "main" },
+            )
+            "github_push_workspace" -> GitHubPlugin.pushWorkspaceDirectory(
+                context = context,
+                token = prefs.githubToken,
+                workspaceName = args["workspace"].orEmpty().ifBlank { prefs.activeWorkspaceName },
+                ownerRepoRaw = args["repo"].orEmpty(),
+                defaultRepo = prefs.githubDefaultRepo,
+                commitMessage = args["message"].orEmpty(),
+                branch = args["branch"].orEmpty().ifBlank { "main" },
+            )
+            "github_list_issues" -> GitHubPlugin.listIssues(
+                token = prefs.githubToken,
+                ownerRepoRaw = args["repo"].orEmpty(),
+                defaultRepo = prefs.githubDefaultRepo,
+            )
+            "github_create_issue" -> GitHubPlugin.createIssue(
+                token = prefs.githubToken,
+                ownerRepoRaw = args["repo"].orEmpty(),
+                defaultRepo = prefs.githubDefaultRepo,
+                title = args["title"].orEmpty(),
+                bodyText = args["body"].orEmpty(),
+            )
+            "github_workflow_runs" -> GitHubPlugin.listWorkflowRuns(
+                token = prefs.githubToken,
+                ownerRepoRaw = args["repo"].orEmpty(),
+                defaultRepo = prefs.githubDefaultRepo,
+            )
+            "ask_teammate" -> InterAiAgentBus.askTeammate(
+                targetTeammateRaw = args["teammate"].orEmpty(),
+                prompt = args["prompt"].orEmpty(),
+            )
             else -> {
                 if (toolName.startsWith("mcp_")) {
                     executeRemoteMcpTool(context, toolName, args)
@@ -757,5 +1103,101 @@ object PluginRegistry {
             }
         }
         return "Remote MCP tool '$qualifiedToolName' not found or server is disabled."
+    }
+}
+
+data class ParsedTextToolCall(
+    val toolName: String,
+    val args: Map<String, String>,
+)
+
+object UniversalToolCallParser {
+    private val HEADER_REGEX = Regex("""\[TOOL_CALL\s*:\s*([a-zA-Z0-9_-]+)\s*\|""")
+
+    fun extractToolCalls(rawText: String): List<ParsedTextToolCall> {
+        val out = mutableListOf<ParsedTextToolCall>()
+        var searchFrom = 0
+        while (searchFrom < rawText.length) {
+            val match = HEADER_REGEX.find(rawText, searchFrom) ?: break
+            val toolName = match.groupValues[1].trim()
+            val afterBar = match.range.last + 1
+            val jsonStart = rawText.indexOf('{', afterBar)
+            if (jsonStart < 0) {
+                searchFrom = afterBar
+                continue
+            }
+            val jsonEnd = findMatchingBrace(rawText, jsonStart)
+            if (jsonEnd < 0) break
+            val jsonStr = rawText.substring(jsonStart, jsonEnd + 1)
+            val parsed = McpJsonCodec.parse(jsonStr) as? Map<*, *>
+            if (parsed != null && toolName.isNotEmpty()) {
+                val argsMap = LinkedHashMap<String, String>()
+                for ((k, v) in parsed) {
+                    val key = k as? String ?: continue
+                    if (v != null) argsMap[key] = v.toString()
+                }
+                out.add(ParsedTextToolCall(toolName, argsMap))
+            }
+            searchFrom = jsonEnd + 1
+        }
+        return out
+    }
+
+    fun stripToolCalls(rawText: String): String {
+        val sb = StringBuilder()
+        var cursor = 0
+        while (cursor < rawText.length) {
+            val match = HEADER_REGEX.find(rawText, cursor)
+            if (match == null) {
+                sb.append(rawText, cursor, rawText.length)
+                break
+            }
+            sb.append(rawText, cursor, match.range.first)
+            val afterBar = match.range.last + 1
+            val jsonStart = rawText.indexOf('{', afterBar)
+            if (jsonStart < 0) {
+                sb.append(rawText, match.range.first, rawText.length)
+                break
+            }
+            val jsonEnd = findMatchingBrace(rawText, jsonStart)
+            if (jsonEnd < 0) {
+                sb.append(rawText, match.range.first, rawText.length)
+                break
+            }
+            var skipTo = jsonEnd + 1
+            while (skipTo < rawText.length && rawText[skipTo].isWhitespace()) skipTo++
+            if (skipTo < rawText.length && rawText[skipTo] == ']') {
+                cursor = skipTo + 1
+            } else {
+                cursor = jsonEnd + 1
+            }
+        }
+        return sb.toString().replace(Regex("""\n{3,}"""), "\n\n").trim()
+    }
+
+    private fun findMatchingBrace(text: String, openIndex: Int): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in openIndex until text.length) {
+            val ch = text[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return i
+                    }
+                }
+            }
+        }
+        return -1
     }
 }

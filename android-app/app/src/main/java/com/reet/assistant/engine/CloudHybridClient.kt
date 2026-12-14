@@ -4,6 +4,7 @@ import android.content.Context
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.AttachedImage
 import com.reet.assistant.data.ChatMessage
+import com.reet.assistant.plugins.AppPreviewTagParser
 import com.reet.assistant.plugins.PendingPluginAction
 import com.reet.assistant.plugins.PluginRegistry
 import com.reet.assistant.plugins.PluginToolSpec
@@ -424,6 +425,7 @@ object CloudHybridClient {
         val toolsCombined = buildToolsPayload(activeTools, enableWebSearch)
         val toolsFunctionsOnly = buildToolsPayload(activeTools, includeSearch = false)
         val collectedCitations = linkedMapOf<String, WebCitation>()
+        val collectedPreviewTags = linkedSetOf<String>()
         var currentModel = GeminiModelCatalog.normalizeId(modelName).ifBlank { AppPreferences.DEFAULT_GEMINI_MODEL }
 
         repeat(5) {
@@ -444,7 +446,12 @@ object CloudHybridClient {
 
             val functionCallObj = stepResult.functionCall
             if (functionCallObj == null) {
-                val finalReply = stepResult.fullText.trim()
+                var finalReply = stepResult.fullText.trim()
+                for (tag in collectedPreviewTags) {
+                    if (tag !in finalReply) {
+                        finalReply = if (finalReply.isBlank()) tag else "$finalReply\n\n$tag"
+                    }
+                }
                 if (finalReply.isEmpty()) {
                     throw IllegalStateException("Gemini returned an empty reply.")
                 }
@@ -489,6 +496,9 @@ object CloudHybridClient {
                 PluginRegistry.executeTool(context, prefs, toolName, argsMap)
             } catch (e: Exception) {
                 "Error executing $toolName: ${e.message ?: "Unknown error"}"
+            }
+            AppPreviewTagParser.parse(toolOutput).preview?.let { p ->
+                collectedPreviewTags.add(AppPreviewTagParser.formatTag(p.workspace, p.entryFile, p.title))
             }
 
             contents.put(

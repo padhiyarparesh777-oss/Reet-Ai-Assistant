@@ -151,6 +151,8 @@ class ReetMcpServerService : Service() {
                 enableProductivity = prefs.enableProductivityPlugin,
                 enableScreenControl = prefs.enableScreenControlPlugin,
                 enableUtilities = prefs.enableUtilitiesPlugin,
+                enableWorkspace = prefs.enableWorkspacePlugin,
+                includeAgentCollab = false,
             )
 
             if (rawPath == "/health" && method == "GET") {

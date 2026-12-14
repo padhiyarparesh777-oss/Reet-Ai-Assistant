@@ -117,7 +117,7 @@ internal enum class SettingsPage(
     PLUGINS_MODEL_WISE("AI Model Plugins", Icons.Rounded.Extension, Color(0xFF10A37F)),
     PLUGINS_BUILT_IN("Phone, Screen & Instagram", Icons.Rounded.Public, Color(0xFF0EA5E9)),
     CUSTOM_SKILLS("Custom Slash & Voice Skills", Icons.Rounded.Brush, Color(0xFFF59E0B)),
-    MCP_SERVERS("MCP Server & Remote ARC", Icons.Rounded.CloudSync, Color(0xFF6366F1)),
+    MCP_SERVERS("MCP & GitHub Tools", Icons.Rounded.CloudSync, Color(0xFF6366F1)),
     APPEARANCE("Appearance & Black Theme", Icons.Rounded.AutoAwesome, Color(0xFFE11D48)),
     VOICE_WAKE("Voice & Wake Word", Icons.Rounded.Mic, Color(0xFFEC4899)),
     COMPANION("Daily Companion Check-ins", Icons.Rounded.Favorite, Color(0xFFF43F5E)),
@@ -176,6 +176,10 @@ internal fun SettingsHubView(
     onSyncMcpServer: (Long) -> Unit,
     onToggleRemoteMcpServer: (Long, Boolean) -> Unit,
     onDeleteMcpServer: (Long) -> Unit,
+    onToggleFastGroqFallback: (Boolean) -> Unit,
+    onToggleWorkspacePlugin: (Boolean) -> Unit,
+    onSaveGitHubSettings: (String, String) -> Unit,
+    onTestGitHubConnection: () -> Unit,
     onAddTask: (String, Int?, Int?, Int?, Int?) -> Unit,
     onToggleTaskDone: (TaskItem) -> Unit,
     onDeleteTask: (Long) -> Unit,
@@ -292,6 +296,7 @@ internal fun SettingsHubView(
                         systemPrompt = systemPrompt,
                         onSystemPromptChange = { systemPrompt = it },
                         onSelectAiProvider = onSelectAiProvider,
+                        onToggleFastGroqFallback = onToggleFastGroqFallback,
                         onApplyPersona = onApplyPersona,
                         onSavePrompt = { saveCoreSettings(nextPrompt = systemPrompt) },
                     )
@@ -319,6 +324,9 @@ internal fun SettingsHubView(
                     )
                     SettingsPage.MCP_SERVERS -> McpServersSettingsPage(
                         state = state,
+                        onToggleWorkspacePlugin = onToggleWorkspacePlugin,
+                        onSaveGitHubSettings = onSaveGitHubSettings,
+                        onTestGitHubConnection = onTestGitHubConnection,
                         onToggleMcpServer = onToggleMcpServer,
                         onRegenerateMcpToken = onRegenerateMcpToken,
                         onCopyMcpClientConfig = onCopyMcpClientConfig,
@@ -597,11 +605,14 @@ private fun SettingsListOverview(
                 onClick = { onSelectPage(SettingsPage.CUSTOM_SKILLS) },
             )
             ObsidianListRow(
-                title = "MCP Server & Remote ARC Tools",
-                subtitle = if (state.mcpServerRunning) "Running: ${state.mcpEndpointUrl}" else "${state.mcpServers.size} remote MCP servers",
+                title = "MCP, GitHub & Terminal Tools",
+                subtitle = buildString {
+                    if (state.githubToken.isNotBlank()) append("GitHub Connected • ") else append("GitHub Ready • ")
+                    append(if (state.mcpServerRunning) "MCP LIVE" else "${state.mcpServers.size} MCP servers")
+                },
                 icon = SettingsPage.MCP_SERVERS.icon,
                 iconTint = SettingsPage.MCP_SERVERS.tint,
-                badgeText = if (state.mcpServerRunning) "LIVE" else null,
+                badgeText = if (state.mcpServerRunning || state.githubToken.isNotBlank()) "LIVE" else null,
                 badgeColor = Color(0xFF10B981),
                 showDividerAfter = false,
                 onClick = { onSelectPage(SettingsPage.MCP_SERVERS) },
@@ -1147,6 +1158,7 @@ private fun AiModeAndPersonaSettingsPage(
     systemPrompt: String,
     onSystemPromptChange: (String) -> Unit,
     onSelectAiProvider: (AiProviderMode) -> Unit,
+    onToggleFastGroqFallback: (Boolean) -> Unit,
     onApplyPersona: (PersonaPreset) -> Unit,
     onSavePrompt: () -> Unit,
 ) {
@@ -1181,7 +1193,7 @@ private fun AiModeAndPersonaSettingsPage(
             }
         }
         LiquidGlassSurface(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Active: ${state.activeProviderLabel}",
                     style = MaterialTheme.typography.labelMedium,
@@ -1193,6 +1205,17 @@ private fun AiModeAndPersonaSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Fast Groq Acceleration (Reet & Jarvis <1s)", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Jab Gemini/OpenRouter key na ho ya slow ho, to Groq ke alag fast models (Qwen3 / GPT OSS) se turant reply do.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = state.fastGroqFallbackForSquad, onCheckedChange = onToggleFastGroqFallback)
+                }
             }
         }
         Text("Personality Presets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -1947,6 +1970,9 @@ private fun CustomSkillsSettingsPage(
 @Composable
 private fun McpServersSettingsPage(
     state: ReetUiState,
+    onToggleWorkspacePlugin: (Boolean) -> Unit,
+    onSaveGitHubSettings: (String, String) -> Unit,
+    onTestGitHubConnection: () -> Unit,
     onToggleMcpServer: (Boolean, String, Boolean) -> Unit,
     onRegenerateMcpToken: () -> Unit,
     onCopyMcpClientConfig: () -> String,
@@ -1961,6 +1987,8 @@ private fun McpServersSettingsPage(
     var remoteMcpName by remember { mutableStateOf("") }
     var remoteMcpUrl by remember { mutableStateOf("") }
     var remoteMcpToken by remember { mutableStateOf("") }
+    var ghTokenInput by remember(state.githubToken) { mutableStateOf(state.githubToken) }
+    var ghRepoInput by remember(state.githubDefaultRepo) { mutableStateOf(state.githubDefaultRepo) }
 
     Column(
         modifier = Modifier
@@ -1969,6 +1997,53 @@ private fun McpServersSettingsPage(
             .padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Built-In Terminal, Workspace & GitHub Tools", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Reet, Friday & Jarvis sabhi AIs terminal commands run kar sakte hain, apps bana sakte hain, aur GitHub par code push kar sakte hain.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = state.enableWorkspacePlugin, onCheckedChange = onToggleWorkspacePlugin)
+                }
+                OutlinedTextField(
+                    value = ghTokenInput,
+                    onValueChange = { ghTokenInput = it },
+                    label = { Text("GitHub Personal Token (ghp_... / github_pat_...)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = ghRepoInput,
+                    onValueChange = { ghRepoInput = it },
+                    label = { Text("Default GitHub Repo (owner/repo)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WaterDropButton(
+                        onClick = {
+                            onSaveGitHubSettings(ghTokenInput, ghRepoInput)
+                            onTestGitHubConnection()
+                        },
+                        enabled = ghTokenInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Test GitHub", fontWeight = FontWeight.SemiBold) }
+                    WaterDropButton(
+                        onClick = { onSaveGitHubSettings(ghTokenInput, ghRepoInput) },
+                        accent = true,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Save GitHub", color = Color.White, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
         LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

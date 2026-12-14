@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
@@ -80,6 +81,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Tune
@@ -133,6 +135,8 @@ import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.ImageMessageParser
 import com.reet.assistant.engine.SquadChipMode
 import com.reet.assistant.engine.WebCitation
+import com.reet.assistant.plugins.AppPreviewSpec
+import com.reet.assistant.plugins.AppPreviewTagParser
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
@@ -238,6 +242,20 @@ fun ReetAppScreen(
     onToggleWakeWord: (Boolean) -> Unit,
     onSaveWakeWordConfig: (String, Boolean, Boolean) -> Unit,
     onSaveSettings: (String, String, String, Boolean, Float, Boolean, AppThemeMode, Boolean) -> Unit,
+    onToggleFastGroqFallback: (Boolean) -> Unit,
+    onToggleWorkspacePlugin: (Boolean) -> Unit,
+    onSaveGitHubSettings: (String, String) -> Unit,
+    onTestGitHubConnection: () -> Unit,
+    onRunTerminalCommand: (String) -> Unit,
+    onClearTerminalLogs: () -> Unit,
+    onSelectWorkspace: (String) -> Unit,
+    onReadWorkspaceFile: (String) -> String,
+    onSaveWorkspaceFile: (String, String) -> Unit,
+    onDeleteWorkspaceFile: (String) -> Unit,
+    onOpenAppPreview: (AppPreviewSpec) -> Unit,
+    onOpenActiveWorkspacePreview: () -> Unit,
+    onCloseAppPreview: () -> Unit,
+    onPushWorkspaceToGitHub: (String) -> Unit,
     onDismissBanner: () -> Unit,
 ) {
     val glass = LocalGlassPalette.current
@@ -292,7 +310,7 @@ fun ReetAppScreen(
     var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
     var draftPrompt by remember { mutableStateOf("") }
 
-    BackHandler(enabled = selectedTab == 1) {
+    BackHandler(enabled = selectedTab != 0) {
         selectedTab = 0
         settingsInitialPage = null
     }
@@ -312,6 +330,7 @@ fun ReetAppScreen(
 
     val mainTabs = listOf(
         WaterTabItem("chat", "Chat", Icons.Rounded.AutoAwesome),
+        WaterTabItem("terminal", "Terminal", Icons.Rounded.Terminal),
         WaterTabItem("settings", "Settings", Icons.Rounded.Tune),
     )
 
@@ -444,7 +463,7 @@ fun ReetAppScreen(
                                 onInputChange = { draftPrompt = it },
                                 onOpenSetupInSettings = {
                                     settingsInitialPage = SettingsPage.MODEL_REET
-                                    selectedTab = 1
+                                    selectedTab = 2
                                 },
                                 onSendMessage = { msg ->
                                     draftPrompt = ""
@@ -473,6 +492,24 @@ fun ReetAppScreen(
                                 onSaveGeneratedImage = onSaveGeneratedImage,
                                 onShareGeneratedImage = onShareGeneratedImage,
                                 onSelectSquadChip = onSelectSquadChip,
+                                onOpenAppPreview = onOpenAppPreview,
+                                onOpenTerminalTab = { selectedTab = 1 },
+                            )
+
+                            1 -> TerminalWorkspaceTab(
+                                state = state,
+                                onRunCommand = onRunTerminalCommand,
+                                onClearTerminal = onClearTerminalLogs,
+                                onSelectWorkspace = onSelectWorkspace,
+                                onReadFile = onReadWorkspaceFile,
+                                onSaveFile = onSaveWorkspaceFile,
+                                onDeleteFile = onDeleteWorkspaceFile,
+                                onPreviewApp = onOpenActiveWorkspacePreview,
+                                onPushWorkspaceToGitHub = onPushWorkspaceToGitHub,
+                                onAskAiPrompt = { prompt ->
+                                    draftPrompt = prompt
+                                    selectedTab = 0
+                                },
                             )
 
                             else -> SettingsHubView(
@@ -533,6 +570,10 @@ fun ReetAppScreen(
                                 onSyncMcpServer = onSyncMcpServer,
                                 onToggleRemoteMcpServer = onToggleRemoteMcpServer,
                                 onDeleteMcpServer = onDeleteMcpServer,
+                                onToggleFastGroqFallback = onToggleFastGroqFallback,
+                                onToggleWorkspacePlugin = onToggleWorkspacePlugin,
+                                onSaveGitHubSettings = onSaveGitHubSettings,
+                                onTestGitHubConnection = onTestGitHubConnection,
                                 onAddTask = onAddTask,
                                 onToggleTaskDone = onToggleTaskDone,
                                 onDeleteTask = onDeleteTask,
@@ -578,6 +619,17 @@ fun ReetAppScreen(
             onSave = { newTitle ->
                 onRenameSession(targetSession.id, newTitle)
                 renameTarget = null
+            },
+        )
+    }
+
+    state.activeAppPreview?.let { previewSpec ->
+        InAppWebAppPreviewDialog(
+            spec = previewSpec,
+            onClose = onCloseAppPreview,
+            onAskSquadEdit = { prompt ->
+                draftPrompt = prompt
+                selectedTab = 0
             },
         )
     }
@@ -916,6 +968,8 @@ private fun ChatView(
     onSaveGeneratedImage: (String, String) -> Unit,
     onShareGeneratedImage: (String, String) -> Unit,
     onSelectSquadChip: (SquadChipMode) -> Unit,
+    onOpenAppPreview: (AppPreviewSpec) -> Unit,
+    onOpenTerminalTab: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val glass = LocalGlassPalette.current
@@ -1158,6 +1212,8 @@ private fun ChatView(
                         onCorrect = { onRequestCorrection(msg) },
                         onSaveGeneratedImage = onSaveGeneratedImage,
                         onShareGeneratedImage = onShareGeneratedImage,
+                        onOpenAppPreview = onOpenAppPreview,
+                        onOpenTerminalTab = onOpenTerminalTab,
                     )
                 }
                 item { Spacer(Modifier.height(4.dp)) }
@@ -1645,6 +1701,8 @@ private fun ChatBubble(
     onCorrect: () -> Unit,
     onSaveGeneratedImage: (String, String) -> Unit,
     onShareGeneratedImage: (String, String) -> Unit,
+    onOpenAppPreview: (AppPreviewSpec) -> Unit,
+    onOpenTerminalTab: () -> Unit,
 ) {
     val isUser = message.role == "user"
     val clipboard = LocalClipboardManager.current
@@ -1679,6 +1737,10 @@ private fun ChatBubble(
     val cleanAssistantText = parsedCouncil?.cleanBody ?: message.content
     val parsedImage = remember(cleanAssistantText, isUser) {
         if (isUser) null else ImageMessageParser.parse(cleanAssistantText)
+    }
+    val textAfterImage = parsedImage?.textWithoutTags ?: cleanAssistantText
+    val parsedApp = remember(textAfterImage, isUser) {
+        if (isUser) null else AppPreviewTagParser.parse(textAfterImage)
     }
     val decodedGeneratedBitmap = remember(parsedImage?.imagePath) {
         parsedImage?.imagePath?.let { path ->
@@ -1824,21 +1886,73 @@ private fun ChatBubble(
                             Spacer(Modifier.height(8.dp))
                         }
                     }
-                    val displayMarkdown = parsedImage?.textWithoutTags ?: cleanAssistantText
+                    val displayMarkdown = parsedApp?.textWithoutTags ?: textAfterImage
                     val isWaitingText = displayMarkdown.isBlank() ||
                         displayMarkdown == "Thinking..." ||
                         displayMarkdown.startsWith("Reviewing ") ||
-                        displayMarkdown.startsWith("Combining best points")
-                    if (isWaitingText && decodedGeneratedBitmap == null) {
+                        displayMarkdown.startsWith("Combining best points") ||
+                        displayMarkdown.startsWith("Waiting ") ||
+                        displayMarkdown.startsWith("Prompting ") ||
+                        displayMarkdown.startsWith("Replying ")
+                    if (isWaitingText && decodedGeneratedBitmap == null && parsedApp?.preview == null) {
                         AnimatedThinkingDots(
                             color = speakerVisual?.color ?: MaterialTheme.colorScheme.primary,
                             label = displayMarkdown.ifBlank { null },
                         )
-                    } else if (displayMarkdown.isNotBlank() || decodedGeneratedBitmap == null) {
+                    } else if (displayMarkdown.isNotBlank() || (decodedGeneratedBitmap == null && parsedApp?.preview == null)) {
                         MarkdownMessageText(
                             markdown = displayMarkdown.ifBlank { "..." },
                             textColor = MaterialTheme.colorScheme.onBackground,
                         )
+                    }
+                    parsedApp?.preview?.let { appSpec ->
+                        Spacer(Modifier.height(10.dp))
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            borderTint = Color(0xFF10A37F).copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = appSpec.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF10A37F),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${appSpec.workspace}/${appSpec.entryFile}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                WaterDropButton(
+                                    onClick = onOpenTerminalTab,
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Files", style = MaterialTheme.typography.labelSmall)
+                                }
+                                WaterDropButton(
+                                    onClick = { onOpenAppPreview(appSpec) },
+                                    accent = true,
+                                    accentColor = Color(0xFF10A37F),
+                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                        Text("Run App", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if (citations.isNotEmpty()) {
