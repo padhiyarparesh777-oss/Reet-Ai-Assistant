@@ -72,13 +72,29 @@ internal object OpenAiSseParser {
 
     fun parseModelIds(rawJson: String): List<String> {
         val root = MiniJson.parse(rawJson.trim()) as? Map<*, *> ?: return emptyList()
-        val data = root["data"] as? List<*> ?: return emptyList()
+        val data = (root["data"] as? List<*>) ?: (root["models"] as? List<*>) ?: return emptyList()
         return data.mapNotNull { item ->
             val obj = item as? Map<*, *> ?: return@mapNotNull null
             val active = obj["active"] as? Boolean ?: true
             if (!active) return@mapNotNull null
-            (obj["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val id = (obj["id"] as? String) ?: (obj["name"] as? String) ?: (obj["model"] as? String)
+            id?.trim()?.takeIf { it.isNotEmpty() }
         }
+    }
+
+    fun extractNonStreamingReply(rawBody: String): String? {
+        val root = MiniJson.parse(rawBody.trim()) as? Map<*, *> ?: return null
+        val choices = root["choices"] as? List<*>
+        val firstChoice = choices?.firstOrNull() as? Map<*, *>
+        val choiceMsg = firstChoice?.get("message") as? Map<*, *>
+        val choiceText = (choiceMsg?.get("content") as? String) ?: (firstChoice?.get("text") as? String)
+        if (!choiceText.isNullOrBlank()) return choiceText.trim()
+
+        val topMsg = root["message"] as? Map<*, *>
+        val topContent = (topMsg?.get("content") as? String)
+            ?: (root["response"] as? String)
+            ?: (root["output_text"] as? String)
+        return topContent?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private class MiniJson(private val src: String) {
@@ -261,6 +277,58 @@ object OpenAiModelCatalog {
     }
 }
 
+object CustomProviderUrlHelper {
+    private val LOCAL_HOST_PREFIXES = listOf("localhost", "127.0.0.1", "10.", "192.168.", "172.")
+
+    fun normalizeBaseInput(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        val lower = trimmed.lowercase()
+        val scheme = if (LOCAL_HOST_PREFIXES.any { lower.startsWith(it) }) "http://" else "https://"
+        return "$scheme$trimmed"
+    }
+
+    fun normalizeChatUrl(rawUrl: String): String {
+        val base = normalizeBaseInput(rawUrl)
+        if (base.isEmpty()) return ""
+        val lower = base.lowercase()
+        return when {
+            lower.endsWith("/chat/completions") ||
+                lower.endsWith("/completions") ||
+                lower.endsWith("/openai") ||
+                lower.endsWith("/api/chat") -> base
+            lower.endsWith("/v1") || lower.endsWith("/v1beta/openai") -> "$base/chat/completions"
+            else -> "$base/v1/chat/completions"
+        }
+    }
+
+    fun deriveModelsUrl(rawUrl: String): String {
+        val base = normalizeBaseInput(rawUrl)
+        if (base.isEmpty()) return ""
+        val lower = base.lowercase()
+        return when {
+            lower.endsWith("/chat/completions") -> base.dropLast("/chat/completions".length) + "/models"
+            lower.endsWith("/completions") -> base.dropLast("/completions".length) + "/models"
+            lower.endsWith("/api/chat") -> base.dropLast("/api/chat".length) + "/api/tags"
+            lower.endsWith("/openai") -> "$base/models"
+            lower.endsWith("/v1") || lower.endsWith("/v1beta/openai") -> "$base/models"
+            else -> "$base/v1/models"
+        }
+    }
+
+    fun alternateChatUrl(normalizedChatUrl: String): String? {
+        val suffix = "/v1/chat/completions"
+        return if (normalizedChatUrl.lowercase().endsWith(suffix)) {
+            normalizedChatUrl.dropLast(suffix.length) + "/chat/completions"
+        } else {
+            null
+        }
+    }
+}
+
 internal class ModelAccessException(
     message: String,
     val httpCode: Int,
@@ -275,15 +343,36 @@ object PollinationsFreeClient {
     const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
     const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
 
-    suspend fun fetchAvailableGroqModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
+    suspend fun fetchAvailableGroqModels(apiKey: String): List<String> {
         val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) return@withContext emptyList()
-        val conn = (URL(GROQ_MODELS_URL).openConnection() as HttpURLConnection).apply {
+        if (cleanKey.isEmpty()) return emptyList()
+        return fetchModelsAtUrl(GROQ_MODELS_URL, cleanKey)
+    }
+
+    suspend fun fetchModelsForCustomUrl(rawEndpointUrl: String, apiKey: String? = null): List<String> {
+        val modelsUrl = CustomProviderUrlHelper.deriveModelsUrl(rawEndpointUrl)
+        if (modelsUrl.isEmpty()) return emptyList()
+        val primary = fetchModelsAtUrl(modelsUrl, apiKey?.trim()?.ifBlank { null })
+        if (primary.isNotEmpty()) return primary
+        val altModelsUrl = CustomProviderUrlHelper.normalizeBaseInput(rawEndpointUrl)
+            .takeIf { it.isNotEmpty() && !it.lowercase().endsWith("/models") }
+            ?.let { "$it/models" }
+        return if (altModelsUrl != null && !altModelsUrl.equals(modelsUrl, ignoreCase = true)) {
+            fetchModelsAtUrl(altModelsUrl, apiKey?.trim()?.ifBlank { null })
+        } else {
+            emptyList()
+        }
+    }
+
+    private suspend fun fetchModelsAtUrl(modelsUrl: String, apiKey: String?): List<String> = withContext(Dispatchers.IO) {
+        val conn = (URL(modelsUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 12_000
-            setRequestProperty("Authorization", "Bearer $cleanKey")
             setRequestProperty("User-Agent", "Reet-AI-Android/1.0")
+            if (!apiKey.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
         }
         try {
             if (conn.responseCode !in 200..299) return@withContext emptyList()
@@ -418,6 +507,81 @@ object PollinationsFreeClient {
         }
     }
 
+    suspend fun generateCustomProviderChat(
+        endpointUrl: String,
+        apiKey: String,
+        modelName: String,
+        providerLabel: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        memoryContext: String,
+        userMessage: String,
+        onModelAutoSwitched: ((String) -> Unit)? = null,
+        onPartialText: (suspend (String) -> Unit)? = null,
+    ): GeminiTurnResult.FinalText {
+        val chatUrl = CustomProviderUrlHelper.normalizeChatUrl(endpointUrl)
+        require(chatUrl.isNotEmpty()) { "$providerLabel link invalid hai. Settings mein sahi URL daalein." }
+        val cleanKey = apiKey.trim().ifBlank { null }
+        var resolvedModel = modelName.trim()
+        if (resolvedModel.isEmpty()) {
+            val discovered = fetchModelsForCustomUrl(endpointUrl, cleanKey)
+            if (discovered.isNotEmpty()) {
+                resolvedModel = discovered.first()
+                onModelAutoSwitched?.invoke(resolvedModel)
+            } else {
+                resolvedModel = "default"
+            }
+        }
+        return try {
+            streamOpenAiChat(
+                endpointUrl = chatUrl,
+                modelName = resolvedModel,
+                apiKey = cleanKey,
+                includePrivateFlag = false,
+                providerLabel = providerLabel,
+                systemPrompt = systemPrompt,
+                history = history,
+                memoryContext = memoryContext,
+                userMessage = userMessage,
+                onPartialText = onPartialText,
+            )
+        } catch (err: ModelAccessException) {
+            val discovered = fetchModelsForCustomUrl(endpointUrl, cleanKey)
+            val fallbackModel = OpenAiModelCatalog.pickFallbackGroqModel(discovered, resolvedModel)
+            if (fallbackModel != null) {
+                onModelAutoSwitched?.invoke(fallbackModel)
+                return streamOpenAiChat(
+                    endpointUrl = chatUrl,
+                    modelName = fallbackModel,
+                    apiKey = cleanKey,
+                    includePrivateFlag = false,
+                    providerLabel = providerLabel,
+                    systemPrompt = systemPrompt,
+                    history = history,
+                    memoryContext = memoryContext,
+                    userMessage = userMessage,
+                    onPartialText = onPartialText,
+                )
+            }
+            val altUrl = CustomProviderUrlHelper.alternateChatUrl(chatUrl)
+            if (altUrl != null) {
+                return streamOpenAiChat(
+                    endpointUrl = altUrl,
+                    modelName = resolvedModel,
+                    apiKey = cleanKey,
+                    includePrivateFlag = false,
+                    providerLabel = providerLabel,
+                    systemPrompt = systemPrompt,
+                    history = history,
+                    memoryContext = memoryContext,
+                    userMessage = userMessage,
+                    onPartialText = onPartialText,
+                )
+            }
+            throw err
+        }
+    }
+
     private suspend fun streamOpenAiChat(
         endpointUrl: String,
         modelName: String,
@@ -510,15 +674,27 @@ object PollinationsFreeClient {
             }
 
             val fullText = StringBuilder()
+            val rawFallback = StringBuilder()
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 while (true) {
                     coroutineContext.ensureActive()
                     val line = reader.readLine() ?: break
+                    if (rawFallback.length < 131_072) {
+                        rawFallback.append(line).append('\n')
+                    }
                     val delta = OpenAiSseParser.parseChunkLine(line)
                     if (!delta.isNullOrEmpty()) {
                         fullText.append(delta)
                         onPartialText?.invoke(fullText.toString())
                     }
+                }
+            }
+
+            if (fullText.isEmpty() && rawFallback.isNotEmpty()) {
+                val parsedDirect = OpenAiSseParser.extractNonStreamingReply(rawFallback.toString())
+                if (!parsedDirect.isNullOrBlank()) {
+                    fullText.append(parsedDirect)
+                    onPartialText?.invoke(parsedDirect)
                 }
             }
 

@@ -2,10 +2,12 @@ package com.reet.assistant
 
 import com.reet.assistant.data.AiProviderMode
 import com.reet.assistant.data.AppPreferences
+import com.reet.assistant.data.CustomProviderRecord
 import com.reet.assistant.engine.ApiKeyPasteDetector
 import com.reet.assistant.engine.CouncilBackend
 import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.CouncilRosterBuilder
+import com.reet.assistant.engine.CustomProviderUrlHelper
 import com.reet.assistant.engine.OpenAiModelCatalog
 import com.reet.assistant.engine.OpenAiSseParser
 import com.reet.assistant.engine.SquadAgentId
@@ -174,5 +176,71 @@ class AiCouncilTest {
             failedModel = "openai/gpt-oss-120b",
         )
         assertEquals("llama-3.3-70b-versatile", fallback)
+    }
+
+    @Test
+    fun normalizesCustomLinksParsesNonSseRepliesAndRoutesNamedCustomProviders() {
+        assertEquals(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            CustomProviderUrlHelper.normalizeChatUrl("127.0.0.1:11434/v1"),
+        )
+        assertEquals(
+            "https://my-free-ai.workers.dev/v1/chat/completions",
+            CustomProviderUrlHelper.normalizeChatUrl("my-free-ai.workers.dev/"),
+        )
+        assertEquals(
+            "https://text.pollinations.ai/openai",
+            CustomProviderUrlHelper.normalizeChatUrl("https://text.pollinations.ai/openai"),
+        )
+        assertEquals(
+            "https://my-free-ai.workers.dev/chat/completions",
+            CustomProviderUrlHelper.alternateChatUrl("https://my-free-ai.workers.dev/v1/chat/completions"),
+        )
+        assertEquals(
+            "http://127.0.0.1:11434/v1/models",
+            CustomProviderUrlHelper.deriveModelsUrl("http://127.0.0.1:11434/v1/chat/completions"),
+        )
+
+        val ollamaTags = """{"models":[{"name":"llama3.2"},{"name":"qwen2.5:7b"}]}"""
+        assertEquals(listOf("llama3.2", "qwen2.5:7b"), OpenAiSseParser.parseModelIds(ollamaTags))
+
+        val nonSse = """
+            {
+              "choices": [
+                {
+                  "message": {
+                    "role": "assistant",
+                    "content": "Namaste Tittu, custom link ready hai!"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals("Namaste Tittu, custom link ready hai!", OpenAiSseParser.extractNonStreamingReply(nonSse))
+
+        val customList = listOf(
+            CustomProviderRecord(
+                id = "cp_1",
+                name = "Nova",
+                endpointUrl = "https://text.pollinations.ai/openai",
+                modelId = "openai-fast",
+                apiKey = "",
+                includeInSquad = true,
+            )
+        )
+        val namedCustom = SquadRequestRouter.parse("Nova aaj ki tip batao", SquadChipMode.AUTO, AiProviderMode.AUTO, customList)
+        assertEquals(SquadTurnKind.NAMED_DIRECT, namedCustom.kind)
+        assertEquals(listOf(SquadAgentId.CUSTOM), namedCustom.targets)
+        assertEquals(listOf("cp_1"), namedCustom.customProviderIds)
+
+        val members = CouncilRosterBuilder.buildMembers(
+            geminiKey = "",
+            geminiModel = "",
+            groqKey = "gsk_Fake",
+            customProviders = customList,
+        )
+        assertEquals(2, members.size)
+        assertEquals(CouncilBackend.CUSTOM, members[1].backend)
+        assertEquals("Nova", members[1].displayName)
     }
 }

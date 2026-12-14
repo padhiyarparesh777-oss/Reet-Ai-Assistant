@@ -290,6 +290,13 @@ class MainActivity : FragmentActivity() {
                     onActivateOpenRouterKey = viewModel::activateOpenRouterKey,
                     onSelectOpenRouterModel = viewModel::setOpenRouterModel,
                     onSelectSquadChip = viewModel::selectSquadChip,
+                    onSaveCustomProvider = viewModel::saveCustomProvider,
+                    onSelectActiveCustomProvider = viewModel::selectActiveCustomProvider,
+                    onToggleCustomProviderSquad = viewModel::toggleCustomProviderSquad,
+                    onDeleteCustomProvider = viewModel::deleteCustomProvider,
+                    onTestCustomProvider = { url, key, model ->
+                        viewModel.testAndFetchCustomProviderModels(url, key, model)
+                    },
                     onSaveCompanionSettings = viewModel::saveCompanionSettings,
                     onTestCompanionCheckIn = viewModel::testCompanionCheckInNow,
                     onSelectThemeMode = viewModel::setThemeMode,

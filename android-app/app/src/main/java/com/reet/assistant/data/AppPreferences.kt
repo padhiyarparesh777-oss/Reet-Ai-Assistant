@@ -1,6 +1,8 @@
 package com.reet.assistant.data
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.SecureRandom
 
 data class PersonaPreset(
@@ -14,6 +16,23 @@ data class GeminiModelOption(
     val label: String,
 )
 
+data class CustomProviderRecord(
+    val id: String,
+    val name: String,
+    val endpointUrl: String,
+    val modelId: String = "",
+    val apiKey: String = "",
+    val includeInSquad: Boolean = true,
+)
+
+data class CustomProviderTemplate(
+    val label: String,
+    val defaultName: String,
+    val endpointUrl: String,
+    val defaultModel: String,
+    val requiresKeyHint: String,
+)
+
 enum class AiProviderMode(
     val prefValue: String,
     val label: String,
@@ -23,6 +42,7 @@ enum class AiProviderMode(
     FREE_CLOUD("free_cloud", "Free AI (No Key)"),
     GROQ("groq", "Friday (Groq)"),
     OPENROUTER("openrouter", "Jarvis (Free Key)"),
+    CUSTOM("custom", "Custom Link"),
     GEMINI("gemini", "Reet (Gemini)"),
     ;
 
@@ -148,6 +168,54 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL) ?: DEFAULT_OPENROUTER_MODEL
         set(value) = prefs.edit().putString(KEY_OPENROUTER_MODEL, value.trim().ifBlank { DEFAULT_OPENROUTER_MODEL }).apply()
 
+    var activeCustomProviderId: String
+        get() = prefs.getString(KEY_ACTIVE_CUSTOM_PROVIDER_ID, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_ACTIVE_CUSTOM_PROVIDER_ID, value.trim()).apply()
+
+    var customProviders: List<CustomProviderRecord>
+        get() {
+            val raw = prefs.getString(KEY_CUSTOM_PROVIDERS_JSON, "[]").orEmpty()
+            return try {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val url = obj.optString("endpointUrl").trim()
+                        if (url.isEmpty()) continue
+                        add(
+                            CustomProviderRecord(
+                                id = obj.optString("id").ifBlank { "cp_$i" },
+                                name = obj.optString("name").trim().ifBlank { "Custom AI" },
+                                endpointUrl = url,
+                                modelId = obj.optString("modelId").trim(),
+                                apiKey = obj.optString("apiKey").trim(),
+                                includeInSquad = obj.optBoolean("includeInSquad", true),
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        set(value) {
+            val arr = JSONArray()
+            for (item in value) {
+                if (item.endpointUrl.isBlank()) continue
+                arr.put(
+                    JSONObject().apply {
+                        put("id", item.id)
+                        put("name", item.name.trim().ifBlank { "Custom AI" })
+                        put("endpointUrl", item.endpointUrl.trim())
+                        put("modelId", item.modelId.trim())
+                        put("apiKey", item.apiKey.trim())
+                        put("includeInSquad", item.includeInSquad)
+                    }
+                )
+            }
+            prefs.edit().putString(KEY_CUSTOM_PROVIDERS_JSON, arr.toString()).apply()
+        }
+
     var companionNickname: String
         get() = prefs.getString(KEY_COMPANION_NICKNAME, DEFAULT_COMPANION_NICKNAME)
             ?.trim()
@@ -234,6 +302,8 @@ class AppPreferences(context: Context) {
         private const val KEY_GROQ_MODEL = "groq_model"
         private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"
         private const val KEY_OPENROUTER_MODEL = "openrouter_model"
+        private const val KEY_CUSTOM_PROVIDERS_JSON = "custom_providers_json"
+        private const val KEY_ACTIVE_CUSTOM_PROVIDER_ID = "active_custom_provider_id"
         private const val KEY_COMPANION_NICKNAME = "companion_nickname"
         private const val KEY_COMPANION_CHECKIN_ENABLED = "companion_checkin_enabled"
         private const val KEY_CHECKIN_SLOT_1 = "checkin_slot_1"
@@ -312,6 +382,51 @@ class AppPreferences(context: Context) {
             GeminiModelOption("google/gemma-3-27b-it:free", "Gemma 3 27B Free"),
         )
 
+        val CUSTOM_PROVIDER_TEMPLATES = listOf(
+            CustomProviderTemplate(
+                label = "Pollinations (No Key)",
+                defaultName = "Nova Free",
+                endpointUrl = "https://text.pollinations.ai/openai",
+                defaultModel = "openai-fast",
+                requiresKeyHint = "No API key required (free public link)",
+            ),
+            CustomProviderTemplate(
+                label = "Ollama (Local)",
+                defaultName = "Ollama",
+                endpointUrl = "http://127.0.0.1:11434/v1/chat/completions",
+                defaultModel = "llama3.2",
+                requiresKeyHint = "Runs free on local phone / LAN Termux Ollama",
+            ),
+            CustomProviderTemplate(
+                label = "LM Studio (PC LAN)",
+                defaultName = "LM Studio",
+                endpointUrl = "http://192.168.1.10:1234/v1/chat/completions",
+                defaultModel = "",
+                requiresKeyHint = "Replace IP with PC LAN IP; no key needed",
+            ),
+            CustomProviderTemplate(
+                label = "Nvidia NIM (Free)",
+                defaultName = "Nvidia NIM",
+                endpointUrl = "https://integrate.api.nvidia.com/v1/chat/completions",
+                defaultModel = "meta/llama-3.3-70b-instruct",
+                requiresKeyHint = "Free developer key from build.nvidia.com",
+            ),
+            CustomProviderTemplate(
+                label = "HuggingFace Router",
+                defaultName = "HF Free",
+                endpointUrl = "https://router.huggingface.co/v1/chat/completions",
+                defaultModel = "Qwen/Qwen2.5-72B-Instruct",
+                requiresKeyHint = "Free HF Read Token (hf_...)",
+            ),
+            CustomProviderTemplate(
+                label = "OpenCode Zen",
+                defaultName = "OpenCode",
+                endpointUrl = "https://opencode.ai/zen/v1/chat/completions",
+                defaultModel = "big-pickle",
+                requiresKeyHint = "Optional OpenCode key for free models",
+            ),
+        )
+
         fun resolvePersonaPrompt(rawPrompt: String, nickname: String): String {
             val cleanNick = nickname.trim().ifBlank { DEFAULT_COMPANION_NICKNAME }
             return rawPrompt.replace("{NICKNAME}", cleanNick)
@@ -322,11 +437,13 @@ class AppPreferences(context: Context) {
             engineLabel: String,
             nickname: String,
             basePrompt: String = "",
+            extraTeammates: List<String> = emptyList(),
         ): String {
             val owner = nickname.trim().ifBlank { DEFAULT_COMPANION_NICKNAME }
+            val extra = if (extraTeammates.isNotEmpty()) ", ${extraTeammates.joinToString(", ")}" else ""
             val identity = "IDENTITY & SQUAD RULES: Your name is $agentName ($engineLabel). " +
                 "Your owner is $owner — always respect and address $owner warmly. " +
-                "Your AI teammates in this chat are: Reet (Gemini AI), Friday (Groq AI), and Jarvis (OpenRouter Free AI). " +
+                "Your AI teammates in this chat are: Reet (Gemini AI), Friday (Groq AI), Jarvis (OpenRouter Free AI)$extra. " +
                 "Speak naturally as $agentName in $owner's language (English or Hinglish)."
             return if (basePrompt.isNotBlank()) {
                 "${resolvePersonaPrompt(basePrompt, owner)}\n\n$identity"

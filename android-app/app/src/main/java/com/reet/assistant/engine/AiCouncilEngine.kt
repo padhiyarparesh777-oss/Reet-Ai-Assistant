@@ -4,6 +4,7 @@ import android.content.Context
 import com.reet.assistant.data.AiProviderMode
 import com.reet.assistant.data.AppPreferences
 import com.reet.assistant.data.ChatMessage
+import com.reet.assistant.data.CustomProviderRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -99,6 +100,7 @@ enum class SquadChipMode(val label: String) {
     REET("Reet"),
     FRIDAY("Friday"),
     JARVIS("Jarvis"),
+    CUSTOM("Custom"),
     ALL("All"),
     DISCUSS("Discuss"),
 }
@@ -112,6 +114,12 @@ enum class SquadAgentId(
     REET("Reet", "Gemini AI", "reet", "Reet (Gemini Key AIzaSy...)"),
     FRIDAY("Friday", "Groq AI", "friday", "Friday (Groq Key gsk_...)"),
     JARVIS("Jarvis", "OpenRouter Free", "jarvis", "Jarvis (OpenRouter Free Key sk-or-v1-...)"),
+    CUSTOM("Custom Link", "Custom Link", "custom", "Custom Provider Link (Settings)"),
+    ;
+
+    companion object {
+        val CORE_AGENTS = listOf(REET, FRIDAY, JARVIS)
+    }
 }
 
 enum class SquadTurnKind {
@@ -125,6 +133,7 @@ data class ParsedSquadRequest(
     val kind: SquadTurnKind,
     val targets: List<SquadAgentId>,
     val cleanPrompt: String,
+    val customProviderIds: List<String> = emptyList(),
 )
 
 object SquadRequestRouter {
@@ -135,12 +144,13 @@ object SquadRequestRouter {
     )
 
     private val ALL_DIRECT_TRIGGERS = listOf(
-        Regex("""\b(?:all|sab|sabhi|saare|sare|teeno|tino)(?:\s+log|\s+ai|\s+models)?\s+(?:ja[vw]ab|jawaab|javaab|reply|answer|batao|bata|bolo|likho|solve)(?:\s+do)?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:all|sab|sabhi|saare|sare|teeno|tino|charo|chaaro)(?:\s+log|\s+ai|\s+models)?\s+(?:ja[vw]ab|jawaab|javaab|reply|answer|batao|bata|bolo|likho|solve)(?:\s+do)?\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:all\s+of\s+you|teeno\s+ai|sabhi\s+ai)\b""", RegexOption.IGNORE_CASE),
     )
 
     private val REET_MENTION = Regex("""(?:^|[\s,(])@?reet\b""", RegexOption.IGNORE_CASE)
     private val JARVIS_MENTION = Regex("""(?:^|[\s,(])@?jarvis\b""", RegexOption.IGNORE_CASE)
+    private val CUSTOM_EXPLICIT_MENTION = Regex("""^(?:\s*@(?:custom|link)\b|\s*(?:custom|link)\s*[:,])""", RegexOption.IGNORE_CASE)
     private val FRIDAY_EXPLICIT_PATTERNS = listOf(
         Regex("""^\s*@friday\b""", RegexOption.IGNORE_CASE),
         Regex("""^\s*friday\s*[:,]""", RegexOption.IGNORE_CASE),
@@ -160,6 +170,7 @@ object SquadRequestRouter {
         rawInput: String,
         chipMode: SquadChipMode = SquadChipMode.AUTO,
         providerMode: AiProviderMode = AiProviderMode.AUTO,
+        customProviders: List<CustomProviderRecord> = emptyList(),
     ): ParsedSquadRequest {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) {
@@ -171,25 +182,26 @@ object SquadRequestRouter {
         val wantsDiscuss = hasSlashCouncil || DISCUSS_TRIGGERS.any { it.containsMatchIn(trimmed) }
         val wantsAllDirect = !wantsDiscuss && (hasSlashAll || ALL_DIRECT_TRIGGERS.any { it.containsMatchIn(trimmed) })
 
-        val mentioned = detectMentionedAgents(trimmed)
-        val cleaned = stripCommandTags(trimmed)
+        val (mentioned, matchedCustomIds) = detectMentionedAgents(trimmed, customProviders)
+        val cleaned = stripCommandTags(trimmed, customProviders)
 
         if (wantsDiscuss) {
             val targets = if (mentioned.size >= 2) mentioned else SquadAgentId.entries
-            return ParsedSquadRequest(SquadTurnKind.DISCUSS, targets, cleaned)
+            return ParsedSquadRequest(SquadTurnKind.DISCUSS, targets, cleaned, matchedCustomIds)
         }
         if (wantsAllDirect) {
             val targets = if (mentioned.size >= 2) mentioned else SquadAgentId.entries
-            return ParsedSquadRequest(SquadTurnKind.ALL_DIRECT, targets, cleaned)
+            return ParsedSquadRequest(SquadTurnKind.ALL_DIRECT, targets, cleaned, matchedCustomIds)
         }
         if (mentioned.isNotEmpty()) {
-            return ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, mentioned, cleaned)
+            return ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, mentioned, cleaned, matchedCustomIds)
         }
 
         return when (chipMode) {
             SquadChipMode.REET -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.REET), cleaned)
             SquadChipMode.FRIDAY -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.FRIDAY), cleaned)
             SquadChipMode.JARVIS -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.JARVIS), cleaned)
+            SquadChipMode.CUSTOM -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.CUSTOM), cleaned)
             SquadChipMode.ALL -> ParsedSquadRequest(SquadTurnKind.ALL_DIRECT, SquadAgentId.entries, cleaned)
             SquadChipMode.DISCUSS -> ParsedSquadRequest(SquadTurnKind.DISCUSS, SquadAgentId.entries, cleaned)
             SquadChipMode.AUTO -> {
@@ -202,12 +214,29 @@ object SquadRequestRouter {
         }
     }
 
-    private fun detectMentionedAgents(text: String): List<SquadAgentId> {
+    private fun detectMentionedAgents(
+        text: String,
+        customProviders: List<CustomProviderRecord>,
+    ): Pair<List<SquadAgentId>, List<String>> {
         val found = mutableListOf<SquadAgentId>()
         if (REET_MENTION.containsMatchIn(text)) found.add(SquadAgentId.REET)
         if (isFridayAddressed(text)) found.add(SquadAgentId.FRIDAY)
         if (JARVIS_MENTION.containsMatchIn(text)) found.add(SquadAgentId.JARVIS)
-        return found
+
+        val matchedCustomIds = mutableListOf<String>()
+        for (cp in customProviders) {
+            val name = cp.name.trim()
+            if (name.length >= 2) {
+                val pattern = Regex("""(?:^|[\s,(])@?${Regex.escape(name)}\b""", RegexOption.IGNORE_CASE)
+                if (pattern.containsMatchIn(text)) {
+                    matchedCustomIds.add(cp.id)
+                }
+            }
+        }
+        if (matchedCustomIds.isNotEmpty() || (customProviders.isNotEmpty() && CUSTOM_EXPLICIT_MENTION.containsMatchIn(text))) {
+            found.add(SquadAgentId.CUSTOM)
+        }
+        return found to matchedCustomIds
     }
 
     private fun isFridayAddressed(text: String): Boolean {
@@ -233,13 +262,25 @@ object SquadRequestRouter {
         return false
     }
 
-    private fun stripCommandTags(input: String): String {
+    private fun stripCommandTags(
+        input: String,
+        customProviders: List<CustomProviderRecord> = emptyList(),
+    ): String {
         var s = input.trim()
+        val customAlts = customProviders
+            .map { it.name.trim() }
+            .filter { it.length >= 2 }
+            .joinToString("|") { Regex.escape(it) }
+        val customMentionPrefix = if (customAlts.isNotEmpty()) {
+            "|@(?:$customAlts)|(?:$customAlts)\\s*[:,]"
+        } else {
+            ""
+        }
         val prefixes = listOf(
             Regex("""^/council\b[:,?\-\s]*""", RegexOption.IGNORE_CASE),
             Regex("""^(?:/all|@all)\b[:,?\-\s]*""", RegexOption.IGNORE_CASE),
-            Regex("""^@(?:reet|friday|jarvis)\b[:,?\-\s]*""", RegexOption.IGNORE_CASE),
-            Regex("""^(?:reet|friday|jarvis)\s*[:,]\s+""", RegexOption.IGNORE_CASE),
+            Regex("""^(?:@(?:reet|friday|jarvis|custom|link)$customMentionPrefix)\b[:,?\-\s]*""", RegexOption.IGNORE_CASE),
+            Regex("""^(?:reet|friday|jarvis|custom|link)\s*[:,]\s+""", RegexOption.IGNORE_CASE),
         )
         for (regex in prefixes) {
             val replaced = regex.replaceFirst(s, "").trim()
@@ -253,6 +294,7 @@ enum class CouncilBackend {
     GEMINI,
     GROQ,
     OPENROUTER,
+    CUSTOM,
 }
 
 data class CouncilMember(
@@ -262,6 +304,7 @@ data class CouncilMember(
     val accentKey: String,
     val backend: CouncilBackend,
     val modelId: String,
+    val customConfig: CustomProviderRecord? = null,
 )
 
 object CouncilRosterBuilder {
@@ -272,6 +315,8 @@ object CouncilRosterBuilder {
         openRouterKey: String = "",
         openRouterModel: String = AppPreferences.DEFAULT_OPENROUTER_MODEL,
         groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
+        customProviders: List<CustomProviderRecord> = emptyList(),
+        onlySquadEnabledCustom: Boolean = true,
     ): List<CouncilMember> {
         val list = mutableListOf<CouncilMember>()
 
@@ -314,6 +359,24 @@ object CouncilRosterBuilder {
                 )
             )
         }
+        val matchingCustom = if (onlySquadEnabledCustom) {
+            customProviders.filter { it.includeInSquad && it.endpointUrl.isNotBlank() }
+        } else {
+            customProviders.filter { it.endpointUrl.isNotBlank() }
+        }
+        for (cp in matchingCustom) {
+            list.add(
+                CouncilMember(
+                    agentId = SquadAgentId.CUSTOM,
+                    displayName = cp.name.ifBlank { "Custom AI" },
+                    roleLabel = "Custom Link",
+                    accentKey = SquadAgentId.CUSTOM.accentKey,
+                    backend = CouncilBackend.CUSTOM,
+                    modelId = cp.modelId,
+                    customConfig = cp,
+                )
+            )
+        }
         return list
     }
 
@@ -322,11 +385,13 @@ object CouncilRosterBuilder {
         geminiKey: String,
         groqKey: String,
         openRouterKey: String,
+        customProviders: List<CustomProviderRecord> = emptyList(),
     ): List<String> = requestedTargets.mapNotNull { id ->
         val missing = when (id) {
             SquadAgentId.REET -> geminiKey.isBlank()
             SquadAgentId.FRIDAY -> groqKey.isBlank()
             SquadAgentId.JARVIS -> openRouterKey.isBlank()
+            SquadAgentId.CUSTOM -> customProviders.none { it.endpointUrl.isNotBlank() }
         }
         if (missing) id.missingKeyHint else null
     }
@@ -350,38 +415,62 @@ object AiCouncilEngine {
         prefs: AppPreferences,
         kind: SquadTurnKind,
         requestedTargets: List<SquadAgentId>,
+        requestedCustomIds: List<String> = emptyList(),
         geminiKey: String,
         geminiModel: String,
         groqKey: String,
         groqModel: String = AppPreferences.DEFAULT_GROQ_MODEL,
         openRouterKey: String,
         openRouterModel: String,
+        customProviders: List<CustomProviderRecord> = emptyList(),
+        activeCustomProviderId: String = "",
         ownerNickname: String,
         reetBaseSystemPrompt: String,
         history: List<ChatMessage>,
         memoryContext: String,
         userQuestion: String,
-        onModelAutoSwitched: ((CouncilBackend, String) -> Unit)? = null,
+        onModelAutoSwitched: ((CouncilBackend, String, String?) -> Unit)? = null,
         onCreateBubble: suspend (speaker: String, stage: String, accentKey: String, initialBody: String) -> Long,
         onUpdateBubble: suspend (msgId: Long, formattedContent: String) -> Unit,
         onFinalizeBubble: suspend (msgId: Long, formattedContent: String, meta: String) -> Unit,
     ): SquadTurnResult = coroutineScope {
-        val configuredById = CouncilRosterBuilder.buildMembers(
+        val allConfigured = CouncilRosterBuilder.buildMembers(
             geminiKey = geminiKey,
             geminiModel = geminiModel,
             groqKey = groqKey,
             openRouterKey = openRouterKey,
             openRouterModel = openRouterModel,
             groqModel = groqModel,
-        ).associateBy { it.agentId }
+            customProviders = customProviders,
+            onlySquadEnabledCustom = (kind != SquadTurnKind.NAMED_DIRECT),
+        )
 
-        val targetOrder = if (requestedTargets.isNotEmpty()) requestedTargets else SquadAgentId.entries
-        val activeMembers = targetOrder.mapNotNull { configuredById[it] }
+        val targetOrder = if (requestedTargets.isNotEmpty()) requestedTargets else SquadAgentId.CORE_AGENTS
+        val activeMembers = buildList {
+            for (target in targetOrder) {
+                if (target != SquadAgentId.CUSTOM) {
+                    allConfigured.firstOrNull { it.agentId == target }?.let { add(it) }
+                } else {
+                    val customPool = allConfigured.filter { it.agentId == SquadAgentId.CUSTOM }
+                    if (requestedCustomIds.isNotEmpty()) {
+                        addAll(customPool.filter { it.customConfig?.id in requestedCustomIds })
+                    } else if (kind == SquadTurnKind.NAMED_DIRECT) {
+                        val chosen = customPool.firstOrNull { it.customConfig?.id == activeCustomProviderId }
+                            ?: customPool.firstOrNull()
+                        chosen?.let { add(it) }
+                    } else {
+                        addAll(customPool)
+                    }
+                }
+            }
+        }
+        val missingCheckTargets = if (kind == SquadTurnKind.NAMED_DIRECT) targetOrder else SquadAgentId.CORE_AGENTS
         val missingHints = CouncilRosterBuilder.missingHintsForTargets(
-            requestedTargets = targetOrder,
+            requestedTargets = missingCheckTargets,
             geminiKey = geminiKey,
             groqKey = groqKey,
             openRouterKey = openRouterKey,
+            customProviders = customProviders,
         )
 
         require(activeMembers.isNotEmpty()) {
@@ -478,7 +567,7 @@ object AiCouncilEngine {
             "### ${m.displayName} (${m.roleLabel}):\n$txt"
         }
         val debater = activeMembers.firstOrNull { it.agentId == SquadAgentId.FRIDAY } ?: activeMembers[1]
-        val otherNames = activeMembers.filter { it.agentId != debater.agentId }.joinToString(", ") { "@${it.displayName}" }
+        val otherNames = activeMembers.filter { it !== debater }.joinToString(", ") { "@${it.displayName}" }
         val debateStage = "Apas Mein Discussion"
         val debateMsgId = onCreateBubble(
             debater.displayName,
@@ -651,7 +740,7 @@ object AiCouncilEngine {
         history: List<ChatMessage>,
         memoryContext: String,
         userPrompt: String,
-        onModelAutoSwitched: ((CouncilBackend, String) -> Unit)? = null,
+        onModelAutoSwitched: ((CouncilBackend, String, String?) -> Unit)? = null,
         onPartial: suspend (String) -> Unit,
     ): String {
         return when (member.backend) {
@@ -685,7 +774,7 @@ object AiCouncilEngine {
                     userMessage = userPrompt,
                     onModelAutoSwitched = { newModel ->
                         prefs.groqModel = newModel
-                        onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel)
+                        onModelAutoSwitched?.invoke(CouncilBackend.GROQ, newModel, null)
                     },
                     onPartialText = onPartial,
                 ).text
@@ -700,7 +789,24 @@ object AiCouncilEngine {
                     userMessage = userPrompt,
                     onModelAutoSwitched = { newModel ->
                         prefs.openRouterModel = newModel
-                        onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel)
+                        onModelAutoSwitched?.invoke(CouncilBackend.OPENROUTER, newModel, null)
+                    },
+                    onPartialText = onPartial,
+                ).text
+            }
+            CouncilBackend.CUSTOM -> {
+                val cfg = requireNotNull(member.customConfig) { "Custom provider configuration missing." }
+                PollinationsFreeClient.generateCustomProviderChat(
+                    endpointUrl = cfg.endpointUrl,
+                    apiKey = cfg.apiKey,
+                    modelName = cfg.modelId,
+                    providerLabel = member.displayName,
+                    systemPrompt = systemPrompt,
+                    history = history,
+                    memoryContext = memoryContext,
+                    userMessage = userPrompt,
+                    onModelAutoSwitched = { newModel ->
+                        onModelAutoSwitched?.invoke(CouncilBackend.CUSTOM, newModel, cfg.id)
                     },
                     onPartialText = onPartial,
                 ).text

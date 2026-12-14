@@ -28,6 +28,7 @@ import com.reet.assistant.data.AttachedImage
 import com.reet.assistant.data.BackupManager
 import com.reet.assistant.data.ChatMessage
 import com.reet.assistant.data.ChatSession
+import com.reet.assistant.data.CustomProviderRecord
 import com.reet.assistant.data.CustomSkillItem
 import com.reet.assistant.data.DailySpendPoint
 import com.reet.assistant.data.DocumentChunker
@@ -49,6 +50,7 @@ import com.reet.assistant.engine.CloudHybridClient
 import com.reet.assistant.engine.CouncilBackend
 import com.reet.assistant.engine.CouncilMessageParser
 import com.reet.assistant.engine.CouncilRosterBuilder
+import com.reet.assistant.engine.CustomProviderUrlHelper
 import com.reet.assistant.engine.DetectedApiKeys
 import com.reet.assistant.engine.GeminiTurnResult
 import com.reet.assistant.engine.ImageGenClient
@@ -135,6 +137,9 @@ data class ReetUiState(
     val discoveredGroqModels: List<String> = emptyList(),
     val openRouterApiKey: String = "",
     val openRouterModel: String = AppPreferences.DEFAULT_OPENROUTER_MODEL,
+    val customProviders: List<CustomProviderRecord> = emptyList(),
+    val activeCustomProviderId: String = "",
+    val discoveredCustomModels: List<String> = emptyList(),
     val activeSquadChip: SquadChipMode = SquadChipMode.AUTO,
     val aiProvider: AiProviderMode = AppPreferences.DEFAULT_GEMINI_MODEL.let { AiProviderMode.AUTO },
     val systemPrompt: String = AppPreferences.DEFAULT_SYSTEM_PROMPT,
@@ -188,17 +193,25 @@ data class ReetUiState(
     val isJarvisReady: Boolean
         get() = openRouterApiKey.isNotBlank()
 
+    val isCustomProviderReady: Boolean
+        get() = customProviders.any { it.endpointUrl.isNotBlank() }
+
+    val activeCustomProvider: CustomProviderRecord?
+        get() = customProviders.firstOrNull { it.id == activeCustomProviderId } ?: customProviders.firstOrNull()
+
     val resolvedProvider: AiProviderMode
         get() = when (aiProvider) {
             AiProviderMode.GEMINI -> AiProviderMode.GEMINI
             AiProviderMode.GROQ -> AiProviderMode.GROQ
             AiProviderMode.OPENROUTER -> AiProviderMode.OPENROUTER
+            AiProviderMode.CUSTOM -> AiProviderMode.CUSTOM
             AiProviderMode.FREE_CLOUD -> AiProviderMode.FREE_CLOUD
             AiProviderMode.COUNCIL -> AiProviderMode.COUNCIL
             AiProviderMode.AUTO -> when {
                 geminiApiKey.isNotBlank() -> AiProviderMode.GEMINI
                 groqApiKey.isNotBlank() -> AiProviderMode.GROQ
                 openRouterApiKey.isNotBlank() -> AiProviderMode.OPENROUTER
+                isCustomProviderReady -> AiProviderMode.CUSTOM
                 else -> AiProviderMode.FREE_CLOUD
             }
         }
@@ -211,6 +224,7 @@ data class ReetUiState(
             AiProviderMode.FREE_CLOUD, AiProviderMode.AUTO -> true
             AiProviderMode.GROQ -> groqApiKey.isNotBlank()
             AiProviderMode.OPENROUTER -> openRouterApiKey.isNotBlank()
+            AiProviderMode.CUSTOM -> activeCustomProvider != null
             AiProviderMode.GEMINI -> geminiApiKey.isNotBlank()
             AiProviderMode.COUNCIL -> CouncilRosterBuilder.buildMembers(
                 geminiKey = geminiApiKey,
@@ -218,6 +232,8 @@ data class ReetUiState(
                 groqKey = groqApiKey,
                 openRouterKey = openRouterApiKey,
                 openRouterModel = openRouterModel,
+                groqModel = groqModel,
+                customProviders = customProviders,
             ).size >= 2
         }
 
@@ -230,6 +246,7 @@ data class ReetUiState(
             AiProviderMode.OPENROUTER -> "Jarvis • " + (
                 AppPreferences.OPENROUTER_MODEL_CHOICES.firstOrNull { it.id == openRouterModel }?.label ?: openRouterModel
                 )
+            AiProviderMode.CUSTOM -> "${activeCustomProvider?.name ?: "Custom"} • Custom Link"
             AiProviderMode.GEMINI, AiProviderMode.AUTO -> "Reet • " + (
                 AppPreferences.GEMINI_MODEL_CHOICES.firstOrNull { it.id == geminiModel }?.label ?: geminiModel
                 )
@@ -240,8 +257,10 @@ data class ReetUiState(
                     groqKey = groqApiKey,
                     openRouterKey = openRouterApiKey,
                     openRouterModel = openRouterModel,
+                    groqModel = groqModel,
+                    customProviders = customProviders,
                 ).size
-                if (count >= 2) "AI Council ($count AIs)" else "AI Council (Add 2+ Keys)"
+                if (count >= 2) "AI Council ($count AIs)" else "AI Council (Add 2+ AIs)"
             }
         }
 
@@ -380,6 +399,8 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 groqModel = prefs.groqModel,
                 openRouterApiKey = prefs.openRouterApiKey,
                 openRouterModel = prefs.openRouterModel,
+                customProviders = prefs.customProviders,
+                activeCustomProviderId = prefs.activeCustomProviderId,
                 aiProvider = AiProviderMode.fromPref(prefs.aiProvider),
                 systemPrompt = prefs.systemPrompt,
                 companionNickname = prefs.companionNickname,
@@ -820,11 +841,11 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             LocalSkillRouter.match(text, state.customSkills)?.customPromptOverride == null
         val provider = state.resolvedProvider
         val rawParsed = if (!isImageRequest && !directLocalSkill) {
-            SquadRequestRouter.parse(text, state.activeSquadChip, provider)
+            SquadRequestRouter.parse(text, state.activeSquadChip, provider, state.customProviders)
         } else {
             ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), text)
         }
-        val squadParsed = normalizeSquadForProvider(rawParsed, provider, attachedImg, isImageRequest, directLocalSkill)
+        val squadParsed = normalizeSquadForProvider(rawParsed, provider, state.activeCustomProvider?.id, attachedImg, isImageRequest, directLocalSkill)
         val useSquadMultiEngine = shouldRouteViaSquadEngine(squadParsed, attachedImg)
 
         if (!isImageRequest && !directLocalSkill) {
@@ -883,6 +904,7 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
     private fun normalizeSquadForProvider(
         parsed: ParsedSquadRequest,
         provider: AiProviderMode,
+        activeCustomId: String?,
         attachedImage: AttachedImage?,
         isImageRequest: Boolean,
         runsLocalSkillDirectly: Boolean,
@@ -892,6 +914,12 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         return when (provider) {
             AiProviderMode.GROQ -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.FRIDAY), parsed.cleanPrompt)
             AiProviderMode.OPENROUTER -> ParsedSquadRequest(SquadTurnKind.NAMED_DIRECT, listOf(SquadAgentId.JARVIS), parsed.cleanPrompt)
+            AiProviderMode.CUSTOM -> ParsedSquadRequest(
+                SquadTurnKind.NAMED_DIRECT,
+                listOf(SquadAgentId.CUSTOM),
+                parsed.cleanPrompt,
+                listOfNotNull(activeCustomId),
+            )
             else -> parsed
         }
     }
@@ -922,13 +950,17 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
             return null
         }
 
-        val activeTargets = CouncilRosterBuilder.buildMembers(
+        val membersList = CouncilRosterBuilder.buildMembers(
             geminiKey = state.geminiApiKey,
             geminiModel = state.geminiModel,
             groqKey = state.groqApiKey,
             openRouterKey = state.openRouterApiKey,
             openRouterModel = state.openRouterModel,
-        ).associateBy { it.agentId }
+            groqModel = state.groqModel,
+            customProviders = state.customProviders,
+            onlySquadEnabledCustom = (parsed.kind != SquadTurnKind.NAMED_DIRECT),
+        )
+        val activeIds = membersList.map { it.agentId }.toSet()
 
         return when (parsed.kind) {
             SquadTurnKind.NAMED_DIRECT -> {
@@ -944,24 +976,28 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                         state.geminiApiKey,
                         state.groqApiKey,
                         state.openRouterApiKey,
+                        state.customProviders,
                     )
-                    if (parsed.targets.none { it in activeTargets }) {
-                        "Is AI ko chalane ke liye key Chat box mein paste karein: ${missing.joinToString(", ")}"
+                    if (parsed.targets.none { it in activeIds }) {
+                        "Is AI ko chalane ke liye setup karein: ${missing.joinToString(", ")}"
                     } else {
                         null
                     }
                 }
             }
             SquadTurnKind.ALL_DIRECT -> {
-                if (activeTargets.isEmpty()) {
-                    "Kam se kam ek AI key (Reet=Gemini, Friday=Groq, Jarvis=OpenRouter) Chat box mein paste karein."
+                if (membersList.isEmpty()) {
+                    "Kam se kam ek AI key ya Custom Provider Link Settings mein add karein."
                 } else {
                     null
                 }
             }
             SquadTurnKind.DISCUSS -> {
-                if (parsed.targets.count { it in activeTargets } < 2) {
-                    "Apas mein discuss karwane ke liye kam se kam 2 AIs ki API keys paste karein (Reet=AIzaSy..., Friday=gsk_..., Jarvis=sk-or-v1-...)."
+                val eligibleCount = membersList.count {
+                    it.agentId in parsed.targets || (it.agentId == SquadAgentId.CUSTOM && it.customConfig?.includeInSquad == true)
+                }
+                if (eligibleCount < 2) {
+                    "Apas mein discuss karwane ke liye kam se kam 2 AIs (Reet/Friday/Jarvis ya Custom Link) add karein."
                 } else {
                     null
                 }
@@ -982,8 +1018,13 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     null
                 }
-                AiProviderMode.COUNCIL -> if (activeTargets.size < 2) {
-                    "AI Council (Discuss) ke liye kam se kam 2 AIs ki keys paste karein."
+                AiProviderMode.CUSTOM -> if (state.activeCustomProvider == null) {
+                    "Settings -> Custom AI Providers mein koi AI link add karein."
+                } else {
+                    null
+                }
+                AiProviderMode.COUNCIL -> if (membersList.size < 2) {
+                    "AI Council (Discuss) ke liye kam se kam 2 AIs add karein."
                 } else {
                     null
                 }
@@ -1060,11 +1101,18 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         val provider = stateSnapshot.resolvedProvider
         val squadParsed = explicitSquadParsed ?: run {
             val rawParsed = if (imagePrompt == null && !runsLocalSkillDirectly) {
-                SquadRequestRouter.parse(modelUserText, stateSnapshot.activeSquadChip, provider)
+                SquadRequestRouter.parse(modelUserText, stateSnapshot.activeSquadChip, provider, stateSnapshot.customProviders)
             } else {
                 ParsedSquadRequest(SquadTurnKind.DEFAULT_SINGLE, emptyList(), modelUserText)
             }
-            normalizeSquadForProvider(rawParsed, provider, attachedImage, imagePrompt != null, runsLocalSkillDirectly)
+            normalizeSquadForProvider(
+                rawParsed,
+                provider,
+                stateSnapshot.activeCustomProvider?.id,
+                attachedImage,
+                imagePrompt != null,
+                runsLocalSkillDirectly,
+            )
         }
         val isSquadMultiTurn = !runsLocalSkillDirectly && imagePrompt == null && shouldRouteViaSquadEngine(squadParsed, attachedImage)
         val reetForcedSingle = !isSquadMultiTurn &&
@@ -1446,24 +1494,39 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
                 prefs = prefs,
                 kind = squadParsed.kind,
                 requestedTargets = squadParsed.targets,
+                requestedCustomIds = squadParsed.customProviderIds,
                 geminiKey = stateSnapshot.geminiApiKey,
                 geminiModel = stateSnapshot.geminiModel,
                 groqKey = stateSnapshot.groqApiKey,
                 groqModel = stateSnapshot.groqModel,
                 openRouterKey = stateSnapshot.openRouterApiKey,
                 openRouterModel = stateSnapshot.openRouterModel,
+                customProviders = stateSnapshot.customProviders,
+                activeCustomProviderId = stateSnapshot.activeCustomProviderId,
                 ownerNickname = stateSnapshot.companionNickname,
                 reetBaseSystemPrompt = stateSnapshot.systemPrompt,
                 history = historyBeforeSend,
                 memoryContext = memoryContext,
                 userQuestion = squadParsed.cleanPrompt,
-                onModelAutoSwitched = { backend, newModel ->
+                onModelAutoSwitched = { backend, newModel, customId ->
                     when (backend) {
                         CouncilBackend.GROQ -> _uiState.update {
                             it.copy(groqModel = newModel, statusBanner = "Friday model auto-switched to: $newModel")
                         }
                         CouncilBackend.OPENROUTER -> _uiState.update {
                             it.copy(openRouterModel = newModel, statusBanner = "Jarvis model auto-switched to: $newModel")
+                        }
+                        CouncilBackend.CUSTOM -> {
+                            val updatedList = prefs.customProviders.map { cp ->
+                                if (cp.id == customId) cp.copy(modelId = newModel) else cp
+                            }
+                            prefs.customProviders = updatedList
+                            _uiState.update {
+                                it.copy(
+                                    customProviders = updatedList,
+                                    statusBanner = "Custom provider model auto-set to: $newModel",
+                                )
+                            }
                         }
                         CouncilBackend.GEMINI -> Unit
                     }
@@ -2605,6 +2668,145 @@ class ReetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val next = if (state.activeSquadChip == chip) SquadChipMode.AUTO else chip
             state.copy(activeSquadChip = next)
+        }
+    }
+
+    fun saveCustomProvider(
+        name: String,
+        endpointUrl: String,
+        modelId: String,
+        apiKey: String,
+        includeInSquad: Boolean,
+    ) {
+        val cleanUrl = endpointUrl.trim()
+        if (cleanUrl.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Custom provider link (URL) zaroor daalein.") }
+            return
+        }
+        val normalizedUrl = CustomProviderUrlHelper.normalizeBaseInput(cleanUrl)
+        val cleanName = name.trim().ifBlank { "Custom AI" }
+        val newRecord = CustomProviderRecord(
+            id = "cp_${System.currentTimeMillis()}",
+            name = cleanName,
+            endpointUrl = normalizedUrl,
+            modelId = modelId.trim(),
+            apiKey = apiKey.trim(),
+            includeInSquad = includeInSquad,
+        )
+        val updated = prefs.customProviders + newRecord
+        prefs.customProviders = updated
+        prefs.activeCustomProviderId = newRecord.id
+        _uiState.update {
+            it.copy(
+                customProviders = updated,
+                activeCustomProviderId = newRecord.id,
+                discoveredCustomModels = emptyList(),
+                statusBanner = "$cleanName custom link saved & activated!",
+            )
+        }
+        if (newRecord.modelId.isBlank()) {
+            testAndFetchCustomProviderModels(normalizedUrl, newRecord.apiKey, updateCustomId = newRecord.id)
+        }
+    }
+
+    fun selectActiveCustomProvider(providerId: String) {
+        prefs.activeCustomProviderId = providerId
+        val chosen = prefs.customProviders.firstOrNull { it.id == providerId }
+        _uiState.update {
+            it.copy(
+                activeCustomProviderId = providerId,
+                statusBanner = if (chosen != null) "Active Custom AI: ${chosen.name}" else it.statusBanner,
+            )
+        }
+    }
+
+    fun toggleCustomProviderSquad(providerId: String, includeInSquad: Boolean) {
+        val updated = prefs.customProviders.map {
+            if (it.id == providerId) it.copy(includeInSquad = includeInSquad) else it
+        }
+        prefs.customProviders = updated
+        _uiState.update { it.copy(customProviders = updated) }
+    }
+
+    fun deleteCustomProvider(providerId: String) {
+        val updated = prefs.customProviders.filterNot { it.id == providerId }
+        prefs.customProviders = updated
+        val nextActive = if (prefs.activeCustomProviderId == providerId) {
+            updated.firstOrNull()?.id.orEmpty()
+        } else {
+            prefs.activeCustomProviderId
+        }
+        prefs.activeCustomProviderId = nextActive
+        _uiState.update { state ->
+            val nextChip = if (updated.isEmpty() && state.activeSquadChip == SquadChipMode.CUSTOM) {
+                SquadChipMode.AUTO
+            } else {
+                state.activeSquadChip
+            }
+            state.copy(
+                customProviders = updated,
+                activeCustomProviderId = nextActive,
+                activeSquadChip = nextChip,
+                statusBanner = "Custom provider removed.",
+            )
+        }
+    }
+
+    fun testAndFetchCustomProviderModels(
+        endpointUrl: String,
+        apiKey: String,
+        modelId: String = "",
+        updateCustomId: String? = null,
+    ) {
+        val cleanUrl = endpointUrl.trim()
+        if (cleanUrl.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Pehle URL link daalein.") }
+            return
+        }
+        _uiState.update { it.copy(statusBanner = "Link check aur models fetch ho rahe hain...") }
+        viewModelScope.launch {
+            val models = PollinationsFreeClient.fetchModelsForCustomUrl(cleanUrl, apiKey)
+            if (models.isNotEmpty()) {
+                val updatedList = if (updateCustomId != null) {
+                    val list = prefs.customProviders.map { cp ->
+                        if (cp.id == updateCustomId && cp.modelId.isBlank()) cp.copy(modelId = models.first()) else cp
+                    }
+                    prefs.customProviders = list
+                    list
+                } else {
+                    prefs.customProviders
+                }
+                _uiState.update {
+                    it.copy(
+                        customProviders = updatedList,
+                        discoveredCustomModels = models,
+                        statusBanner = "Connected! ${models.size} models mile (${models.first()}).",
+                    )
+                }
+            } else {
+                val pingOk = runCatching {
+                    PollinationsFreeClient.generateCustomProviderChat(
+                        endpointUrl = cleanUrl,
+                        apiKey = apiKey,
+                        modelName = modelId.trim(),
+                        providerLabel = "Custom Link",
+                        systemPrompt = "Reply with OK in 1 word.",
+                        history = emptyList(),
+                        memoryContext = "",
+                        userMessage = "ping",
+                    ).text.isNotBlank()
+                }
+                _uiState.update {
+                    it.copy(
+                        discoveredCustomModels = emptyList(),
+                        statusBanner = if (pingOk.getOrDefault(false)) {
+                            "Custom link working hai! Ready to chat."
+                        } else {
+                            "Link test failed (${pingOk.exceptionOrNull()?.message ?: "Check URL / Model ID"})."
+                        },
+                    )
+                }
+            }
         }
     }
 

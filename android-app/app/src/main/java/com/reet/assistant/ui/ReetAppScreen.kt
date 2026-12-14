@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
@@ -239,6 +240,11 @@ fun ReetAppScreen(
     onActivateOpenRouterKey: (String) -> Unit,
     onSelectOpenRouterModel: (String) -> Unit,
     onSelectSquadChip: (SquadChipMode) -> Unit,
+    onSaveCustomProvider: (String, String, String, String, Boolean) -> Unit,
+    onSelectActiveCustomProvider: (String) -> Unit,
+    onToggleCustomProviderSquad: (String, Boolean) -> Unit,
+    onDeleteCustomProvider: (String) -> Unit,
+    onTestCustomProvider: (String, String, String) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
@@ -475,6 +481,11 @@ fun ReetAppScreen(
                             onSyncGroqModels = onSyncGroqModels,
                             onActivateOpenRouterKey = onActivateOpenRouterKey,
                             onSelectOpenRouterModel = onSelectOpenRouterModel,
+                            onSaveCustomProvider = onSaveCustomProvider,
+                            onSelectActiveCustomProvider = onSelectActiveCustomProvider,
+                            onToggleCustomProviderSquad = onToggleCustomProviderSquad,
+                            onDeleteCustomProvider = onDeleteCustomProvider,
+                            onTestCustomProvider = onTestCustomProvider,
                             onSaveCompanionSettings = onSaveCompanionSettings,
                             onTestCompanionCheckIn = onTestCompanionCheckIn,
                             onSelectThemeMode = onSelectThemeMode,
@@ -615,7 +626,7 @@ private fun GlassTopHeader(
                             state.isTemporaryChat -> MaterialTheme.colorScheme.secondary
                             state.isGenerating -> Color(0xFF38BDF8)
                             state.wakeWordEnabled && state.wakeWordServiceRunning -> Color(0xFF10B981)
-                            state.isGeminiReady || state.isGroqReady || state.isJarvisReady -> MaterialTheme.colorScheme.primary
+                            state.isGeminiReady || state.isGroqReady || state.isJarvisReady || state.isCustomProviderReady -> MaterialTheme.colorScheme.primary
                             else -> Color(0xFFF59E0B)
                         }
                     )
@@ -996,12 +1007,15 @@ private fun ChatView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val heroAgents = listOf(
-                            Triple(SquadChipMode.REET, state.isGeminiReady, "Gemini"),
-                            Triple(SquadChipMode.FRIDAY, state.isGroqReady, "Groq"),
-                            Triple(SquadChipMode.JARVIS, state.isJarvisReady, "OpenRouter"),
-                        )
-                        for ((chip, ready, _) in heroAgents) {
+                        val heroAgents = buildList {
+                            add(Triple(SquadChipMode.REET, state.isGeminiReady, SquadChipMode.REET.label))
+                            add(Triple(SquadChipMode.FRIDAY, state.isGroqReady, SquadChipMode.FRIDAY.label))
+                            add(Triple(SquadChipMode.JARVIS, state.isJarvisReady, SquadChipMode.JARVIS.label))
+                            state.activeCustomProvider?.let { custom ->
+                                add(Triple(SquadChipMode.CUSTOM, true, custom.name.take(12)))
+                            }
+                        }
+                        for ((chip, ready, chipTitle) in heroAgents) {
                             val vis = squadChipVisual(chip, MaterialTheme.colorScheme.secondary)
                             WaterDropButton(
                                 onClick = {
@@ -1022,7 +1036,7 @@ private fun ChatView(
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Text(
-                                        text = chip.label,
+                                        text = chipTitle,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -1338,13 +1352,16 @@ private fun ChatView(
             }
         }
 
-        val squadBarChips = listOf(
-            SquadChipMode.REET,
-            SquadChipMode.FRIDAY,
-            SquadChipMode.JARVIS,
-            SquadChipMode.ALL,
-            SquadChipMode.DISCUSS,
-        )
+        val squadBarChips = buildList {
+            add(SquadChipMode.REET)
+            add(SquadChipMode.FRIDAY)
+            add(SquadChipMode.JARVIS)
+            if (state.isCustomProviderReady) {
+                add(SquadChipMode.CUSTOM)
+            }
+            add(SquadChipMode.ALL)
+            add(SquadChipMode.DISCUSS)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1356,12 +1373,23 @@ private fun ChatView(
             for (chip in squadBarChips) {
                 val active = state.activeSquadChip == chip
                 val visual = squadChipVisual(chip, MaterialTheme.colorScheme.secondary)
+                val chipLabel = if (chip == SquadChipMode.CUSTOM) {
+                    state.activeCustomProvider?.name?.take(12) ?: chip.label
+                } else {
+                    chip.label
+                }
                 val ready = when (chip) {
                     SquadChipMode.REET -> state.isGeminiReady
                     SquadChipMode.FRIDAY -> state.isGroqReady
                     SquadChipMode.JARVIS -> state.isJarvisReady
-                    SquadChipMode.ALL -> state.isGeminiReady || state.isGroqReady || state.isJarvisReady
-                    SquadChipMode.DISCUSS -> listOf(state.isGeminiReady, state.isGroqReady, state.isJarvisReady).count { it } >= 2
+                    SquadChipMode.CUSTOM -> state.isCustomProviderReady
+                    SquadChipMode.ALL -> state.isGeminiReady || state.isGroqReady || state.isJarvisReady || state.isCustomProviderReady
+                    SquadChipMode.DISCUSS -> listOf(
+                        state.isGeminiReady,
+                        state.isGroqReady,
+                        state.isJarvisReady,
+                        state.customProviders.any { it.includeInSquad },
+                    ).count { it } >= 2
                     SquadChipMode.AUTO -> true
                 }
                 WaterDropButton(
@@ -1381,7 +1409,7 @@ private fun ChatView(
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
-                            text = chip.label,
+                            text = chipLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                             color = if (active) Color.White else MaterialTheme.colorScheme.onBackground,
@@ -1464,7 +1492,8 @@ private fun ChatView(
                                     SquadChipMode.REET -> "Ask Reet (Gemini)..."
                                     SquadChipMode.FRIDAY -> "Ask Friday (Groq)..."
                                     SquadChipMode.JARVIS -> "Ask Jarvis (OpenRouter Free)..."
-                                    SquadChipMode.ALL -> "All jawab do (Reet, Friday, Jarvis)..."
+                                    SquadChipMode.CUSTOM -> "Ask ${state.activeCustomProvider?.name ?: "Custom Link"}..."
+                                    SquadChipMode.ALL -> "All jawab do..."
                                     SquadChipMode.DISCUSS -> "Apas main discuss karke jawab do..."
                                 }
                                 AnimatedContent(
@@ -1554,6 +1583,7 @@ private fun squadChipVisual(chip: SquadChipMode, secondary: Color): SquadVisualS
     SquadChipMode.REET -> SquadVisualStyle(Icons.Rounded.AutoAwesome, Color(0xFF3B82F6))
     SquadChipMode.FRIDAY -> SquadVisualStyle(Icons.Rounded.Bolt, Color(0xFFF97316))
     SquadChipMode.JARVIS -> SquadVisualStyle(Icons.Rounded.SmartToy, Color(0xFF10B981))
+    SquadChipMode.CUSTOM -> SquadVisualStyle(Icons.Rounded.Link, Color(0xFF06B6D4))
     SquadChipMode.ALL -> SquadVisualStyle(Icons.Rounded.Groups, Color(0xFF8B5CF6))
     SquadChipMode.DISCUSS, SquadChipMode.AUTO -> SquadVisualStyle(Icons.Rounded.Forum, secondary)
 }
@@ -1562,6 +1592,7 @@ private fun councilSpeakerVisual(accentKey: String, primary: Color, secondary: C
     "reet", "gemini", "gemini_pro" -> SquadVisualStyle(Icons.Rounded.AutoAwesome, Color(0xFF3B82F6))
     "friday", "groq_70b", "groq_8b" -> SquadVisualStyle(Icons.Rounded.Bolt, Color(0xFFF97316))
     "jarvis", "openrouter" -> SquadVisualStyle(Icons.Rounded.SmartToy, Color(0xFF10B981))
+    "custom" -> SquadVisualStyle(Icons.Rounded.Link, Color(0xFF06B6D4))
     "consensus" -> SquadVisualStyle(Icons.Rounded.Verified, secondary)
     else -> SquadVisualStyle(Icons.Rounded.Forum, primary)
 }
@@ -1876,6 +1907,11 @@ private fun SettingsHubView(
     onSyncGroqModels: () -> Unit,
     onActivateOpenRouterKey: (String) -> Unit,
     onSelectOpenRouterModel: (String) -> Unit,
+    onSaveCustomProvider: (String, String, String, String, Boolean) -> Unit,
+    onSelectActiveCustomProvider: (String) -> Unit,
+    onToggleCustomProviderSquad: (String, Boolean) -> Unit,
+    onDeleteCustomProvider: (String) -> Unit,
+    onTestCustomProvider: (String, String, String) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
@@ -1963,6 +1999,11 @@ private fun SettingsHubView(
                 onSyncGroqModels = onSyncGroqModels,
                 onActivateOpenRouterKey = onActivateOpenRouterKey,
                 onSelectOpenRouterModel = onSelectOpenRouterModel,
+                onSaveCustomProvider = onSaveCustomProvider,
+                onSelectActiveCustomProvider = onSelectActiveCustomProvider,
+                onToggleCustomProviderSquad = onToggleCustomProviderSquad,
+                onDeleteCustomProvider = onDeleteCustomProvider,
+                onTestCustomProvider = onTestCustomProvider,
                 onSaveCompanionSettings = onSaveCompanionSettings,
                 onTestCompanionCheckIn = onTestCompanionCheckIn,
                 onRequestNotificationPermission = onRequestNotificationPermission,
@@ -2037,6 +2078,11 @@ private fun GeneralSettingsSection(
     onSyncGroqModels: () -> Unit,
     onActivateOpenRouterKey: (String) -> Unit,
     onSelectOpenRouterModel: (String) -> Unit,
+    onSaveCustomProvider: (String, String, String, String, Boolean) -> Unit,
+    onSelectActiveCustomProvider: (String) -> Unit,
+    onToggleCustomProviderSquad: (String, Boolean) -> Unit,
+    onDeleteCustomProvider: (String) -> Unit,
+    onTestCustomProvider: (String, String, String) -> Unit,
     onSaveCompanionSettings: (String, Boolean, String, String, String, String) -> Unit,
     onTestCompanionCheckIn: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
@@ -2053,6 +2099,11 @@ private fun GeneralSettingsSection(
     var modelName by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
     var groqKey by remember(state.groqApiKey) { mutableStateOf(state.groqApiKey) }
     var openRouterKey by remember(state.openRouterApiKey) { mutableStateOf(state.openRouterApiKey) }
+    var customName by remember { mutableStateOf("") }
+    var customUrl by remember { mutableStateOf("") }
+    var customModel by remember { mutableStateOf("") }
+    var customKey by remember { mutableStateOf("") }
+    var customSquad by remember { mutableStateOf(true) }
     var nickname by remember(state.companionNickname) { mutableStateOf(state.companionNickname) }
     var checkInEnabled by remember(state.companionCheckInEnabled) { mutableStateOf(state.companionCheckInEnabled) }
     var slot1 by remember(state.checkInSlot1) { mutableStateOf(state.checkInSlot1) }
@@ -2303,6 +2354,207 @@ private fun GeneralSettingsSection(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Activate Jarvis (OpenRouter)", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        LiquidGlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Link,
+                        contentDescription = null,
+                        tint = Color(0xFF06B6D4),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text("Custom AI Providers (Any Free Link)", fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    text = "Kisi bhi free link (OpenAI-compatible URL, Ollama, LM Studio, Nvidia NIM, Pollinations, OpenCode Zen, Cloudflare proxy) ko connect karke free AI chalayein — API key optional hai.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (tpl in AppPreferences.CUSTOM_PROVIDER_TEMPLATES) {
+                        WaterDropButton(
+                            onClick = {
+                                customName = tpl.defaultName
+                                customUrl = tpl.endpointUrl
+                                customModel = tpl.defaultModel
+                            },
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = tpl.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    label = { Text("Provider / AI Name (e.g. Nova, Ollama)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                OutlinedTextField(
+                    value = customUrl,
+                    onValueChange = { customUrl = it },
+                    label = { Text("Endpoint Link / URL (https://... or http://127.0.0.1:11434/v1)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                OutlinedTextField(
+                    value = customModel,
+                    onValueChange = { customModel = it },
+                    label = { Text("Model ID (Optional — blank chhodne par auto detect)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                OutlinedTextField(
+                    value = customKey,
+                    onValueChange = { customKey = it },
+                    label = { Text("API Key (Optional — free link ke liye blank rakhein)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                if (state.discoveredCustomModels.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (discoveredId in state.discoveredCustomModels.take(12)) {
+                            val selected = customModel == discoveredId
+                            WaterDropButton(
+                                onClick = { customModel = discoveredId },
+                                accent = selected,
+                                accentColor = Color(0xFF06B6D4),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = discoveredId,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Include in 'All' & 'Discuss' team",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = customSquad, onCheckedChange = { customSquad = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WaterDropButton(
+                        onClick = { onTestCustomProvider(customUrl, customKey, customModel) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Test & Fetch", fontWeight = FontWeight.SemiBold)
+                    }
+                    WaterDropButton(
+                        onClick = {
+                            onSaveCustomProvider(customName, customUrl, customModel, customKey, customSquad)
+                            customName = ""
+                            customUrl = ""
+                            customModel = ""
+                            customKey = ""
+                        },
+                        accent = customUrl.isNotBlank(),
+                        accentColor = Color(0xFF06B6D4),
+                        enabled = customUrl.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = "Save Link",
+                            color = if (customUrl.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                if (state.customProviders.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("Saved Custom Links", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    for (cp in state.customProviders) {
+                        val isActiveCustom = cp.id == state.activeCustomProvider?.id
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cp.name + if (isActiveCustom) " (Active)" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isActiveCustom) Color(0xFF06B6D4) else MaterialTheme.colorScheme.onBackground,
+                                )
+                                Text(
+                                    text = "${cp.endpointUrl} • ${cp.modelId.ifBlank { "auto" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (!isActiveCustom) {
+                                WaterDropButton(
+                                    onClick = { onSelectActiveCustomProvider(cp.id) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Use", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            IconButton(
+                                onClick = { onToggleCustomProviderSquad(cp.id, !cp.includeInSquad) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Groups,
+                                    contentDescription = "Toggle in Squad",
+                                    tint = if (cp.includeInSquad) Color(0xFF06B6D4) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteCustomProvider(cp.id) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Remove Custom Link",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
