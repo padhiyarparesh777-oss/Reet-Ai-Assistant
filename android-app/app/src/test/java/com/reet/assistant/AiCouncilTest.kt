@@ -273,35 +273,34 @@ class AiCouncilTest {
         )
         assertFalse(reetCodePlugins.any { it.name.contains("Senior Code Architect") })
 
-        val (fridayCrypto, fridayCryptoMatches) = ModelPluginsRouter.selectApplicablePlugins(
+        val (fridayCryptoPrompts, fridayCryptoMatches) = ModelPluginsRouter.selectApplicablePlugins(
             plugins = builtins,
             agentKey = AiPluginRecord.AGENT_FRIDAY,
             userText = "/crypto ethereum",
         )
-        assertTrue(fridayCrypto.any { it.triggerPrefix == "/crypto" })
-        assertTrue(fridayCryptoMatches.isNotEmpty())
+        assertFalse(fridayCryptoPrompts.any { it.triggerPrefix.isNotBlank() })
+        assertTrue(fridayCryptoMatches.any { it.plugin.id == "builtin_crypto_live" && it.extractedQuery == "ethereum" })
 
-        val (jarvisCrypto, _) = ModelPluginsRouter.selectApplicablePlugins(
+        val (_, jarvisCryptoMatches) = ModelPluginsRouter.selectApplicablePlugins(
             plugins = builtins,
             agentKey = AiPluginRecord.AGENT_JARVIS,
             userText = "/crypto ethereum",
         )
-        assertTrue(jarvisCrypto.any { it.triggerPrefix == "/crypto" })
+        assertTrue(jarvisCryptoMatches.any { it.plugin.id == "builtin_crypto_live" && it.extractedQuery == "ethereum" })
 
-        val (reetCrypto, _) = ModelPluginsRouter.selectApplicablePlugins(
+        val (_, reetCryptoMatches) = ModelPluginsRouter.selectApplicablePlugins(
             plugins = builtins,
             agentKey = AiPluginRecord.AGENT_REET,
             userText = "/crypto ethereum",
         )
-        assertFalse(reetCrypto.any { it.triggerPrefix == "/crypto" })
+        assertFalse(reetCryptoMatches.any { it.plugin.id == "builtin_crypto_live" })
 
-        val (reetTr, reetTrMatches) = ModelPluginsRouter.selectApplicablePlugins(
+        val (_, reetTrMatches) = ModelPluginsRouter.selectApplicablePlugins(
             plugins = builtins,
             agentKey = AiPluginRecord.AGENT_REET,
             userText = "/tr Namaste",
         )
-        assertTrue(reetTr.any { it.triggerPrefix == "/tr" })
-        assertTrue(reetTrMatches.isNotEmpty())
+        assertTrue(reetTrMatches.any { it.plugin.id == "builtin_hinglish_translator" && it.extractedQuery == "Namaste" })
 
         val customPlugin = AiPluginRecord(
             id = "custom_test_1",
@@ -315,24 +314,27 @@ class AiCouncilTest {
             preInstalled = false,
             category = "Custom",
         )
-        val (customMatched, _) = ModelPluginsRouter.selectApplicablePlugins(
+        val (_, customMatches) = ModelPluginsRouter.selectApplicablePlugins(
             plugins = builtins + customPlugin,
             agentKey = AiPluginRecord.AGENT_CUSTOM,
             userText = "/news AI update",
         )
-        assertTrue(customMatched.any { it.id == "custom_test_1" })
+        assertTrue(customMatches.any { it.plugin.id == "custom_test_1" && it.extractedQuery == "AI update" })
 
-        val (reetCustomIgnored, _) = ModelPluginsRouter.selectApplicablePlugins(
+        val (_, reetCustomIgnoredMatches) = ModelPluginsRouter.selectApplicablePlugins(
             plugins = builtins + customPlugin,
             agentKey = AiPluginRecord.AGENT_REET,
             userText = "/news AI update",
         )
-        assertFalse(reetCustomIgnored.any { it.id == "custom_test_1" })
+        assertFalse(reetCustomIgnoredMatches.any { it.plugin.id == "custom_test_1" })
 
         val formatted = ModelPluginsRouter.formatWebhookUrl("https://api.example.com?q={query}", "New Delhi")
-        assertTrue(formatted.contains("Delhi") && !formatted.contains("{query}"))
+        assertEquals("https://api.example.com?q=New%20Delhi", formatted)
 
-        val defaultFormatted = ModelPluginsRouter.formatWebhookUrl("https://wttr.in/{query_or_default}?format=3", "")
-        assertFalse(defaultFormatted.contains("{query_or_default}"))
+        val defaultFormatted = ModelPluginsRouter.formatWebhookUrl(
+            "https://api.coingecko.com/api/v3/simple/price?ids={query_or_bitcoin}&vs_currencies=usd,inr",
+            "",
+        )
+        assertEquals("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,inr", defaultFormatted)
     }
 }
