@@ -279,7 +279,9 @@ object FirebaseCloudSync {
                 tasks = remoteTasks,
                 expenses = remoteExpenses,
             ),
-            // Pass local prompt so DB can apply safe "non-empty remote wins only when local is blank" policy.
+            // Pass local prompt so DB can apply safe conflict-aware policy:
+            //   non-empty remote wins only when local is blank;
+            //   otherwise local is preserved unchanged.
             localSystemPrompt = prefs.systemPrompt,
         )
 
