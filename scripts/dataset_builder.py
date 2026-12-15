@@ -50,12 +50,12 @@ def append_records(
 
     accepted: list[dict[str, Any]] = []
     skipped_duplicates = 0
-    errors: list[str] = []
+    rec_errors: list[str] = []
 
     for idx, rec in enumerate(new_records, start=1):
-        rec_errors, _ = validate_record(rec, idx)
-        if rec_errors:
-            errors.extend(rec_errors)
+        rec_error, _ = validate_record(rec, idx)
+        if rec_error:
+            rec_errors.append(f"Line {idx}: {'; '.join(rec_error)}")
             continue
 
         fp = _conversation_fingerprint(rec)
@@ -65,8 +65,12 @@ def append_records(
         existing_fingerprints.add(fp)
         accepted.append(rec)
 
-    if errors:
-        return 0, skipped_duplicates, errors
+    if rec_errors:
+        # Write accepted records despite some validation errors, then return errors
+        with path.open("a", encoding="utf-8") as handle:
+            for rec in accepted:
+                handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return len(accepted), skipped_duplicates, rec_errors
 
     with path.open("a", encoding="utf-8") as handle:
         for rec in accepted:

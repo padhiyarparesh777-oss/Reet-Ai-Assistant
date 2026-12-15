@@ -179,7 +179,11 @@ def run_training(cfg: dict[str, Any], skip_merge: bool = False) -> None:
         if (item := tokenize_conversation(rec["messages"], tokenizer, max_len)) is not None
     ]
     if not train_rows:
-        raise ValueError("No valid training rows remained after tokenization/truncation.")
+        print(
+            "[WARN] No valid training rows remained after tokenization/truncation. "
+            "No training will be performed. Consider adding more or longer examples."
+        )
+        return
 
     train_dataset = Dataset.from_list(train_rows)
     val_dataset = Dataset.from_list(val_rows) if val_rows else None
