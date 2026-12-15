@@ -120,7 +120,7 @@ object ShareUtils {
         return file
     }
 
-    private fun paginate(text: String, width: Int, paint: Paint, availableHeight: Int): List<String> {
+    private fun paginate(text: String, width: Int, paint: TextPaint, availableHeight: Int): List<String> {
         if (text.isBlank()) return emptyList()
         val pages = mutableListOf<String>()
         var remaining = text
