@@ -345,8 +345,8 @@ private fun SettingsRoot(
             SectionHeader("More")
             SettingsCard {
                 PreferenceRow(
-                    title = "Upgrade plan",
-                    subtitle = "Plans, usage limits and billing architecture",
+                    title = "Plans & usage",
+                    subtitle = "BYO keys and local device usage",
                     icon = Icons.Outlined.WorkspacePremium,
                     onClick = onOpenUpgrade,
                     trailing = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
@@ -365,7 +365,9 @@ private fun SettingsRoot(
 }
 
 private fun providerSummary(providers: List<ProviderUiState>): String {
-    val connected = providers.count { it.hasKey && it.config.baseUrl.isNotBlank() }
+    val connected = providers.count {
+        it.config.baseUrl.isNotBlank() && (it.hasKey || it.config.type == ProviderType.CUSTOM)
+    }
     return when {
         providers.isEmpty() -> "No provider configured"
         connected == 0 -> "${providers.size} configured, no API key saved"
@@ -1442,7 +1444,7 @@ private fun SelectionRow(
                 .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
             Text(
                 value,
                 style = MaterialTheme.typography.bodyMedium,
@@ -1454,7 +1456,7 @@ private fun SelectionRow(
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { (code, title) ->
                 DropdownMenuItem(
-                    text = { Text(title) },
+                    text = { Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface) },
                     onClick = {
                         open = false
                         onSelect(code)

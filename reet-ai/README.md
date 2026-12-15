@@ -171,7 +171,6 @@ Without a configured provider the Create image screen is read-only and says so.
 ### Plans and usage
 The app has **no fake subscription status**. The current mode is BYO keys and costs nothing in-app.
 Local request/token counters are real measurements from provider usage fields (estimated only when a provider omits them).
-Pro/Premium are labelled "Not available in this build"; the billing architecture dialog explains where Play Billing or a custom backend plugs in.
 
 ---
 

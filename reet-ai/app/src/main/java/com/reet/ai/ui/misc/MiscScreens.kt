@@ -19,13 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.Schema
 import androidx.compose.material.icons.outlined.WorkspacePremium
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,7 +45,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.ai.ui.components.SectionHeader
 import com.reet.ai.ui.components.SettingsCard
 import com.reet.ai.ui.components.SimpleTopBar
-import com.reet.ai.ui.components.StatusPill
 import com.reet.ai.vm.SettingsViewModel
 
 @Composable
@@ -59,27 +54,8 @@ fun UpgradeScreen(
     onOpenProviders: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var billingInfo by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { viewModel.load() }
-
-    if (billingInfo) {
-        AlertDialog(
-            onDismissRequest = { billingInfo = false },
-            title = { Text("Billing integration") },
-            text = {
-                Text(
-                    "This build has no payment provider connected, so no subscription can be purchased " +
-                        "and no plan status is faked.\n\nTo enable paid plans, add a BillingClient " +
-                        "(Google Play Billing) or your own payment backend, verify purchases server-side, " +
-                        "and store the entitlement in your user account. The app already tracks local request " +
-                        "and token usage in Settings → Data controls, which a server-side quota check can use.\n\n" +
-                        "Until then, Reet AI uses your own provider keys and bills nothing itself.",
-                )
-            },
-            confirmButton = { TextButton(onClick = { billingInfo = false }) { Text("Got it") } },
-        )
-    }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         SimpleTopBar(title = "Plans & usage", onBack = onBack)
@@ -136,77 +112,6 @@ fun UpgradeScreen(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 )
             }
-
-            SectionHeader("Plans")
-            PlanCard(
-                name = "Free (current mode)",
-                price = "₹0 · BYO keys",
-                active = true,
-                features = listOf(
-                    "All chat, voice, image and library features",
-                    "Unlimited local chats and attachments",
-                    "Your provider's own rate limits apply",
-                    "Local usage tracking",
-                ),
-            )
-            Spacer(Modifier.height(10.dp))
-            PlanCard(
-                name = "Pro",
-                price = "Not available in this build",
-                active = false,
-                features = listOf(
-                    "Managed models without your own keys",
-                    "Higher daily limits",
-                    "Cloud sync across devices",
-                    "Priority support",
-                ),
-            )
-            Spacer(Modifier.height(10.dp))
-            PlanCard(
-                name = "Premium",
-                price = "Not available in this build",
-                active = false,
-                features = listOf(
-                    "Everything in Pro",
-                    "Team workspaces and sharing",
-                    "Admin controls and audit log",
-                    "Early access features",
-                ),
-            )
-
-            SectionHeader("Subscription architecture")
-            SettingsCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { billingInfo = true }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Outlined.Schema,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("How billing plugs in", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "Play Billing or a custom backend, server-side entitlement checks, no fake status.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(Icons.Outlined.ChevronRight, contentDescription = null)
-                }
-            }
-            Text(
-                "Plans shown above are the intended product structure. They are not for sale in this build " +
-                    "and no current plan badge is displayed anywhere in the app.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 10.dp),
-            )
             Spacer(Modifier.height(30.dp))
         }
     }
@@ -225,60 +130,6 @@ private fun formatTokens(value: Long): String = when {
     value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000.0)
     value >= 1_000 -> String.format("%.1fK", value / 1_000.0)
     else -> value.toString()
-}
-
-@Composable
-private fun PlanCard(
-    name: String,
-    price: String,
-    active: Boolean,
-    features: List<String>,
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(
-            width = if (active) 2.dp else 1.dp,
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                if (active) {
-                    StatusPill(
-                        "Current",
-                        container = MaterialTheme.colorScheme.primaryContainer,
-                        content = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-            }
-            Text(
-                price,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            features.forEach { feature ->
-                Row(modifier = Modifier.padding(top = 7.dp), verticalAlignment = Alignment.Top) {
-                    Icon(
-                        Icons.Outlined.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(feature, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -312,9 +163,9 @@ private val faqs = listOf(
     ),
     Faq(
         "How do attachments work?",
-        "Images are sent to vision-capable models. PDF, DOCX, CSV, XLSX and TXT files have their text " +
-            "extracted locally and added to your message. Audio files are attached and kept in the library; " +
-            "file transcription is not enabled in this build, so the app says that instead of inventing a transcript.",
+        "Images are sent to vision-capable models. PDF, DOCX, CSV, XLSX and text files have their text " +
+            "extracted locally and added to your message. Audio files are transcribed automatically when you " +
+            "configure Whisper or a transcription endpoint in Settings → Voice; otherwise an honest note is sent.",
     ),
     Faq(
         "How do I export a conversation?",
@@ -323,8 +174,8 @@ private val faqs = listOf(
     ),
     Faq(
         "Is there a subscription?",
-        "Not in this build. You use your own provider keys and pay that provider. The Plans screen explains " +
-            "where a Play Billing or backend integration would plug in; no fake plan status is shown.",
+        "No. You connect your own provider keys and pay that provider directly. Plans & usage tracks your " +
+            "local requests and token usage on this device.",
     ),
     Faq(
         "Voice input does not work",

@@ -244,7 +244,7 @@ fun SidebarContent(
             }
         }
 
-        SidebarAction(label = "Upgrade plan", icon = Icons.Outlined.WorkspacePremium, onClick = onOpenUpgrade)
+        SidebarAction(label = "Plans & usage", icon = Icons.Outlined.WorkspacePremium, onClick = onOpenUpgrade)
         SidebarAction(label = "Help center", icon = Icons.Outlined.HelpOutline, onClick = onOpenHelp)
         SidebarAction(label = "Settings", icon = Icons.Outlined.Settings, onClick = onOpenSettings)
         Spacer(Modifier.height(10.dp))

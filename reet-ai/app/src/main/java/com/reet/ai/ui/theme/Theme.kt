@@ -2,6 +2,7 @@ package com.reet.ai.ui.theme
 
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -142,7 +143,7 @@ fun ReetTheme(
             extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
         ),
     ) {
-        CompositionLocalProviderAnimations(animations) {
+        CompositionLocalProviderAnimations(animations, colorScheme.onBackground) {
             content()
         }
     }
@@ -151,11 +152,14 @@ fun ReetTheme(
 @Composable
 private fun CompositionLocalProviderAnimations(
     enable: Boolean,
+    contentColor: Color,
     content: @Composable () -> Unit,
 ) {
-    // Exposed through a local so screens can skip transitions when requested.
+    // Exposed through a local so screens can skip transitions when requested,
+    // and ensure root containers without a Surface inherit theme foreground contrast.
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAnimationsEnabled provides enable,
+        LocalContentColor provides contentColor,
         content = content,
     )
 }
