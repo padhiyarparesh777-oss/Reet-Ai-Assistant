@@ -81,6 +81,7 @@ import com.reet.ai.core.ResponseStyle
 import com.reet.ai.core.SearchProviderType
 import com.reet.ai.core.ThemeMode
 import com.reet.ai.core.TranscriptionProviderType
+import com.reet.ai.core.TtsProviderType
 import com.reet.ai.ui.components.Avatar
 import com.reet.ai.ui.components.BannerBar
 import com.reet.ai.ui.components.ConfirmDialog
@@ -94,6 +95,7 @@ import com.reet.ai.ui.components.ToggleRow
 import com.reet.ai.ui.theme.palette
 import com.reet.ai.vm.ProviderUiState
 import com.reet.ai.vm.SettingsViewModel
+import com.reet.ai.voice.NeuralTtsUtils
 import com.reet.ai.voice.TtsPlayer
 
 private enum class SettingsPage {
@@ -1081,21 +1083,107 @@ private fun VoiceSettingsPage(
     val tts = remember { TtsPlayer(context) }
     var speaking by remember { mutableStateOf(false) }
     var transcriptionKey by remember { mutableStateOf("") }
+    var elevenLabsKey by remember { mutableStateOf("") }
     val transcriptionMasked = remember(state.loaded, state.message) { viewModel.transcriptionKeyMasked() }
+    val elevenLabsMasked = remember(state.loaded, state.message) { viewModel.elevenLabsKeyMasked() }
     DisposableEffect(Unit) {
         tts.onSpeakingChanged = { speaking = it }
+        tts.onError = { err -> viewModel.notify(err) }
         onDispose { tts.shutdown() }
     }
 
     SettingsPageScaffold(title = "Voice", onBack = onBack) {
+        state.message?.let { message ->
+            BannerBar(message = message, onDismiss = viewModel::dismissMessage, modifier = Modifier.padding(bottom = 10.dp))
+        }
         Text(
-            "Speech-to-text uses your device's recognition service; read-aloud uses the installed " +
-                "text-to-speech engine. Playback can be stopped and restarted, but Android TTS has no true pause.",
+            "Supports Free Neural female Hindi + English voices (Swara / Neerja, no key required), " +
+                "ElevenLabs Multilingual v2 (free-tier or paid key), and offline Device Android TTS.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        SectionHeader("Read aloud")
+        SectionHeader("Read aloud & voice identity")
         SettingsCard {
+            Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                SelectionRow(
+                    label = "Voice engine",
+                    value = settings.ttsProvider.label,
+                    options = TtsProviderType.entries.map { it.name to it.label },
+                    onSelect = { name ->
+                        onUpdate { it.copy(ttsProvider = TtsProviderType.valueOf(name)) }
+                    },
+                )
+            }
+            if (settings.ttsProvider == TtsProviderType.EDGE_FREE) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+                    SelectionRow(
+                        label = "Free female voice",
+                        value = NeuralTtsUtils.edgeVoiceLabel(settings.edgeVoice),
+                        options = NeuralTtsUtils.EDGE_FEMALE_VOICES,
+                        onSelect = { picked -> onUpdate { it.copy(edgeVoice = picked) } },
+                    )
+                }
+            }
+            if (settings.ttsProvider == TtsProviderType.ELEVENLABS) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    SelectionRow(
+                        label = "ElevenLabs female preset",
+                        value = NeuralTtsUtils.elevenLabsVoiceLabel(settings.elevenLabsVoiceId),
+                        options = NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES,
+                        onSelect = { id -> onUpdate { it.copy(elevenLabsVoiceId = id) } },
+                    )
+                    OutlinedTextField(
+                        value = settings.elevenLabsVoiceId,
+                        onValueChange = { value -> onUpdate { it.copy(elevenLabsVoiceId = value) } },
+                        label = { Text("ElevenLabs Voice ID") },
+                        placeholder = { Text("e.g. cjdvj1xfq4kI74qe4wz1 (Nehal Hindi)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                    )
+                    OutlinedTextField(
+                        value = settings.elevenLabsModel,
+                        onValueChange = { value -> onUpdate { it.copy(elevenLabsModel = value) } },
+                        label = { Text("Model id") },
+                        placeholder = { Text("eleven_multilingual_v2") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                    )
+                    OutlinedTextField(
+                        value = elevenLabsKey,
+                        onValueChange = { elevenLabsKey = it },
+                        label = { Text("ElevenLabs API key") },
+                        placeholder = {
+                            Text(if (elevenLabsMasked.isNotBlank()) "Saved: $elevenLabsMasked" else "Paste xi-api-key (free tier works)")
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                if (elevenLabsKey.isNotBlank()) {
+                                    viewModel.setElevenLabsKey(elevenLabsKey)
+                                    elevenLabsKey = ""
+                                    viewModel.notify("ElevenLabs key saved.")
+                                } else {
+                                    viewModel.notify("Enter your ElevenLabs API key first.")
+                                }
+                            },
+                        ) { Text("Save ElevenLabs key") }
+                        if (elevenLabsMasked.isNotBlank()) StatusPill("Key saved")
+                    }
+                }
+            }
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                 Text(
                     "Speed: ${String.format("%.2f", settings.voiceSpeed)}×",
@@ -1109,24 +1197,29 @@ private fun VoiceSettingsPage(
             }
             Column(modifier = Modifier.padding(horizontal = 12.dp)) {
                 SelectionRow(
-                    label = "Speech language",
+                    label = "Speech recognition language",
                     value = speechLanguageLabel(settings.speechLanguage),
                     options = speechLanguages,
                     onSelect = { code -> onUpdate { it.copy(speechLanguage = code) } },
                 )
             }
             ToggleRow(
-                title = "Auto-play replies",
-                subtitle = "Read every new assistant reply out loud",
+                title = "Speak replies to chat mic",
+                subtitle = "Automatically read Reet's reply aloud when you use the mic next to Send",
+                checked = settings.speakInlineVoiceReplies,
+                onCheckedChange = { enabled -> onUpdate { it.copy(speakInlineVoiceReplies = enabled) } },
+            )
+            ToggleRow(
+                title = "Auto-play all replies",
+                subtitle = "Read every new typed or spoken assistant reply out loud",
                 checked = settings.autoPlayResponses,
                 onCheckedChange = { enabled -> onUpdate { it.copy(autoPlayResponses = enabled) } },
             )
             Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                 TextButton(onClick = {
-                    tts.speak(
-                        "Hello, I am Reet. This is how I will sound when reading your answers.",
-                        settings.voiceSpeed,
-                        settings.speechLanguage,
+                    viewModel.testVoice(
+                        tts,
+                        "Hi jaan, main Reet hoon! Aaj main tumhare saath Hindi aur English dono me baat kar sakti hoon.",
                     )
                 }) { Text("Test voice") }
                 if (speaking) {

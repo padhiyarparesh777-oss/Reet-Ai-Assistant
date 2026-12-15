@@ -95,6 +95,7 @@ class SecretsStore(context: Context) {
         const val KEY_SEARCH = "search_api_key"
         const val KEY_IMAGE = "image_api_key"
         const val KEY_TRANSCRIPTION = "transcription_api_key"
+        const val KEY_ELEVENLABS = "elevenlabs_api_key"
         const val KEY_PROXY = "proxy_token"
         const val KEY_FIREBASE_API_KEY = "firebase_api_key"
         const val KEY_FIREBASE_ID_TOKEN = "firebase_id_token"

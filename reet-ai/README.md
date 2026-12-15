@@ -142,8 +142,11 @@ Without a configured provider the Create image screen is read-only and says so.
 - **Audio:** when an audio transcription provider is configured in **Settings → Voice** (OpenAI Whisper or a custom `/v1/audio/transcriptions` endpoint), uploaded audio is transcribed automatically; otherwise an honest unconfigured note is sent instead of a fake transcript.
 
 ### Voice
-- Dedicated voice-mode screen with animated waveform, microphone permission handling and live partial transcript.
-- Android `SpeechRecognizer` for speech-to-text; `TextToSpeech` for read-aloud with speed and language controls.
+- Inline **Mic button right beside Send** inside chat for instant talk-back in Hindi, Hinglish, or English (plus full-screen **Voice mode** with animated waveform).
+- Three read-aloud voice engines configurable in **Settings → Voice**:
+  - **Free Neural (Hindi + English Female, default, no key required)**: `hi-IN-SwaraNeural` & `en-IN-NeerjaExpressiveNeural` / `en-IN-NeerjaNeural` with automatic local Android TTS fallback if offline.
+  - **ElevenLabs (Multilingual v2)**: Hindi+English female presets (`Nehal`, `Janvi`, `Jessica`, `Sarah`) or any custom Voice ID using your encrypted free-tier or paid ElevenLabs `xi-api-key`.
+  - **Device Android TTS**: offline system speech engine.
 - Per-message read aloud, stop playback, and optional auto-play of replies.
 - Language chips: English (IN/US), Hindi, Marathi, Tamil, Bengali, Spanish, French (device support varies).
 - Optional Whisper / custom `/audio/transcriptions` integration for audio file attachments.

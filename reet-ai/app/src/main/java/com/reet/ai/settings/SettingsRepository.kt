@@ -16,6 +16,7 @@ import com.reet.ai.core.ResponseStyle
 import com.reet.ai.core.SearchProviderType
 import com.reet.ai.core.ThemeMode
 import com.reet.ai.core.TranscriptionProviderType
+import com.reet.ai.core.TtsProviderType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -63,6 +64,11 @@ class SettingsRepository(context: Context) {
         transcriptionProvider = this[Keys.TRANSCRIPTION_PROVIDER].toEnum(TranscriptionProviderType.NONE),
         transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
         transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
+        ttsProvider = this[Keys.TTS_PROVIDER].toEnum(TtsProviderType.EDGE_FREE),
+        edgeVoice = this[Keys.EDGE_VOICE] ?: "hi-IN-SwaraNeural - hi-IN (Female)",
+        elevenLabsVoiceId = this[Keys.ELEVENLABS_VOICE_ID] ?: "cjdvj1xfq4kI74qe4wz1",
+        elevenLabsModel = this[Keys.ELEVENLABS_MODEL] ?: "eleven_multilingual_v2",
+        speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
         activeModelKey = this[Keys.ACTIVE_MODEL].orEmpty(),
@@ -110,6 +116,11 @@ class SettingsRepository(context: Context) {
         this[Keys.TRANSCRIPTION_PROVIDER] = settings.transcriptionProvider.name
         this[Keys.TRANSCRIPTION_ENDPOINT] = settings.transcriptionEndpoint
         this[Keys.TRANSCRIPTION_MODEL] = settings.transcriptionModel
+        this[Keys.TTS_PROVIDER] = settings.ttsProvider.name
+        this[Keys.EDGE_VOICE] = settings.edgeVoice
+        this[Keys.ELEVENLABS_VOICE_ID] = settings.elevenLabsVoiceId
+        this[Keys.ELEVENLABS_MODEL] = settings.elevenLabsModel
+        this[Keys.SPEAK_INLINE_VOICE] = settings.speakInlineVoiceReplies
         this[Keys.PROXY_ENABLED] = settings.proxyEnabled
         this[Keys.PROXY_URL] = settings.proxyUrl
         this[Keys.ACTIVE_MODEL] = settings.activeModelKey
@@ -160,6 +171,11 @@ class SettingsRepository(context: Context) {
         val TRANSCRIPTION_PROVIDER = stringPreferencesKey("transcription_provider")
         val TRANSCRIPTION_ENDPOINT = stringPreferencesKey("transcription_endpoint")
         val TRANSCRIPTION_MODEL = stringPreferencesKey("transcription_model")
+        val TTS_PROVIDER = stringPreferencesKey("tts_provider")
+        val EDGE_VOICE = stringPreferencesKey("edge_voice")
+        val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
+        val ELEVENLABS_MODEL = stringPreferencesKey("elevenlabs_model")
+        val SPEAK_INLINE_VOICE = booleanPreferencesKey("speak_inline_voice")
         val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
         val PROXY_URL = stringPreferencesKey("proxy_url")
         val ACTIVE_MODEL = stringPreferencesKey("active_model")

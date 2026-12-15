@@ -1,8 +1,13 @@
 package com.reet.ai.ui.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -83,6 +88,7 @@ import com.reet.ai.ui.components.RenameDialog
 import com.reet.ai.ui.components.StatusPill
 import com.reet.ai.ui.sidebar.SidebarContent
 import com.reet.ai.vm.ChatViewModel
+import com.reet.ai.voice.SpeechInput
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,9 +104,42 @@ fun ChatScreen(
     onOpenVoiceMode: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+
+    val inlineSpeech = remember(context) { SpeechInput(context) }
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voicePartial by remember { mutableStateOf("") }
+
+    DisposableEffect(inlineSpeech) {
+        inlineSpeech.onListeningChanged = { isVoiceListening = it }
+        inlineSpeech.onPartial = { voicePartial = it }
+        inlineSpeech.onFinal = { spoken ->
+            voicePartial = ""
+            isVoiceListening = false
+            viewModel.sendVoiceCommand(spoken)
+        }
+        inlineSpeech.onError = { err ->
+            isVoiceListening = false
+            voicePartial = ""
+            viewModel.notify(err)
+        }
+        onDispose { inlineSpeech.destroy() }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.stopSpeaking()
+            voicePartial = ""
+            inlineSpeech.start(state.speechLanguage)
+        } else {
+            viewModel.notify("Microphone permission is needed to talk with Reet.")
+        }
+    }
 
     var showModelPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -408,13 +447,36 @@ fun ChatScreen(
                 webSearchEnabled = state.webSearchOn,
                 supportsImages = state.activeModel?.supportsImages ?: true,
                 transcriptionConfigured = state.transcriptionConfigured,
+                isListening = isVoiceListening,
+                voicePartial = voicePartial,
                 onDraftChange = viewModel::setDraft,
                 onRemoveAttachment = viewModel::removePendingAttachment,
                 onSend = viewModel::send,
                 onStop = viewModel::stop,
                 onToggleWebSearch = viewModel::toggleWebSearch,
                 onAttachmentsPicked = viewModel::addAttachments,
-                onOpenVoiceMode = onOpenVoiceMode,
+                onToggleMic = {
+                    if (isVoiceListening) {
+                        inlineSpeech.stop()
+                        voicePartial = ""
+                    } else {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            viewModel.stopSpeaking()
+                            voicePartial = ""
+                            inlineSpeech.start(state.speechLanguage)
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                },
+                onOpenVoiceMode = {
+                    inlineSpeech.stop()
+                    onOpenVoiceMode()
+                },
                 onError = viewModel::notify,
             )
         }

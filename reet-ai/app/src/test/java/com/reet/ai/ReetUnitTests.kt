@@ -25,6 +25,7 @@ import com.reet.ai.data.ChatRepository
 import com.reet.ai.data.ProviderRepository
 import com.reet.ai.util.FileIngest
 import com.reet.ai.util.TimeUtils
+import com.reet.ai.voice.NeuralTtsUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -337,5 +338,23 @@ class ReetUnitTests {
         assertEquals("AIzaTestKey123", parsed?.apiKey)
         assertEquals("https://reet-cloud-123-default-rtdb.firebaseio.com", parsed?.databaseUrl)
         assertNull(FirebaseConfigParser.parseJson("{}"))
+    }
+
+    @Test
+    fun neuralTtsUtilsCleansTextAndParsesGradioAudioUrl() {
+        val cleaned = NeuralTtsUtils.prepareSpeechText(
+            "Haan **jaan**, [link](https://example.com)!\n\n**Phone Actions**\n- ✓ `open_app`: Opened\n\n_Saved to memory: X_",
+        )
+        assertEquals("Haan jaan, link!", cleaned)
+
+        val sse = """event: complete
+data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=/tmp/test.mp3", "size": null}]"""
+        assertEquals(
+            "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=/tmp/test.mp3",
+            NeuralTtsUtils.extractGradioFileUrl(sse),
+        )
+        assertEquals(20, NeuralTtsUtils.ratePercentFromSpeed(1.2f))
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("SwaraNeural") })
+        assertTrue(NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES.any { it.first == "cjdvj1xfq4kI74qe4wz1" })
     }
 }

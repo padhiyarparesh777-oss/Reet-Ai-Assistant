@@ -62,6 +62,7 @@ data class ChatUiState(
     val webSearchOn: Boolean = false,
     val transcriptionConfigured: Boolean = false,
     val transcribingAudio: Boolean = false,
+    val speechLanguage: String = "en-IN",
     val userName: String = "",
     val banner: String? = null,
 ) {
@@ -99,6 +100,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
                     transcriptionConfigured = transcriptionReady,
+                    speechLanguage = settings.speechLanguage,
                     userName = settings.userName,
                 )
             }
@@ -147,6 +149,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
                     transcriptionConfigured = transcriptionReady,
+                    speechLanguage = settings.speechLanguage,
                     userName = settings.userName,
                 )
             }
@@ -579,7 +582,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val msgId = withContext(Dispatchers.IO) { app.chatRepository.addMessage(msg) }
         _state.update { it.copy(messages = it.messages + msg.copy(id = msgId)) }
         refreshConversations()
-        if (currentSettings.autoPlayResponses || speakOverride) {
+        if (currentSettings.autoPlayResponses || (speakOverride && currentSettings.speakInlineVoiceReplies)) {
             speakText(result.message, currentSettings)
         }
     }
@@ -809,7 +812,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            if (ok && (currentSettings.autoPlayResponses || speakOverride)) {
+            if (ok && (currentSettings.autoPlayResponses || (speakOverride && currentSettings.speakInlineVoiceReplies))) {
                 speakText(spokenSummary, currentSettings)
             }
         }
@@ -955,7 +958,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun speakText(text: String, current: AppSettings) {
         if (text.isBlank()) return
-        tts().speak(text, current.voiceSpeed, current.speechLanguage)
+        tts().speak(text, current, app.providerRepository.elevenLabsKey())
     }
 
     fun stopSpeaking() {

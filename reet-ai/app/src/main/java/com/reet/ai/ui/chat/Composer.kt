@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,12 +83,15 @@ fun ChatComposer(
     webSearchEnabled: Boolean,
     supportsImages: Boolean = true,
     transcriptionConfigured: Boolean = false,
+    isListening: Boolean = false,
+    voicePartial: String = "",
     onDraftChange: (String) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onToggleWebSearch: () -> Unit,
     onAttachmentsPicked: (List<Uri>) -> Unit,
+    onToggleMic: () -> Unit,
     onOpenVoiceMode: () -> Unit,
     onError: (String) -> Unit,
 ) {
@@ -297,9 +301,17 @@ fun ChatComposer(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (draft.isBlank()) {
                         Text(
-                            text = "Message Reet AI",
+                            text = if (isListening) {
+                                "Listening… ${voicePartial.ifBlank { "boliye, main sun rahi hoon" }}"
+                            } else {
+                                "Message Reet AI"
+                            },
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            color = if (isListening) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            },
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     }
@@ -330,14 +342,37 @@ fun ChatComposer(
                     WebSearchChip(enabled = webSearchEnabled, onClick = onToggleWebSearch)
                     Spacer(Modifier.weight(1f))
                     if (!isStreaming) {
-                        IconButton(onClick = onOpenVoiceMode, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = onOpenVoiceMode, modifier = Modifier.size(36.dp)) {
                             Icon(
-                                imageVector = Icons.Outlined.Mic,
-                                contentDescription = "Voice mode",
-                                modifier = Modifier.size(21.dp),
+                                imageVector = Icons.Outlined.RecordVoiceOver,
+                                contentDescription = "Full-screen voice mode",
+                                modifier = Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        FilledIconButton(
+                            onClick = onToggleMic,
+                            modifier = Modifier.size(38.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = if (isListening) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                contentColor = if (isListening) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = if (isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                contentDescription = if (isListening) "Stop listening" else "Talk to Reet",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
                         FilledIconButton(
                             onClick = onSend,
                             enabled = draft.isNotBlank() || attachments.isNotEmpty(),

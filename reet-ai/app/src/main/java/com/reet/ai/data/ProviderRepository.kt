@@ -54,6 +54,10 @@ class ProviderRepository(
 
     fun setTranscriptionKey(key: String) = secrets.put(SecretsStore.KEY_TRANSCRIPTION, key)
 
+    fun elevenLabsKey(): String = secrets.get(SecretsStore.KEY_ELEVENLABS)
+
+    fun setElevenLabsKey(key: String) = secrets.put(SecretsStore.KEY_ELEVENLABS, key)
+
     fun groqKey(): String = secrets.get(SecretsStore.KEY_GROQ)
 
     fun proxyToken(): String = secrets.get(SecretsStore.KEY_PROXY)

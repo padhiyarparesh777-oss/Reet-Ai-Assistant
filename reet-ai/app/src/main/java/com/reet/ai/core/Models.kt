@@ -183,6 +183,12 @@ enum class TranscriptionProviderType(val label: String) {
     CUSTOM("Custom endpoint"),
 }
 
+enum class TtsProviderType(val label: String) {
+    EDGE_FREE("Free Neural (Hindi + English Female)"),
+    ELEVENLABS("ElevenLabs (Multilingual v2)"),
+    DEVICE("Device Android TTS"),
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -227,6 +233,11 @@ data class AppSettings(
     val transcriptionProvider: TranscriptionProviderType = TranscriptionProviderType.NONE,
     val transcriptionEndpoint: String = "",
     val transcriptionModel: String = "whisper-1",
+    val ttsProvider: TtsProviderType = TtsProviderType.EDGE_FREE,
+    val edgeVoice: String = "hi-IN-SwaraNeural - hi-IN (Female)",
+    val elevenLabsVoiceId: String = "cjdvj1xfq4kI74qe4wz1",
+    val elevenLabsModel: String = "eleven_multilingual_v2",
+    val speakInlineVoiceReplies: Boolean = true,
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",
     val activeModelKey: String = "",
