@@ -1,0 +1,123 @@
+package com.reet.ai.settings
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.reet.ai.core.AccentColor
+import com.reet.ai.core.AppSettings
+import com.reet.ai.core.ImageProviderType
+import com.reet.ai.core.ResponseStyle
+import com.reet.ai.core.SearchProviderType
+import com.reet.ai.core.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.reetSettingsDataStore by preferencesDataStore(name = "reet_ai_settings")
+
+/** Persistent app settings backed by Jetpack DataStore. */
+class SettingsRepository(context: Context) {
+
+    private val dataStore = context.applicationContext.reetSettingsDataStore
+
+    val settings: Flow<AppSettings> = dataStore.data.map { it.toSettings() }
+
+    suspend fun current(): AppSettings = settings.first()
+
+    suspend fun save(settings: AppSettings) {
+        dataStore.edit { prefs -> prefs.write(settings) }
+    }
+
+    suspend fun update(transform: (AppSettings) -> AppSettings) {
+        val current = current()
+        save(transform(current))
+    }
+
+    private fun Preferences.toSettings(): AppSettings = AppSettings(
+        userName = this[Keys.USER_NAME].orEmpty(),
+        userAvatarUri = this[Keys.USER_AVATAR].orEmpty(),
+        customInstructions = this[Keys.CUSTOM_INSTRUCTIONS].orEmpty(),
+        responseStyle = this[Keys.RESPONSE_STYLE].toEnum(ResponseStyle.BALANCED),
+        language = this[Keys.LANGUAGE] ?: "auto",
+        themeMode = this[Keys.THEME_MODE].toEnum(ThemeMode.SYSTEM),
+        accent = this[Keys.ACCENT].toEnum(AccentColor.BLUE),
+        fontScale = (this[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.3f),
+        animations = this[Keys.ANIMATIONS] ?: true,
+        voiceSpeed = (this[Keys.VOICE_SPEED] ?: 1.0f).coerceIn(0.6f, 1.6f),
+        speechLanguage = this[Keys.SPEECH_LANGUAGE] ?: "en-IN",
+        autoPlayResponses = this[Keys.AUTO_PLAY] ?: false,
+        notificationsEnabled = this[Keys.NOTIFICATIONS] ?: true,
+        biometricLock = this[Keys.BIOMETRIC_LOCK] ?: false,
+        webSearchEnabled = this[Keys.WEB_SEARCH] ?: false,
+        searchProvider = this[Keys.SEARCH_PROVIDER].toEnum(SearchProviderType.NONE),
+        searchEndpoint = this[Keys.SEARCH_ENDPOINT].orEmpty(),
+        imageProvider = this[Keys.IMAGE_PROVIDER].toEnum(ImageProviderType.NONE),
+        imageEndpoint = this[Keys.IMAGE_ENDPOINT].orEmpty(),
+        proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
+        proxyUrl = this[Keys.PROXY_URL].orEmpty(),
+        activeModelKey = this[Keys.ACTIVE_MODEL].orEmpty(),
+        fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
+        onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
+    )
+
+    private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
+        this[Keys.USER_NAME] = settings.userName
+        this[Keys.USER_AVATAR] = settings.userAvatarUri
+        this[Keys.CUSTOM_INSTRUCTIONS] = settings.customInstructions
+        this[Keys.RESPONSE_STYLE] = settings.responseStyle.name
+        this[Keys.LANGUAGE] = settings.language
+        this[Keys.THEME_MODE] = settings.themeMode.name
+        this[Keys.ACCENT] = settings.accent.name
+        this[Keys.FONT_SCALE] = settings.fontScale
+        this[Keys.ANIMATIONS] = settings.animations
+        this[Keys.VOICE_SPEED] = settings.voiceSpeed
+        this[Keys.SPEECH_LANGUAGE] = settings.speechLanguage
+        this[Keys.AUTO_PLAY] = settings.autoPlayResponses
+        this[Keys.NOTIFICATIONS] = settings.notificationsEnabled
+        this[Keys.BIOMETRIC_LOCK] = settings.biometricLock
+        this[Keys.WEB_SEARCH] = settings.webSearchEnabled
+        this[Keys.SEARCH_PROVIDER] = settings.searchProvider.name
+        this[Keys.SEARCH_ENDPOINT] = settings.searchEndpoint
+        this[Keys.IMAGE_PROVIDER] = settings.imageProvider.name
+        this[Keys.IMAGE_ENDPOINT] = settings.imageEndpoint
+        this[Keys.PROXY_ENABLED] = settings.proxyEnabled
+        this[Keys.PROXY_URL] = settings.proxyUrl
+        this[Keys.ACTIVE_MODEL] = settings.activeModelKey
+        this[Keys.FALLBACK_MODEL] = settings.fallbackModelKey
+        this[Keys.ONBOARDING_DONE] = settings.onboardingDone
+    }
+
+    private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
+        this?.let { raw -> enumValues<T>().firstOrNull { it.name == raw } } ?: fallback
+
+    private object Keys {
+        val USER_NAME = stringPreferencesKey("user_name")
+        val USER_AVATAR = stringPreferencesKey("user_avatar")
+        val CUSTOM_INSTRUCTIONS = stringPreferencesKey("custom_instructions")
+        val RESPONSE_STYLE = stringPreferencesKey("response_style")
+        val LANGUAGE = stringPreferencesKey("language")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT = stringPreferencesKey("accent")
+        val FONT_SCALE = floatPreferencesKey("font_scale")
+        val ANIMATIONS = booleanPreferencesKey("animations")
+        val VOICE_SPEED = floatPreferencesKey("voice_speed")
+        val SPEECH_LANGUAGE = stringPreferencesKey("speech_language")
+        val AUTO_PLAY = booleanPreferencesKey("auto_play")
+        val NOTIFICATIONS = booleanPreferencesKey("notifications")
+        val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
+        val WEB_SEARCH = booleanPreferencesKey("web_search")
+        val SEARCH_PROVIDER = stringPreferencesKey("search_provider")
+        val SEARCH_ENDPOINT = stringPreferencesKey("search_endpoint")
+        val IMAGE_PROVIDER = stringPreferencesKey("image_provider")
+        val IMAGE_ENDPOINT = stringPreferencesKey("image_endpoint")
+        val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
+        val PROXY_URL = stringPreferencesKey("proxy_url")
+        val ACTIVE_MODEL = stringPreferencesKey("active_model")
+        val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
+        val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+    }
+}

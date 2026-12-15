@@ -1,0 +1,92 @@
+package com.reet.ai.data
+
+import com.reet.ai.core.ProviderConfig
+import com.reet.ai.core.ProviderType
+import com.reet.ai.security.SecretsStore
+
+/**
+ * Provider configuration + encrypted credential storage.
+ *
+ * Keys live only in the Android Keystore (see [SecretsStore]); the SQLite table
+ * stores labels, base URLs and model ids, never secrets.
+ */
+class ProviderRepository(
+    private val db: ReetDatabase,
+    private val secrets: SecretsStore,
+) {
+
+    fun ensureDefaults() {
+        if (db.listProviders().isNotEmpty()) return
+        defaults().forEach { db.upsertProvider(it) }
+    }
+
+    fun list(): List<ProviderConfig> {
+        ensureDefaults()
+        return db.listProviders().filter { it.enabled }
+    }
+
+    fun all(): List<ProviderConfig> {
+        ensureDefaults()
+        return db.listProviders()
+    }
+
+    fun save(config: ProviderConfig) = db.upsertProvider(config)
+
+    fun delete(id: String) {
+        db.deleteProvider(id)
+        secrets.remove(secretNameFor(id))
+    }
+
+    fun apiKey(provider: ProviderConfig): String = secrets.get(secretNameFor(provider.id))
+
+    fun setApiKey(provider: ProviderConfig, key: String) =
+        secrets.put(secretNameFor(provider.id), key)
+
+    fun searchKey(): String = secrets.get(SecretsStore.KEY_SEARCH)
+
+    fun setSearchKey(key: String) = secrets.put(SecretsStore.KEY_SEARCH, key)
+
+    fun imageKey(): String = secrets.get(SecretsStore.KEY_IMAGE)
+
+    fun setImageKey(key: String) = secrets.put(SecretsStore.KEY_IMAGE, key)
+
+    fun proxyToken(): String = secrets.get(SecretsStore.KEY_PROXY)
+
+    fun setProxyToken(token: String) = secrets.put(SecretsStore.KEY_PROXY, token)
+
+    fun isConfigured(provider: ProviderConfig): Boolean =
+        provider.baseUrl.isNotBlank() && (apiKey(provider).isNotBlank() || provider.type == ProviderType.CUSTOM)
+
+    private fun secretNameFor(providerId: String): String = when (providerId) {
+        "openai" -> SecretsStore.KEY_OPENAI
+        "gemini" -> SecretsStore.KEY_GEMINI
+        "anthropic" -> SecretsStore.KEY_ANTHROPIC
+        else -> SecretsStore.KEY_CUSTOM
+    }
+
+    companion object {
+        fun defaults(): List<ProviderConfig> = listOf(
+            ProviderConfig(
+                id = "openai",
+                type = ProviderType.OPENAI,
+                label = "OpenAI",
+                baseUrl = "https://api.openai.com/v1",
+                model = "gpt-4o-mini",
+            ),
+            ProviderConfig(
+                id = "gemini",
+                type = ProviderType.GEMINI,
+                label = "Google Gemini",
+                baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+                model = "gemini-2.5-flash",
+            ),
+            ProviderConfig(
+                id = "anthropic",
+                type = ProviderType.ANTHROPIC,
+                label = "Anthropic",
+                baseUrl = "https://api.anthropic.com/v1",
+                model = "claude-sonnet-4-5",
+            ),
+        )
+    }
+}
