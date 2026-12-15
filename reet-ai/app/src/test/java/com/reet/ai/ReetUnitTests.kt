@@ -178,7 +178,7 @@ class ReetUnitTests {
 
     @Test
     fun audioHeaderSanitizationAndProjectDefaultsAreSafe() {
-        assertEquals("clip_name_.mp3", AudioTranscriber.sanitizeHeaderValue("clip\"name\n.mp3\r"))
+        assertEquals("clip_name_.mp3_", AudioTranscriber.sanitizeHeaderValue(" clip\"name\n.mp3\r "))
         val project = Project(id = 7L, name = "Android Docs", instructions = "Be concise")
         val chat = Conversation(
             id = 12L,
