@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -78,7 +77,6 @@ fun SidebarContent(
     onOpenExplore: () -> Unit,
     onOpenProjects: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenUpgrade: () -> Unit,
     onOpenHelp: () -> Unit,
 ) {
     Column(
@@ -244,7 +242,6 @@ fun SidebarContent(
             }
         }
 
-        SidebarAction(label = "Plans & usage", icon = Icons.Outlined.WorkspacePremium, onClick = onOpenUpgrade)
         SidebarAction(label = "Help center", icon = Icons.Outlined.HelpOutline, onClick = onOpenHelp)
         SidebarAction(label = "Settings", icon = Icons.Outlined.Settings, onClick = onOpenSettings)
         Spacer(Modifier.height(10.dp))

@@ -94,8 +94,13 @@ enum class ProviderType(val label: String) {
     GEMINI("Google Gemini"),
     ANTHROPIC("Anthropic"),
     GROQ("Groq"),
+    FREE("Free (No Key)"),
     OPENAI_COMPATIBLE("OpenAI-compatible"),
     CUSTOM("Custom endpoint"),
+    ;
+
+    val requiresKey: Boolean
+        get() = this != CUSTOM && this != FREE
 }
 
 data class ProviderConfig(

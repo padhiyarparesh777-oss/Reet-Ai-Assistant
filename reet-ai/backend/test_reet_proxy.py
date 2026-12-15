@@ -65,7 +65,7 @@ class FakeUpstreamHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         body = self._read_json()
 
-        if self.path.startswith("/v1/chat/completions"):
+        if self.path.startswith("/v1/chat/completions") or self.path == "/openai":
             if not body.get("stream"):
                 data = {
                     "id": "fake-openai",
@@ -180,6 +180,11 @@ def make_config(upstream_port: int, *, token: str = "", rate_limit: int = 60) ->
                     "base_url": f"http://127.0.0.1:{upstream_port}/v1",
                     "api_key": "gsk-test",
                     "default_model": "llama-3.3-70b-versatile",
+                },
+                "free-main": {
+                    "type": "free",
+                    "base_url": f"http://127.0.0.1:{upstream_port}/openai",
+                    "default_model": "openai-fast",
                 },
             },
         }
@@ -330,7 +335,7 @@ class ProxyHttpTests(unittest.TestCase):
             payload = json.loads(response.read())
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["service"], "reet-ai-proxy")
-        self.assertEqual(len(payload["providers"]), 4)
+        self.assertEqual(len(payload["providers"]), 5)
 
     def test_unknown_route(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -398,6 +403,21 @@ class ProxyHttpTests(unittest.TestCase):
         sent = FakeUpstreamHandler.received[-1]
         self.assertEqual(sent["headers"].get("x-api-key"), "ant-test")
         self.assertEqual(sent["body"]["model"], "claude-sonnet-4-5")
+
+    def test_free_openai_direct_endpoint_preserves_path(self) -> None:
+        body = {
+            "model": "openai-fast",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+        status, text = self.proxy.post(body, provider="free")
+        self.assertEqual(status, 200)
+        self.assertIn("Hello ", text)
+        self.assertIn("from fake", text)
+        sent = FakeUpstreamHandler.received[-1]
+        self.assertEqual(sent["path"], "/openai")
+        self.assertNotIn("authorization", sent["headers"])
+        self.assertEqual(sent["body"]["model"], "openai-fast")
 
     def test_unknown_provider(self) -> None:
         status, text = self.proxy.post(CHAT_BODY, provider="missing")

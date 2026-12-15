@@ -61,19 +61,26 @@ class ProviderRepository(
     fun setProxyToken(token: String) = secrets.put(SecretsStore.KEY_PROXY, token)
 
     fun isConfigured(provider: ProviderConfig): Boolean =
-        provider.baseUrl.isNotBlank() && (apiKey(provider).isNotBlank() || provider.type == ProviderType.CUSTOM)
+        provider.baseUrl.isNotBlank() && (!provider.type.requiresKey || apiKey(provider).isNotBlank())
 
     private fun secretNameFor(providerId: String): String = when (providerId) {
         "openai" -> SecretsStore.KEY_OPENAI
         "gemini" -> SecretsStore.KEY_GEMINI
         "anthropic" -> SecretsStore.KEY_ANTHROPIC
         "groq" -> SecretsStore.KEY_GROQ
-        // Each custom endpoint gets its own key slot.
+        // Each custom or free endpoint gets its own key slot.
         else -> "provider_key_$providerId"
     }
 
     companion object {
         fun defaults(): List<ProviderConfig> = listOf(
+            ProviderConfig(
+                id = "free",
+                type = ProviderType.FREE,
+                label = "Free AI (No Key)",
+                baseUrl = "https://text.pollinations.ai/openai",
+                model = "openai-fast",
+            ),
             ProviderConfig(
                 id = "openai",
                 type = ProviderType.OPENAI,

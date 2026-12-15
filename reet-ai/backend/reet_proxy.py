@@ -55,7 +55,7 @@ from typing import Any, Iterable
 MAX_BODY_BYTES = 2 * 1024 * 1024
 DEFAULT_TIMEOUT = 180
 
-OPENAI_TYPES = {"openai", "groq", "openai_compatible", "custom"}
+OPENAI_TYPES = {"openai", "groq", "free", "openai_compatible", "custom"}
 GEMINI_TYPES = {"gemini", "google"}
 ANTHROPIC_TYPES = {"anthropic", "claude"}
 
@@ -547,7 +547,7 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
         url = provider.base_url
-        if not url.endswith("/chat/completions"):
+        if not url.endswith("/chat/completions") and not url.endswith("/openai"):
             url = f"{url}/chat/completions"
         response = upstream_request(url, payload, headers, provider.timeout)
 

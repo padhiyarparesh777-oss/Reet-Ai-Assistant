@@ -179,9 +179,10 @@ class ChatEngine(
     fun isUsable(config: ProviderConfig, proxy: ProxyConfig): Boolean {
         if (!config.enabled) return false
         if (proxy.enabled && proxy.url.isNotBlank()) return true
-        return when (config.type) {
-            ProviderType.CUSTOM -> config.baseUrl.isNotBlank()
-            else -> config.baseUrl.isNotBlank() && providers.apiKey(config).isNotBlank()
+        return if (config.type.requiresKey) {
+            config.baseUrl.isNotBlank() && providers.apiKey(config).isNotBlank()
+        } else {
+            config.baseUrl.isNotBlank()
         }
     }
 

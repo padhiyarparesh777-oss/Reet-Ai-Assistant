@@ -4,8 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,16 +19,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,98 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.reet.ai.ui.components.SectionHeader
-import com.reet.ai.ui.components.SettingsCard
 import com.reet.ai.ui.components.SimpleTopBar
-import com.reet.ai.vm.SettingsViewModel
-
-@Composable
-fun UpgradeScreen(
-    viewModel: SettingsViewModel,
-    onBack: () -> Unit,
-    onOpenProviders: () -> Unit,
-) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-
-    LaunchedEffect(Unit) { viewModel.load() }
-
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        SimpleTopBar(title = "Plans & usage", onBack = onBack)
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Icon(
-                        Icons.Outlined.WorkspacePremium,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Text(
-                        "Bring your own keys",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                    Text(
-                        "Reet AI has no bundled model and no hidden quotas. You connect OpenAI, Gemini, " +
-                            "Anthropic or your own endpoint and pay that provider directly.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    OutlinedButton(
-                        onClick = onOpenProviders,
-                        modifier = Modifier.padding(top = 10.dp),
-                    ) { Text("Manage providers") }
-                }
-            }
-
-            SectionHeader("Your usage on this device")
-            SettingsCard {
-                Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    UsageMetric("Today", state.usage.requestsToday.toString(), "requests", Modifier.weight(1f))
-                    UsageMetric("Today", formatTokens(state.usage.tokensInToday + state.usage.tokensOutToday), "tokens", Modifier.weight(1f))
-                    UsageMetric("All time", state.usage.requestsTotal.toString(), "requests", Modifier.weight(1f))
-                }
-                Text(
-                    "Measured from provider usage fields or estimated when a provider omits them. " +
-                        "Nothing is uploaded; these counters live in the local database.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                )
-            }
-            Spacer(Modifier.height(30.dp))
-        }
-    }
-}
-
-@Composable
-private fun UsageMetric(label: String, value: String, unit: String, modifier: Modifier = Modifier) {
-    Column(modifier = modifier) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-private fun formatTokens(value: Long): String = when {
-    value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000.0)
-    value >= 1_000 -> String.format("%.1fK", value / 1_000.0)
-    else -> value.toString()
-}
 
 // ---------------------------------------------------------------------------
 // Help center
@@ -141,15 +45,14 @@ private data class Faq(val question: String, val answer: String)
 private val faqs = listOf(
     Faq(
         "How do I connect a model?",
-        "Open Settings → AI providers, pick OpenAI, Google Gemini, Anthropic or a custom endpoint, " +
-            "paste the base URL, the exact model id and your API key, then tap Test connection. " +
-            "The model appears in the picker at the top of the chat.",
+        "Free AI (No Key) is ready by default for instant chat. You can also open Settings → AI providers, " +
+            "pick OpenAI, Google Gemini, Anthropic, Groq or a custom endpoint, paste the base URL, the exact " +
+            "model id and your API key, then tap Test connection. Models appear in the picker at the top of the chat.",
     ),
     Faq(
         "Why does Reet AI show a setup message instead of replying?",
-        "Reet AI has no built-in model and never simulates answers. Without a connected provider, " +
-            "or without a search/image key for those features, the app explains what is missing instead " +
-            "of inventing a response.",
+        "Reet AI never simulates answers. If you disable Free AI without configuring another provider, or " +
+            "lack a search/image key for those features, the app explains what is missing instead of inventing a response.",
     ),
     Faq(
         "Where are my API keys stored?",
@@ -174,7 +77,8 @@ private val faqs = listOf(
     ),
     Faq(
         "Is there a subscription?",
-        "No. You connect your own provider keys and pay that provider directly. Plans & usage tracks your " +
+        "No. Built-in Free AI works with no API key (subject to upstream rate limits), or you can connect " +
+            "your own provider keys and pay that provider directly. Settings → Data controls tracks your " +
             "local requests and token usage on this device.",
     ),
     Faq(

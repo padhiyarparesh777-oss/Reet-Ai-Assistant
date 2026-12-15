@@ -20,6 +20,7 @@ import com.reet.ai.data.ProviderRepository
 import com.reet.ai.util.FileIngest
 import com.reet.ai.util.TimeUtils
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -136,6 +137,41 @@ class ReetUnitTests {
         )
         assertTrue(proxied is OpenAiCompatibleProvider)
         assertEquals("Gemini (proxy)", proxied?.label)
+    }
+
+    @Test
+    fun freeProviderDefaultsAndEndpointNormalization() {
+        assertEquals(
+            "https://api.openai.com/v1/chat/completions",
+            OpenAiCompatibleProvider.completionsUrl("https://api.openai.com/v1"),
+        )
+        assertEquals(
+            "https://api.openai.com/v1/chat/completions",
+            OpenAiCompatibleProvider.completionsUrl("https://api.openai.com/v1/"),
+        )
+        assertEquals(
+            "https://api.groq.com/openai/v1/chat/completions",
+            OpenAiCompatibleProvider.completionsUrl("https://api.groq.com/openai/v1"),
+        )
+        assertEquals(
+            "https://text.pollinations.ai/openai",
+            OpenAiCompatibleProvider.completionsUrl("https://text.pollinations.ai/openai"),
+        )
+        assertEquals(
+            "https://example.com/v1/chat/completions",
+            OpenAiCompatibleProvider.completionsUrl("https://example.com/v1/chat/completions"),
+        )
+
+        val free = ProviderRepository.defaults().firstOrNull { it.id == "free" }
+        assertTrue(free != null && free.type == ProviderType.FREE)
+        assertFalse(ProviderType.FREE.requiresKey)
+        assertTrue(ProviderType.OPENAI.requiresKey)
+
+        val freeModels = ModelCatalog.modelsFor(free!!)
+        assertTrue(freeModels.any { it.id == "openai-fast" && !it.supportsImages })
+        val freeTransport = ProviderFactory.create(free, "", ProxyConfig())
+        assertTrue(freeTransport is OpenAiCompatibleProvider)
+        assertEquals("Free AI (No Key)", freeTransport?.label)
     }
 
     @Test

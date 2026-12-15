@@ -93,7 +93,6 @@ fun ChatScreen(
     onOpenExplore: () -> Unit,
     onOpenProjects: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenUpgrade: () -> Unit,
     onOpenHelp: () -> Unit,
     onOpenImageGen: () -> Unit,
     onOpenVoiceMode: () -> Unit,
@@ -180,10 +179,6 @@ fun ChatScreen(
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
-                    },
-                    onOpenUpgrade = {
-                        scope.launch { drawerState.close() }
-                        onOpenUpgrade()
                     },
                     onOpenHelp = {
                         scope.launch { drawerState.close() }
@@ -599,8 +594,8 @@ private fun EmptyChat(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Text(
-                            "Reet AI has no built-in model and never fakes replies. Add your OpenAI, Gemini, " +
-                                "Anthropic or custom endpoint key, or point the app at your own proxy.",
+                            "No active AI model is enabled. Enable Free AI or add your OpenAI, Gemini, " +
+                                "Anthropic, Groq or custom endpoint key in Settings, or point the app at your own proxy.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(top = 4.dp),

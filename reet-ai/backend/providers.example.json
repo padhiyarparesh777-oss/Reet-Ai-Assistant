@@ -3,6 +3,11 @@
   "client_token_env": "REET_CLIENT_TOKEN",
   "rate_limit_per_minute": 60,
   "providers": {
+    "free": {
+      "type": "free",
+      "base_url": "https://text.pollinations.ai/openai",
+      "default_model": "openai-fast"
+    },
     "openai": {
       "type": "openai",
       "base_url": "https://api.openai.com/v1",

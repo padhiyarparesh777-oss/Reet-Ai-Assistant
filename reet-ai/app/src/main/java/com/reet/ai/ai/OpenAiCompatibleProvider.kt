@@ -18,7 +18,7 @@ class OpenAiCompatibleProvider(
         request: ChatRequest,
         onDelta: suspend (String) -> Unit,
     ): ProviderReply {
-        val url = baseUrl.trimEnd('/') + "/chat/completions"
+        val url = completionsUrl(baseUrl)
         val headers = buildMap {
             if (apiKey.isNotBlank()) put("Authorization", "Bearer $apiKey")
             putAll(extraHeaders)
@@ -87,5 +87,21 @@ class OpenAiCompatibleProvider(
             )
         }
         return parts
+    }
+
+    companion object {
+        /**
+         * Resolves the chat-completions endpoint URL without double-appending for
+         * direct completion routes such as Pollinations (`.../openai`) or full URLs
+         * already ending in `/chat/completions`.
+         */
+        internal fun completionsUrl(rawBase: String): String {
+            val base = rawBase.trim().trimEnd('/')
+            return if (base.endsWith("/chat/completions") || base.endsWith("/openai")) {
+                base
+            } else {
+                "$base/chat/completions"
+            }
+        }
     }
 }

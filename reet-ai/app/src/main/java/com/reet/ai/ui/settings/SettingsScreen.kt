@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -104,7 +103,6 @@ enum class SettingsStartPage { ROOT, PROVIDERS, WEB_IMAGE }
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
-    onOpenUpgrade: () -> Unit,
     startPage: SettingsStartPage = SettingsStartPage.ROOT,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -148,7 +146,6 @@ fun SettingsScreen(
             state = state,
             onBack = onBack,
             onPage = { page = it },
-            onOpenUpgrade = onOpenUpgrade,
             onToggleNotifications = { enabled ->
                 val needsPermission = enabled &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -235,7 +232,6 @@ private fun SettingsRoot(
     state: com.reet.ai.vm.SettingsUiState,
     onBack: () -> Unit,
     onPage: (SettingsPage) -> Unit,
-    onOpenUpgrade: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
@@ -345,13 +341,6 @@ private fun SettingsRoot(
             SectionHeader("More")
             SettingsCard {
                 PreferenceRow(
-                    title = "Plans & usage",
-                    subtitle = "BYO keys and local device usage",
-                    icon = Icons.Outlined.WorkspacePremium,
-                    onClick = onOpenUpgrade,
-                    trailing = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
-                )
-                PreferenceRow(
                     title = "About Reet AI",
                     subtitle = "Version ${BuildConfig.VERSION_NAME}",
                     icon = Icons.Outlined.Info,
@@ -366,12 +355,12 @@ private fun SettingsRoot(
 
 private fun providerSummary(providers: List<ProviderUiState>): String {
     val connected = providers.count {
-        it.config.baseUrl.isNotBlank() && (it.hasKey || it.config.type == ProviderType.CUSTOM)
+        it.config.baseUrl.isNotBlank() && (it.hasKey || !it.config.type.requiresKey)
     }
     return when {
         providers.isEmpty() -> "No provider configured"
-        connected == 0 -> "${providers.size} configured, no API key saved"
-        else -> "$connected connected · ${providers.size} configured"
+        connected == 0 -> "${providers.size} configured, none ready"
+        else -> "$connected ready · ${providers.size} configured"
     }
 }
 
@@ -403,7 +392,7 @@ private fun ProvidersPage(
     SettingsPageScaffold(title = "AI providers", onBack = onBack) {
         Text(
             "Keys are encrypted with the Android Keystore and never leave this device. " +
-                "Reet AI ships with no model: add at least one provider to chat.",
+                "Reet AI includes a built-in Free AI model with no key required, or you can add your own provider keys.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 12.dp),
@@ -411,9 +400,10 @@ private fun ProvidersPage(
         val proxyActive = state.settings.proxyEnabled && state.settings.proxyUrl.isNotBlank()
         state.providers.forEach { provider ->
             val hasUrl = provider.config.baseUrl.isNotBlank()
-            val connected = proxyActive || when (provider.config.type) {
-                ProviderType.CUSTOM -> hasUrl
-                else -> hasUrl && provider.hasKey
+            val connected = proxyActive || if (provider.config.type.requiresKey) {
+                hasUrl && provider.hasKey
+            } else {
+                hasUrl
             }
             val missingLabel = if (!hasUrl) "Needs URL" else "Needs key"
             Surface(
@@ -540,6 +530,7 @@ private fun ProviderEditorDialog(
                                 ProviderType.GEMINI -> "https://generativelanguage.googleapis.com/v1beta"
                                 ProviderType.ANTHROPIC -> "https://api.anthropic.com/v1"
                                 ProviderType.GROQ -> "https://api.groq.com/openai/v1"
+                                ProviderType.FREE -> "https://text.pollinations.ai/openai"
                                 else -> "https://api.openai.com/v1"
                             },
                         )
@@ -556,6 +547,7 @@ private fun ProviderEditorDialog(
                         Text(
                             when (provider.config.type) {
                                 ProviderType.GROQ -> "e.g. llama-3.3-70b-versatile"
+                                ProviderType.FREE -> "e.g. openai-fast"
                                 ProviderType.GEMINI -> "e.g. gemini-2.5-flash"
                                 ProviderType.ANTHROPIC -> "e.g. claude-sonnet-4-5"
                                 else -> "e.g. gpt-4o-mini"
@@ -569,9 +561,23 @@ private fun ProviderEditorDialog(
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text(if (provider.hasKey) "Replace API key (optional)" else "API key") },
+                    label = {
+                        Text(
+                            when {
+                                provider.hasKey -> "Replace API key (optional)"
+                                !provider.config.type.requiresKey -> "API key (optional)"
+                                else -> "API key"
+                            },
+                        )
+                    },
                     placeholder = {
-                        Text(if (provider.hasKey) "A key is already saved" else "Paste your key")
+                        Text(
+                            when {
+                                provider.hasKey -> "A key is already saved"
+                                provider.config.type == ProviderType.FREE -> "Not required for Free AI"
+                                else -> "Paste your key"
+                            },
+                        )
                     },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -580,8 +586,13 @@ private fun ProviderEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "Stored with AES-GCM in the Android Keystore. The app sends requests directly to " +
-                        "the base URL above, unless the backend proxy is enabled in Web & Image.",
+                    if (provider.config.type == ProviderType.FREE) {
+                        "No API key is required for the built-in Free AI endpoint. Wait briefly if rate-limited, " +
+                            "or add your own provider key for dedicated quotas."
+                    } else {
+                        "Stored with AES-GCM in the Android Keystore. The app sends requests directly to " +
+                            "the base URL above, unless the backend proxy is enabled in Web & Image."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

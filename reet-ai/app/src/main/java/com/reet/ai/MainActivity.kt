@@ -50,7 +50,6 @@ import com.reet.ai.ui.explore.ExploreScreen
 import com.reet.ai.ui.image.ImageGenScreen
 import com.reet.ai.ui.library.LibraryScreen
 import com.reet.ai.ui.misc.HelpScreen
-import com.reet.ai.ui.misc.UpgradeScreen
 import com.reet.ai.ui.projects.ProjectsScreen
 import com.reet.ai.ui.settings.SettingsScreen
 import com.reet.ai.ui.settings.SettingsStartPage
@@ -70,7 +69,7 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-private enum class Screen { CHAT, LIBRARY, EXPLORE, PROJECTS, SETTINGS, IMAGE, UPGRADE, HELP, VOICE }
+private enum class Screen { CHAT, LIBRARY, EXPLORE, PROJECTS, SETTINGS, IMAGE, HELP, VOICE }
 
 @Composable
 private fun ReetAIApp() {
@@ -204,7 +203,6 @@ private fun ReetAIApp() {
                                 settingsStart = SettingsStartPage.ROOT
                                 screen = Screen.SETTINGS
                             },
-                            onOpenUpgrade = { screen = Screen.UPGRADE },
                             onOpenHelp = { screen = Screen.HELP },
                             onOpenImageGen = { screen = Screen.IMAGE },
                             onOpenVoiceMode = { screen = Screen.VOICE },
@@ -244,7 +242,6 @@ private fun ReetAIApp() {
                         Screen.SETTINGS -> SettingsScreen(
                             viewModel = settingsViewModel,
                             onBack = { screen = Screen.CHAT },
-                            onOpenUpgrade = { screen = Screen.UPGRADE },
                             startPage = settingsStart,
                         )
 
@@ -256,15 +253,6 @@ private fun ReetAIApp() {
                                 screen = Screen.SETTINGS
                             },
                             onOpenLibrary = { screen = Screen.LIBRARY },
-                        )
-
-                        Screen.UPGRADE -> UpgradeScreen(
-                            viewModel = settingsViewModel,
-                            onBack = { screen = Screen.CHAT },
-                            onOpenProviders = {
-                                settingsStart = SettingsStartPage.PROVIDERS
-                                screen = Screen.SETTINGS
-                            },
                         )
 
                         Screen.HELP -> HelpScreen(onBack = { screen = Screen.CHAT })

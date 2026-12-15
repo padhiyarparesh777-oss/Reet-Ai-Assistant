@@ -51,6 +51,10 @@ object ModelCatalog {
         Entry("qwen/qwen3-32b", "Qwen 3 32B", "Strong multilingual & coding", false),
     )
 
+    private val free = listOf(
+        Entry("openai-fast", "GPT-6 Luna (Free)", "No API key needed · 1 concurrent request", false),
+    )
+
     private val compatible = listOf(
         Entry("qwen/qwen3-32b", "Qwen3 32B", "Open-weights, strong multilingual", false),
         Entry("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B", "Open-weights generalist", false),
@@ -63,6 +67,7 @@ object ModelCatalog {
         ProviderType.GEMINI -> gemini
         ProviderType.ANTHROPIC -> anthropic
         ProviderType.GROQ -> groq
+        ProviderType.FREE -> free
         ProviderType.OPENAI_COMPATIBLE -> compatible
         ProviderType.CUSTOM -> emptyList()
     }

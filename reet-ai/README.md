@@ -7,7 +7,7 @@ A complete, original Android AI assistant built with **Kotlin + Jetpack Compose 
 - **Target / compile SDK:** 36
 - **UI:** Jetpack Compose (Material 3), single-activity navigation
 - **Storage:** SQLite (`SQLiteOpenHelper`) + DataStore Preferences + Android Keystore
-- **No bundled model.** Every answer comes from a provider you connect. Nothing is simulated.
+- **Built-in Free AI + BYO keys.** Includes a ready-to-use no-key provider (Pollinations `openai-fast`), plus OpenAI, Gemini, Anthropic, Groq, OpenAI-compatible and custom endpoints. Nothing is simulated.
 
 > This folder is independent of the older `android-app/` project at the repository root
 > (`com.reet.assistant`). It has its own Gradle build and package id, so both can be installed side by side.
@@ -45,12 +45,14 @@ No API keys are compiled into the APK. Keys are entered in the app and stored wi
 
 ---
 
-## 2. Connect a model (required for chat)
+## 2. Models and providers
 
-Open **Sidebar → Settings → AI providers** (or the setup banner on the empty home screen).
+**Free AI (No Key)** is enabled by default so you can chat immediately without entering a key.
+To add your own keys or endpoints, open **Sidebar → Settings → AI providers**.
 
 | Provider | What to enter |
 | --- | --- |
+| Free AI (No Key) | Ready out of the box (`openai-fast` via `https://text.pollinations.ai/openai`). No API key required. |
 | OpenAI | API key. Base URL defaults to `https://api.openai.com/v1`. |
 | Google Gemini | API key. Base URL defaults to `https://generativelanguage.googleapis.com/v1beta`. |
 | Anthropic | API key. Base URL defaults to `https://api.anthropic.com/v1`. |
@@ -63,7 +65,7 @@ Use **Test connection** to send a one-line request and verify the key/URL/model 
 
 **Fallback model:** choose a second model in the same settings page. It is used only if the first provider fails before emitting any text.
 
-**No provider configured:** the composer is still usable, but sending returns a clear setup message.
+**No active provider:** if you disable Free AI without configuring another provider, sending returns a clear setup message.
 The app never fabricates a reply.
 
 ### Optional: server-side proxy (keys off the phone)
@@ -169,10 +171,6 @@ Without a configured provider the Create image screen is read-only and says so.
 - **Notifications** — optional reply-ready notification when the app is in the background (runtime permission handled).
 - **About** — version, licenses and open-source notices.
 
-### Plans and usage
-The app has **no fake subscription status**. The current mode is BYO keys and costs nothing in-app.
-Local request/token counters are real measurements from provider usage fields (estimated only when a provider omits them).
-
 ---
 
 ## 5. Project layout
@@ -217,7 +215,7 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 
 - **Audio transcription** requires configuring OpenAI Whisper or a custom `/audio/transcriptions` endpoint in **Settings → Voice**; when unconfigured, audio attachments send an honest note instead of a fake transcript. Video attachments are not analyzed in this build.
 - **Cloud sync / Firebase Auth** is not wired. Everything is local (SQLite v2); the older project's Firebase setup is not used by this app.
-- **Payments** are not integrated. Plan cards are informational and clearly marked.
+- **Free AI limits** — the built-in no-key Pollinations endpoint (`openai-fast`) enforces upstream concurrency/cooldown limits (1 request at a time); add your own provider key for higher quotas.
 - **Image models** are fixed to `gpt-image-1` for OpenAI-compatible image generation; use a custom endpoint for other models.
 - **TTS pause** is a stop, because Android's TTS engine has no true pause/resume. The UI labels it as stop.
 - The app has no Gradle wrapper checked in. Android Studio can sync directly, or install Gradle 8.14.3. CI installs Gradle explicitly.
@@ -227,7 +225,7 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 
 ## 8. Manual test checklist
 
-1. Fresh install → home shows "What can I help you with?" and a provider setup banner; no fake reply is possible.
+1. Fresh install → home shows "What can I help you with?" with **Free AI (No Key)** ready (`openai-fast`), or connect your own keys in **Settings → AI providers**.
 2. Add an OpenAI/Gemini/Anthropic key → **Test connection** succeeds → model appears in the top-bar picker.
 3. Send a prompt → words stream in → stop mid-stream → partial text remains and is saved.
 4. Kill and reopen the app → the conversation and its messages are still there.
