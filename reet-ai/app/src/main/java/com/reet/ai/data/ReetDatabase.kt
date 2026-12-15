@@ -12,6 +12,8 @@ import com.reet.ai.core.Conversation
 import com.reet.ai.core.LibraryItem
 import com.reet.ai.core.LibraryKind
 import com.reet.ai.core.Message
+import com.reet.ai.core.Project
+import com.reet.ai.core.ProjectFile
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
 import com.reet.ai.core.Role
@@ -39,6 +41,7 @@ class ReetDatabase(context: Context) :
                 pinned INTEGER NOT NULL DEFAULT 0,
                 archived INTEGER NOT NULL DEFAULT 0,
                 assistant_id INTEGER,
+                project_id INTEGER,
                 model_key TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
@@ -124,13 +127,67 @@ class ReetDatabase(context: Context) :
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                instructions TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE project_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                mime TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                uri TEXT NOT NULL,
+                extracted_text TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
         db.execSQL("CREATE INDEX idx_messages_conversation ON messages(conversation_id)")
         db.execSQL("CREATE INDEX idx_attachments_message ON attachments(message_id)")
         db.execSQL("CREATE INDEX idx_usage_day ON usage_events(day)")
+        db.execSQL("CREATE INDEX idx_project_files_project ON project_files(project_id)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version 1 is the first public schema; future migrations go here.
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE conversations ADD COLUMN project_id INTEGER")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS projects (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    instructions TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS project_files (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    uri TEXT NOT NULL,
+                    extracted_text TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id)")
+        }
     }
 
     // -- conversations ----------------------------------------------------
@@ -151,7 +208,12 @@ class ReetDatabase(context: Context) :
         readableDatabase.rawQuery("SELECT * FROM conversations WHERE id = ?", arrayOf(id.toString()))
             .use { cursor -> if (cursor.moveToFirst()) cursor.toConversation() else null }
 
-    fun createConversation(title: String, assistantId: Long?, modelKey: String): Long {
+    fun createConversation(
+        title: String,
+        assistantId: Long?,
+        modelKey: String,
+        projectId: Long? = null,
+    ): Long {
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("title", title)
@@ -160,10 +222,26 @@ class ReetDatabase(context: Context) :
             put("pinned", 0)
             put("archived", 0)
             if (assistantId != null) put("assistant_id", assistantId)
+            if (projectId != null) put("project_id", projectId)
             put("model_key", modelKey)
         }
         return writableDatabase.insert("conversations", null, values)
     }
+
+    fun setConversationProject(id: Long, projectId: Long?) {
+        val values = ContentValues().apply {
+            if (projectId != null) put("project_id", projectId) else putNull("project_id")
+        }
+        writableDatabase.update("conversations", values, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun listConversationsForProject(projectId: Long): List<Conversation> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM conversations WHERE project_id = ? AND archived = 0 ORDER BY pinned DESC, updated_at DESC",
+            arrayOf(projectId.toString()),
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.toConversation()) }
+        }
 
     fun renameConversation(id: Long, title: String) {
         val values = ContentValues().apply {
@@ -348,6 +426,70 @@ class ReetDatabase(context: Context) :
         writableDatabase.delete("library", "id = ?", arrayOf(id.toString()))
     }
 
+    // -- projects ---------------------------------------------------------
+
+    fun listProjects(): List<Project> =
+        readableDatabase.rawQuery("SELECT * FROM projects ORDER BY updated_at DESC", null)
+            .use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toProject()) } }
+
+    fun getProject(id: Long): Project? =
+        readableDatabase.rawQuery("SELECT * FROM projects WHERE id = ?", arrayOf(id.toString()))
+            .use { cursor -> if (cursor.moveToFirst()) cursor.toProject() else null }
+
+    fun createProject(name: String, instructions: String): Long {
+        val now = System.currentTimeMillis()
+        val values = ContentValues().apply {
+            put("name", name)
+            put("instructions", instructions)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        return writableDatabase.insert("projects", null, values)
+    }
+
+    fun updateProject(id: Long, name: String, instructions: String) {
+        val values = ContentValues().apply {
+            put("name", name)
+            put("instructions", instructions)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("projects", values, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun deleteProject(id: Long) {
+        val db = writableDatabase
+        val clearProject = ContentValues().apply { putNull("project_id") }
+        db.update("conversations", clearProject, "project_id = ?", arrayOf(id.toString()))
+        db.delete("project_files", "project_id = ?", arrayOf(id.toString()))
+        db.delete("projects", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun listProjectFiles(projectId: Long): List<ProjectFile> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM project_files WHERE project_id = ? ORDER BY created_at DESC",
+            arrayOf(projectId.toString()),
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toProjectFile()) } }
+
+    fun insertProjectFile(file: ProjectFile): Long {
+        val values = ContentValues().apply {
+            put("project_id", file.projectId)
+            put("name", file.name)
+            put("mime", file.mime)
+            put("size_bytes", file.sizeBytes)
+            put("uri", file.uri)
+            put("extracted_text", file.extractedText)
+            put("created_at", file.createdAt)
+        }
+        val id = writableDatabase.insert("project_files", null, values)
+        val touch = ContentValues().apply { put("updated_at", System.currentTimeMillis()) }
+        writableDatabase.update("projects", touch, "id = ?", arrayOf(file.projectId.toString()))
+        return id
+    }
+
+    fun deleteProjectFile(id: Long) {
+        writableDatabase.delete("project_files", "id = ?", arrayOf(id.toString()))
+    }
+
     // -- assistants -------------------------------------------------------
 
     fun listAssistants(): List<Assistant> =
@@ -446,13 +588,15 @@ class ReetDatabase(context: Context) :
         db.delete("attachments", null, null)
         db.delete("messages", null, null)
         db.delete("conversations", null, null)
+        db.delete("project_files", null, null)
+        db.delete("projects", null, null)
         db.delete("library", null, null)
         db.delete("usage_events", null, null)
     }
 
     companion object {
         private const val DB_NAME = "reet_ai.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }
 
@@ -474,7 +618,30 @@ private fun Cursor.toConversation(): Conversation = Conversation(
     pinned = int("pinned") == 1,
     archived = int("archived") == 1,
     assistantId = if (isNull(getColumnIndexOrThrow("assistant_id"))) null else long("assistant_id"),
+    projectId = run {
+        val idx = getColumnIndex("project_id")
+        if (idx < 0 || isNull(idx)) null else getLong(idx)
+    },
     modelKey = str("model_key"),
+)
+
+private fun Cursor.toProject(): Project = Project(
+    id = long("id"),
+    name = str("name"),
+    instructions = str("instructions"),
+    createdAt = long("created_at"),
+    updatedAt = long("updated_at"),
+)
+
+private fun Cursor.toProjectFile(): ProjectFile = ProjectFile(
+    id = long("id"),
+    projectId = long("project_id"),
+    name = str("name"),
+    mime = str("mime"),
+    sizeBytes = long("size_bytes"),
+    uri = str("uri"),
+    extractedText = str("extracted_text"),
+    createdAt = long("created_at"),
 )
 
 private fun Cursor.toMessage(): Message = Message(

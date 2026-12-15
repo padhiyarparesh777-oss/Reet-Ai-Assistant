@@ -3,6 +3,8 @@ package com.reet.ai.ai
 import com.reet.ai.core.AppSettings
 import com.reet.ai.core.Assistant
 import com.reet.ai.core.ModelSpec
+import com.reet.ai.core.Project
+import com.reet.ai.core.ProjectFile
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
 import com.reet.ai.core.SearchResult
@@ -39,6 +41,8 @@ class ChatEngine(
         turns: List<ChatTurn>,
         assistant: Assistant?,
         settings: AppSettings,
+        project: Project? = null,
+        projectFiles: List<ProjectFile> = emptyList(),
         onDelta: suspend (String) -> Unit,
     ): Result {
         val configs = providers.list()
@@ -83,7 +87,7 @@ class ChatEngine(
             }
         }
 
-        val systemPrompt = buildSystemPrompt(settings, assistant, sources)
+        val systemPrompt = buildSystemPrompt(settings, assistant, project, projectFiles, sources)
         val provider = ProviderFactory.create(config, apiKey, proxy)
             ?: return Result(false, "", error = "${config.label} is missing a base URL.")
 
@@ -230,6 +234,8 @@ class ChatEngine(
     private fun buildSystemPrompt(
         settings: AppSettings,
         assistant: Assistant?,
+        project: Project?,
+        projectFiles: List<ProjectFile>,
         sources: List<SearchResult>,
     ): String = buildString {
         appendLine("You are Reet AI, a helpful, direct and honest assistant used for everyday work.")
@@ -256,6 +262,28 @@ class ChatEngine(
                 appendLine()
                 appendLine("Reference knowledge supplied by the user:")
                 appendLine(assistant.knowledge.take(6000))
+            }
+        }
+
+        if (project != null) {
+            appendLine()
+            appendLine("Active project: \"${project.name}\".")
+            if (project.instructions.isNotBlank()) {
+                appendLine("Project instructions:")
+                appendLine(project.instructions.trim().take(4000))
+            }
+            val readableFiles = projectFiles.filter { it.extractedText.isNotBlank() }
+            if (readableFiles.isNotEmpty()) {
+                appendLine()
+                appendLine("Project reference files:")
+                var remaining = 8000
+                readableFiles.forEach { file ->
+                    if (remaining <= 0) return@forEach
+                    appendLine("--- File: ${file.name} ---")
+                    val snippet = file.extractedText.take(remaining)
+                    appendLine(snippet)
+                    remaining -= snippet.length
+                }
             }
         }
 

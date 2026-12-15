@@ -17,6 +17,9 @@ object ModelCatalog {
         val label: String,
         val description: String,
         val supportsImages: Boolean = false,
+        val supportsFiles: Boolean = true,
+        val supportsWebSearch: Boolean = true,
+        val supportsStreaming: Boolean = true,
     )
 
     private val openAi = listOf(
@@ -64,6 +67,9 @@ object ModelCatalog {
                 providerId = config.id,
                 providerLabel = config.label,
                 supportsImages = entry.supportsImages,
+                supportsFiles = entry.supportsFiles,
+                supportsWebSearch = entry.supportsWebSearch,
+                supportsStreaming = entry.supportsStreaming,
             )
         }
         if (config.model.isBlank()) return catalog
@@ -75,8 +81,15 @@ object ModelCatalog {
             providerId = config.id,
             providerLabel = config.label,
             supportsImages = false,
+            supportsFiles = true,
+            supportsWebSearch = true,
+            supportsStreaming = true,
         )
     }
+
+    /** Resolves the active [ModelSpec], falling back to the first available model. */
+    fun resolveActive(models: List<ModelSpec>, activeKey: String): ModelSpec? =
+        models.firstOrNull { it.key == activeKey } ?: models.firstOrNull()
 
     /** Parses "providerId::modelId" back into its parts. */
     fun splitKey(key: String): Pair<String, String>? {

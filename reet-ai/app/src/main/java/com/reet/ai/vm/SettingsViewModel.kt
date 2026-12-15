@@ -153,12 +153,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setImageKey(key.trim()) }
     }
 
+    fun setTranscriptionKey(key: String) {
+        viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setTranscriptionKey(key.trim()) }
+    }
+
     fun setProxyToken(token: String) {
         viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setProxyToken(token.trim()) }
     }
 
     fun searchKeyMasked(): String = app.providerRepository.searchKey().let(::mask)
     fun imageKeyMasked(): String = app.providerRepository.imageKey().let(::mask)
+    fun transcriptionKeyMasked(): String = app.providerRepository.transcriptionKey().let(::mask)
     fun proxyTokenMasked(): String = app.providerRepository.proxyToken().let(::mask)
     fun providerKeyMasked(config: ProviderConfig): String = mask(app.providerRepository.apiKey(config))
 

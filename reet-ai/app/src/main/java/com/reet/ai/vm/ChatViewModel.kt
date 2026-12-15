@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.reet.ai.ReetApp
 import com.reet.ai.ai.ChatTurn
 import com.reet.ai.ai.ModelCatalog
+import com.reet.ai.ai.TranscriptionOutcome
 import com.reet.ai.core.AppSettings
 import com.reet.ai.core.AttachmentKind
 import com.reet.ai.core.Conversation
@@ -15,6 +16,7 @@ import com.reet.ai.core.LibraryItem
 import com.reet.ai.core.LibraryKind
 import com.reet.ai.core.Message
 import com.reet.ai.core.ModelSpec
+import com.reet.ai.core.Project
 import com.reet.ai.core.Role
 import com.reet.ai.data.ChatRepository
 import com.reet.ai.util.FileIngest
@@ -38,6 +40,9 @@ data class ChatUiState(
     val activeConversationId: Long? = null,
     val activeTitle: String = "",
     val activeAssistantId: Long? = null,
+    val activeProjectId: Long? = null,
+    val activeProjectName: String = "",
+    val projects: List<Project> = emptyList(),
     val messages: List<Message> = emptyList(),
     val draft: String = "",
     val pendingAttachments: List<com.reet.ai.core.Attachment> = emptyList(),
@@ -47,10 +52,13 @@ data class ChatUiState(
     val models: List<ModelSpec> = emptyList(),
     val activeModelKey: String = "",
     val webSearchOn: Boolean = false,
+    val transcriptionConfigured: Boolean = false,
+    val transcribingAudio: Boolean = false,
     val userName: String = "",
     val banner: String? = null,
 ) {
     val isEmptyChat: Boolean get() = messages.isEmpty()
+    val activeModel: ModelSpec? get() = ModelCatalog.resolveActive(models, activeModelKey)
 }
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -74,10 +82,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             settings = app.settingsRepository.current()
+            val transcriptionReady = withContext(Dispatchers.IO) {
+                app.audioTranscriber.isConfigured(settings)
+            }
             _state.update {
                 it.copy(
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
+                    transcriptionConfigured = transcriptionReady,
                     userName = settings.userName,
                 )
             }
@@ -93,6 +105,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val all = withContext(Dispatchers.IO) {
                 app.chatRepository.conversations(includeArchived = true)
             }
+            val projects = withContext(Dispatchers.IO) { app.projectRepository.list() }
             val list = all.filterNot { it.archived }
             val archived = all.filter { it.archived }
             val active = _state.value.activeConversationId
@@ -100,17 +113,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 // The open chat no longer exists (deleted, or local data was cleared).
                 newChat()
             }
-            _state.update { it.copy(conversations = list, archivedConversations = archived) }
+            val currentProjectName = _state.value.activeProjectId?.let { pid ->
+                projects.firstOrNull { it.id == pid }?.name
+            }.orEmpty()
+            _state.update {
+                it.copy(
+                    conversations = list,
+                    archivedConversations = archived,
+                    projects = projects,
+                    activeProjectName = currentProjectName,
+                )
+            }
         }
     }
 
     fun refreshFromSettings() {
         viewModelScope.launch {
             settings = app.settingsRepository.current()
+            val transcriptionReady = withContext(Dispatchers.IO) {
+                app.audioTranscriber.isConfigured(settings)
+            }
             _state.update {
                 it.copy(
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
+                    transcriptionConfigured = transcriptionReady,
                     userName = settings.userName,
                 )
             }
@@ -146,6 +173,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 activeConversationId = null,
                 activeTitle = "",
                 activeAssistantId = null,
+                activeProjectId = null,
+                activeProjectName = "",
                 messages = emptyList(),
                 draft = "",
                 pendingAttachments = emptyList(),
@@ -154,16 +183,63 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startInProject(projectId: Long) {
+        stop()
+        viewModelScope.launch {
+            val project = withContext(Dispatchers.IO) { app.projectRepository.get(projectId) }
+            _state.update {
+                it.copy(
+                    activeConversationId = null,
+                    activeTitle = "",
+                    activeAssistantId = null,
+                    activeProjectId = project?.id,
+                    activeProjectName = project?.name.orEmpty(),
+                    messages = emptyList(),
+                    draft = "",
+                    pendingAttachments = emptyList(),
+                    banner = null,
+                )
+            }
+        }
+    }
+
+    fun assignProject(projectId: Long?) {
+        val conversationId = _state.value.activeConversationId
+        viewModelScope.launch {
+            val project = if (projectId != null) {
+                withContext(Dispatchers.IO) { app.projectRepository.get(projectId) }
+            } else {
+                null
+            }
+            if (conversationId != null) {
+                withContext(Dispatchers.IO) { app.chatRepository.setProject(conversationId, project?.id) }
+                refreshConversations()
+            }
+            _state.update {
+                it.copy(
+                    activeProjectId = project?.id,
+                    activeProjectName = project?.name.orEmpty(),
+                    banner = if (project != null) "Added to project \"${project.name}\"." else "Removed from project.",
+                )
+            }
+        }
+    }
+
     fun openConversation(id: Long) {
         stop()
         viewModelScope.launch {
             val conversation = withContext(Dispatchers.IO) { app.chatRepository.conversation(id) }
             val messages = withContext(Dispatchers.IO) { app.chatRepository.messages(id) }
+            val project = conversation?.projectId?.let { pid ->
+                withContext(Dispatchers.IO) { app.projectRepository.get(pid) }
+            }
             _state.update {
                 it.copy(
                     activeConversationId = id,
                     activeTitle = conversation?.title.orEmpty(),
                     activeAssistantId = conversation?.assistantId,
+                    activeProjectId = project?.id,
+                    activeProjectName = project?.name.orEmpty(),
                     messages = messages,
                     draft = "",
                     pendingAttachments = emptyList(),
@@ -238,6 +314,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun addAttachments(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
+            val currentSettings = app.settingsRepository.current()
             val inspected = withContext(Dispatchers.IO) {
                 uris.mapNotNull { uri ->
                     runCatching { FileIngest.inspect(app, uri) }.getOrNull()
@@ -247,9 +324,35 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(banner = "Could not read the selected file.") }
                 return@launch
             }
-            _state.update { it.copy(pendingAttachments = it.pendingAttachments + inspected) }
+            val activeModel = _state.value.activeModel
+            val supportsImages = activeModel?.supportsImages ?: true
+            val rejectedImages = if (!supportsImages) inspected.count { it.kind == AttachmentKind.IMAGE } else 0
+            val accepted = if (!supportsImages) {
+                inspected.filterNot { it.kind == AttachmentKind.IMAGE }
+            } else {
+                inspected
+            }
+            if (accepted.isEmpty()) {
+                _state.update {
+                    it.copy(
+                        banner = "${activeModel?.label ?: "Selected model"} does not support images. Switch to a vision model first.",
+                    )
+                }
+                return@launch
+            }
+            val imageWarning = if (rejectedImages > 0) {
+                "${activeModel?.label ?: "Selected model"} does not support images; skipped $rejectedImages image(s)."
+            } else {
+                null
+            }
+            _state.update {
+                it.copy(
+                    pendingAttachments = it.pendingAttachments + accepted,
+                    banner = imageWarning ?: it.banner,
+                )
+            }
             withContext(Dispatchers.IO) {
-                inspected.forEach { attachment ->
+                accepted.forEach { attachment ->
                     app.libraryRepository.add(
                         LibraryItem(
                             kind = when (attachment.kind) {
@@ -258,7 +361,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 AttachmentKind.PDF, AttachmentKind.DOCUMENT,
                                 AttachmentKind.SPREADSHEET, AttachmentKind.TEXT,
                                 -> LibraryKind.DOCUMENT
-                                AttachmentKind.OTHER -> LibraryKind.FILE
+                                AttachmentKind.VIDEO, AttachmentKind.OTHER -> LibraryKind.FILE
                             },
                             title = attachment.name,
                             uri = attachment.uri,
@@ -268,6 +371,43 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             textPreview = attachment.extractedText.take(200),
                         ),
                     )
+                }
+            }
+
+            val audioItems = accepted.filter { it.kind == AttachmentKind.AUDIO }
+            if (audioItems.isNotEmpty()) {
+                val configured = withContext(Dispatchers.IO) { app.audioTranscriber.isConfigured(currentSettings) }
+                if (!configured) {
+                    _state.update {
+                        it.copy(
+                            banner = "Audio attached. Configure transcription in Settings → Voice to transcribe automatically.",
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(transcribingAudio = true) }
+                    try {
+                        for (audio in audioItems) {
+                            when (val outcome = app.audioTranscriber.transcribe(app, currentSettings, audio)) {
+                                is TranscriptionOutcome.Success -> {
+                                    _state.update { current ->
+                                        current.copy(
+                                            pendingAttachments = current.pendingAttachments.map { item ->
+                                                if (item.uri == audio.uri) item.copy(extractedText = outcome.text)
+                                                else item
+                                            },
+                                            banner = "Transcribed ${audio.name}.",
+                                        )
+                                    }
+                                }
+                                is TranscriptionOutcome.NotConfigured ->
+                                    _state.update { it.copy(banner = outcome.message) }
+                                is TranscriptionOutcome.Failure ->
+                                    _state.update { it.copy(banner = outcome.message) }
+                            }
+                        }
+                    } finally {
+                        _state.update { it.copy(transcribingAudio = false) }
+                    }
                 }
             }
         }
@@ -320,6 +460,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (snapshot.isStreaming || requestInFlight) return
         val text = snapshot.draft.trim()
         if (text.isEmpty() && snapshot.pendingAttachments.isEmpty()) return
+        if (snapshot.pendingAttachments.any { it.kind == AttachmentKind.IMAGE } &&
+            snapshot.activeModel?.supportsImages == false
+        ) {
+            _state.update {
+                it.copy(
+                    banner = "${snapshot.activeModel?.label ?: "Selected model"} does not support images. " +
+                        "Switch to a vision model or remove the image.",
+                )
+            }
+            return
+        }
 
         launchRequest {
             settings = app.settingsRepository.current()
@@ -334,7 +485,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "New chat"
                 }
                 val newId = withContext(Dispatchers.IO) {
-                    app.chatRepository.createConversation(title, snapshot.activeAssistantId, settings.activeModelKey)
+                    app.chatRepository.createConversation(
+                        title = title,
+                        assistantId = snapshot.activeAssistantId,
+                        modelKey = settings.activeModelKey,
+                        projectId = snapshot.activeProjectId,
+                    )
                 }
                 conversationId = newId
                 _state.update {
@@ -395,10 +551,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val assistant = _state.value.activeAssistantId?.let { id ->
                 withContext(Dispatchers.IO) { app.assistantRepository.get(id) }
             }
+            val project = _state.value.activeProjectId?.let { id ->
+                withContext(Dispatchers.IO) { app.projectRepository.get(id) }
+            }
+            val projectFiles = project?.let {
+                withContext(Dispatchers.IO) { app.projectRepository.files(it.id) }
+            }.orEmpty()
 
             val buffer = StringBuilder()
             var lastFlush = 0L
-            val result = app.chatEngine.reply(turns, assistant, currentSettings) { chunk ->
+            val result = app.chatEngine.reply(
+                turns = turns,
+                assistant = assistant,
+                settings = currentSettings,
+                project = project,
+                projectFiles = projectFiles,
+            ) { chunk ->
                 buffer.append(chunk)
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastFlush >= 60L) {
@@ -638,12 +806,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     append(message.content)
                     message.attachments.forEach { attachment ->
                         if (attachment.extractedText.isNotBlank()) {
-                            append("\n\n[Attached file: ${attachment.name}]\n")
+                            val header = if (attachment.kind == AttachmentKind.AUDIO) {
+                                "[Audio transcript: ${attachment.name}]"
+                            } else {
+                                "[Attached file: ${attachment.name}]"
+                            }
+                            append("\n\n$header\n")
                             append(attachment.extractedText.take(8000))
                         } else if (attachment.kind == AttachmentKind.AUDIO) {
                             append("\n\n[Audio file attached: ${attachment.name}. ")
-                            append("Audio transcription is not enabled in this build; ")
-                            append("describe or type what matters from it.]")
+                            append("Audio transcription is not configured; ")
+                            append("configure it in Settings → Voice or describe what matters from it.]")
+                        } else if (attachment.kind == AttachmentKind.VIDEO) {
+                            append("\n\n[Video file attached: ${attachment.name}. ")
+                            append("Video understanding is not enabled in this build; ")
+                            append("describe the clip or attach key frames as images.]")
                         }
                     }
                 }

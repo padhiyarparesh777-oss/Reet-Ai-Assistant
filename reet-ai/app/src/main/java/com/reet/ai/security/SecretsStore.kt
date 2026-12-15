@@ -93,6 +93,7 @@ class SecretsStore(context: Context) {
         const val KEY_CUSTOM = "custom_api_key"
         const val KEY_SEARCH = "search_api_key"
         const val KEY_IMAGE = "image_api_key"
+        const val KEY_TRANSCRIPTION = "transcription_api_key"
         const val KEY_PROXY = "proxy_token"
     }
 }

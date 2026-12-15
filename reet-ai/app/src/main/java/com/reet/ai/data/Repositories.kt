@@ -5,6 +5,8 @@ import com.reet.ai.core.Conversation
 import com.reet.ai.core.LibraryItem
 import com.reet.ai.core.LibraryKind
 import com.reet.ai.core.Message
+import com.reet.ai.core.Project
+import com.reet.ai.core.ProjectFile
 import com.reet.ai.core.Role
 import com.reet.ai.core.UsageSummary
 
@@ -19,8 +21,18 @@ class ChatRepository(private val db: ReetDatabase) {
 
     fun conversation(id: Long): Conversation? = db.getConversation(id)
 
-    fun createConversation(title: String, assistantId: Long?, modelKey: String): Long =
-        db.createConversation(title, assistantId, modelKey)
+    fun createConversation(
+        title: String,
+        assistantId: Long?,
+        modelKey: String,
+        projectId: Long? = null,
+    ): Long = db.createConversation(title, assistantId, modelKey, projectId)
+
+    fun setProject(conversationId: Long, projectId: Long?) =
+        db.setConversationProject(conversationId, projectId)
+
+    fun conversationsForProject(projectId: Long): List<Conversation> =
+        db.listConversationsForProject(projectId)
 
     fun rename(id: Long, title: String) = db.renameConversation(id, title)
 
@@ -87,6 +99,26 @@ class ChatRepository(private val db: ReetDatabase) {
             return if (clean.length <= 48) clean else clean.take(47).trimEnd() + "…"
         }
     }
+}
+
+/** Project workspaces with scoped instructions, files and chats. */
+class ProjectRepository(private val db: ReetDatabase) {
+
+    fun list(): List<Project> = db.listProjects()
+
+    fun get(id: Long): Project? = db.getProject(id)
+
+    fun create(name: String, instructions: String): Long = db.createProject(name, instructions)
+
+    fun update(id: Long, name: String, instructions: String) = db.updateProject(id, name, instructions)
+
+    fun delete(id: Long) = db.deleteProject(id)
+
+    fun files(projectId: Long): List<ProjectFile> = db.listProjectFiles(projectId)
+
+    fun addFile(file: ProjectFile): Long = db.insertProjectFile(file)
+
+    fun deleteFile(id: Long) = db.deleteProjectFile(id)
 }
 
 /** Library (uploaded files, generated images, saved conversations). */

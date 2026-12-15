@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
@@ -73,11 +74,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.ai.ai.ModelCatalog
 import com.reet.ai.core.Conversation
 import com.reet.ai.core.ModelSpec
+import com.reet.ai.core.Project
 import com.reet.ai.core.Role
 import com.reet.ai.ui.components.BannerBar
 import com.reet.ai.ui.components.ConfirmDialog
 import com.reet.ai.ui.components.ReetLogo
 import com.reet.ai.ui.components.RenameDialog
+import com.reet.ai.ui.components.StatusPill
 import com.reet.ai.ui.sidebar.SidebarContent
 import com.reet.ai.vm.ChatViewModel
 import kotlinx.coroutines.launch
@@ -88,6 +91,7 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     onOpenLibrary: () -> Unit,
     onOpenExplore: () -> Unit,
+    onOpenProjects: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenUpgrade: () -> Unit,
     onOpenHelp: () -> Unit,
@@ -100,6 +104,7 @@ fun ChatScreen(
     val listState = rememberLazyListState()
 
     var showModelPicker by remember { mutableStateOf(false) }
+    var showProjectPicker by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
@@ -168,6 +173,10 @@ fun ChatScreen(
                         scope.launch { drawerState.close() }
                         onOpenExplore()
                     },
+                    onOpenProjects = {
+                        scope.launch { drawerState.close() }
+                        onOpenProjects()
+                    },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
@@ -234,6 +243,14 @@ fun ChatScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = { Text("Move to project") },
+                                leadingIcon = { Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showProjectPicker = true
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text(if (activeConversation.archived) "Unarchive chat" else "Archive chat") },
                                 leadingIcon = { Icon(Icons.Outlined.Archive, null, modifier = Modifier.size(18.dp)) },
                                 onClick = {
@@ -263,6 +280,14 @@ fun ChatScreen(
                         }
                         if (state.activeConversationId == null) {
                             DropdownMenuItem(
+                                text = { Text("Set project") },
+                                leadingIcon = { Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showProjectPicker = true
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Start a new chat") },
                                 leadingIcon = { Icon(Icons.Outlined.AddComment, null, modifier = Modifier.size(18.dp)) },
                                 onClick = {
@@ -275,6 +300,40 @@ fun ChatScreen(
                 },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            if (state.activeProjectId != null && state.activeProjectName.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Folder,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Project: ${state.activeProjectName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onOpenProjects),
+                    )
+                    TextButton(
+                        onClick = { viewModel.assignProject(null) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
 
             Box(modifier = Modifier.weight(1f)) {
                 if (state.messages.isEmpty()) {
@@ -322,6 +381,23 @@ fun ChatScreen(
                 }
             }
 
+            if (state.transcribingAudio) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        "Transcribing audio attachment…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
             state.banner?.let { banner ->
                 BannerBar(
                     message = banner,
@@ -335,6 +411,8 @@ fun ChatScreen(
                 attachments = state.pendingAttachments,
                 isStreaming = state.isStreaming,
                 webSearchEnabled = state.webSearchOn,
+                supportsImages = state.activeModel?.supportsImages ?: true,
+                transcriptionConfigured = state.transcriptionConfigured,
                 onDraftChange = viewModel::setDraft,
                 onRemoveAttachment = viewModel::removePendingAttachment,
                 onSend = viewModel::send,
@@ -377,6 +455,21 @@ fun ChatScreen(
             message = "\"${conversation.title}\" and its messages will be removed from this device.",
             onDismiss = { deleteTarget = null },
             onConfirm = { viewModel.deleteConversation(conversation.id) },
+        )
+    }
+    if (showProjectPicker) {
+        ProjectPickerDialog(
+            projects = state.projects,
+            activeProjectId = state.activeProjectId,
+            onSelect = { projectId ->
+                viewModel.assignProject(projectId)
+                showProjectPicker = false
+            },
+            onOpenProjects = {
+                showProjectPicker = false
+                onOpenProjects()
+            },
+            onDismiss = { showProjectPicker = false },
         )
     }
 }
@@ -705,12 +798,13 @@ private fun ModelPickerSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (model.supportsImages) {
-                                Text(
-                                    "vision",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (model.supportsImages) {
+                                    StatusPill("vision")
+                                }
+                                if (model.supportsFiles) {
+                                    StatusPill("docs")
+                                }
                             }
                         }
                     }
@@ -724,4 +818,69 @@ private fun ModelPickerSheet(
 private fun modelLabel(models: List<ModelSpec>, activeKey: String): String {
     val active = models.firstOrNull { it.key == activeKey } ?: models.firstOrNull()
     return active?.label ?: "Connect model"
+}
+
+@Composable
+private fun ProjectPickerDialog(
+    projects: List<Project>,
+    activeProjectId: Long?,
+    onSelect: (Long?) -> Unit,
+    onOpenProjects: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Move to project") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (projects.isEmpty()) {
+                    Text(
+                        "No projects created yet. Create a project first to organize chats and shared reference files.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    if (activeProjectId != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelect(null) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("No project (general chat)", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    projects.forEach { project ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelect(project.id) }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = project.id == activeProjectId,
+                                onClick = { onSelect(project.id) },
+                            )
+                            Text(
+                                project.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenProjects) { Text("Manage projects") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
 }

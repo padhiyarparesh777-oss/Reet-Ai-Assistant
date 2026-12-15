@@ -1,6 +1,7 @@
 package com.reet.ai
 
 import com.reet.ai.ai.AnthropicProvider
+import com.reet.ai.ai.AudioTranscriber
 import com.reet.ai.ai.GeminiProvider
 import com.reet.ai.ai.HttpSse
 import com.reet.ai.ai.ModelCatalog
@@ -9,7 +10,9 @@ import com.reet.ai.ai.ProviderFactory
 import com.reet.ai.ai.ProxyConfig
 import com.reet.ai.ai.parseDataUri
 import com.reet.ai.core.AttachmentKind
+import com.reet.ai.core.Conversation
 import com.reet.ai.core.DateBucket
+import com.reet.ai.core.Project
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
 import com.reet.ai.data.ChatRepository
@@ -48,6 +51,21 @@ class ReetUnitTests {
         val foundCustom = ModelCatalog.findModel(listOf(openAi, custom), "local::org/model:q4")
         assertEquals("org/model:q4", foundCustom?.id)
         assertEquals("local::org/model:q4", foundCustom?.key)
+        assertEquals(false, foundCustom?.supportsImages)
+        assertEquals(true, foundCustom?.supportsFiles)
+
+        val gpt4oMini = openAiModels.first { it.id == "gpt-4o-mini" }
+        val o4Mini = openAiModels.first { it.id == "o4-mini" }
+        assertTrue(gpt4oMini.supportsImages)
+        assertEquals(false, o4Mini.supportsImages)
+        assertEquals(
+            "local::org/model:q4",
+            ModelCatalog.resolveActive(openAiModels + listOfNotNull(foundCustom), "local::org/model:q4")?.key,
+        )
+        assertEquals(
+            openAiModels.first().key,
+            ModelCatalog.resolveActive(openAiModels, "missing::id")?.key,
+        )
 
         assertNull(ModelCatalog.splitKey(""))
         assertNull(ModelCatalog.splitKey("openai"))
@@ -75,10 +93,12 @@ class ReetUnitTests {
         assertEquals(AttachmentKind.IMAGE, FileIngest.kindFor("application/octet-stream", "pic.webp"))
         assertEquals(AttachmentKind.PDF, FileIngest.kindFor("application/pdf", "notes.pdf"))
         assertEquals(AttachmentKind.AUDIO, FileIngest.kindFor("audio/mpeg", "clip.mp3"))
+        assertEquals(AttachmentKind.VIDEO, FileIngest.kindFor("video/mp4", "clip.mp4"))
         assertEquals(AttachmentKind.DOCUMENT, FileIngest.kindFor("application/octet-stream", "report.docx"))
         assertEquals(AttachmentKind.SPREADSHEET, FileIngest.kindFor("text/csv", "table.csv"))
         assertEquals(AttachmentKind.SPREADSHEET, FileIngest.kindFor("application/octet-stream", "book.xlsx"))
         assertEquals(AttachmentKind.TEXT, FileIngest.kindFor("text/plain", "readme.md"))
+        assertEquals(AttachmentKind.TEXT, FileIngest.kindFor("application/json", "config.json"))
         assertEquals(AttachmentKind.OTHER, FileIngest.kindFor("application/zip", "archive.zip"))
     }
 
@@ -154,5 +174,19 @@ class ReetUnitTests {
         assertEquals("image/jpeg" to "BBBB", parseDataUri("data:;base64,BBBB"))
         assertNull(parseDataUri("https://example.com/pic.png"))
         assertNull(parseDataUri("data:,abc"))
+    }
+
+    @Test
+    fun audioHeaderSanitizationAndProjectDefaultsAreSafe() {
+        assertEquals("clip_name_.mp3", AudioTranscriber.sanitizeHeaderValue("clip\"name\n.mp3\r"))
+        val project = Project(id = 7L, name = "Android Docs", instructions = "Be concise")
+        val chat = Conversation(
+            id = 12L,
+            title = "Setup",
+            createdAt = 100L,
+            updatedAt = 200L,
+            projectId = project.id,
+        )
+        assertEquals(7L, chat.projectId)
     }
 }

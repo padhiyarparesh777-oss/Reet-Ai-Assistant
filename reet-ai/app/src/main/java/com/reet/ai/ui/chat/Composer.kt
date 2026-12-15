@@ -80,6 +80,8 @@ fun ChatComposer(
     attachments: List<Attachment>,
     isStreaming: Boolean,
     webSearchEnabled: Boolean,
+    supportsImages: Boolean = true,
+    transcriptionConfigured: Boolean = false,
     onDraftChange: (String) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSend: () -> Unit,
@@ -146,13 +148,23 @@ fun ChatComposer(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
-                SheetOption("Upload photos", "JPG, PNG or WEBP", Icons.Outlined.Image) {
+                SheetOption(
+                    title = "Upload photos",
+                    subtitle = if (supportsImages) "JPG, PNG or WEBP" else "Not supported by selected model",
+                    icon = Icons.Outlined.Image,
+                    enabled = supportsImages,
+                ) {
                     showSheet = false
                     photoPicker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
                 }
-                SheetOption("Take photo", "Opens the camera", Icons.Outlined.PhotoCamera) {
+                SheetOption(
+                    title = "Take photo",
+                    subtitle = if (supportsImages) "Opens the camera" else "Not supported by selected model",
+                    icon = Icons.Outlined.PhotoCamera,
+                    enabled = supportsImages,
+                ) {
                     showSheet = false
                     val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                         PackageManager.PERMISSION_GRANTED
@@ -178,7 +190,15 @@ fun ChatComposer(
                     showSheet = false
                     pdfPicker.launch(arrayOf("application/pdf"))
                 }
-                SheetOption("Upload audio", "MP3 or WAV", Icons.Outlined.AudioFile) {
+                SheetOption(
+                    title = "Upload audio",
+                    subtitle = if (transcriptionConfigured) {
+                        "MP3, WAV or M4A (transcribed automatically)"
+                    } else {
+                        "MP3, WAV or M4A (configure transcription in Settings → Voice)"
+                    },
+                    icon = Icons.Outlined.AudioFile,
+                ) {
                     showSheet = false
                     audioPicker.launch("audio/*")
                 }
@@ -236,7 +256,7 @@ fun ChatComposer(
                                 )
                                 if (attachment.extractedText.isNotBlank()) {
                                     Text(
-                                        "Text extracted",
+                                        if (attachment.kind == AttachmentKind.AUDIO) "Transcribed" else "Text extracted",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -396,13 +416,15 @@ private fun SheetOption(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val alpha = if (enabled) 1f else 0.45f
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -417,16 +439,20 @@ private fun SheetOption(
                 imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
             )
         }
         Spacer(Modifier.width(14.dp))
         Column {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+            )
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
             )
         }
     }

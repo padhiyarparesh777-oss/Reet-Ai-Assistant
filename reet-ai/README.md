@@ -131,18 +131,23 @@ Without a configured provider the Create image screen is read-only and says so.
 - Search chats by title or message content.
 - Conversation export: native share sheet, TXT or PDF.
 
-### Attachments
+### Attachments & model capabilities
 - Bottom sheet: upload photos, take photo, upload files, analyze document, upload PDF, upload audio.
-- Images are resized and sent to vision-capable models.
-- PDF text is extracted with pdfbox-android; DOCX/XLSX/CSV/TXT are read locally; every attachment is copied into app storage before sending.
+- Images are resized and sent to vision-capable models; photo options in the composer are automatically gated when the active model does not support vision (`vision` / `docs` badges are shown in the model picker).
+- PDF text is extracted with pdfbox-android; DOCX/XLSX/CSV/plain-text/code files are read locally; every attachment is copied into app storage before sending.
 - Multiple attachments per message with previews and removal.
-- **Audio:** files can be attached, but transcription is not enabled. The model receives an honest note instead of a fake transcript.
+- **Audio:** when an audio transcription provider is configured in **Settings → Voice** (OpenAI Whisper or a custom `/v1/audio/transcriptions` endpoint), uploaded audio is transcribed automatically; otherwise an honest unconfigured note is sent instead of a fake transcript.
 
 ### Voice
 - Dedicated voice-mode screen with animated waveform, microphone permission handling and live partial transcript.
 - Android `SpeechRecognizer` for speech-to-text; `TextToSpeech` for read-aloud with speed and language controls.
 - Per-message read aloud, stop playback, and optional auto-play of replies.
 - Language chips: English (IN/US), Hindi, Marathi, Tamil, Bengali, Spanish, French (device support varies).
+- Optional Whisper / custom `/audio/transcriptions` integration for audio file attachments.
+
+### Projects
+- Dedicated **Projects** workspace in the sidebar to group related conversations with standing project instructions and shared reference files (PDF/DOCX/XLSX/CSV/text).
+- Start new chats directly inside a project or assign/move existing chats via the chat **More** menu.
 
 ### Library
 - Uploaded files, generated images, documents and conversations in one list.
@@ -181,11 +186,11 @@ reet-ai/
 │   ├── data/                        # SQLite database + repositories
 │   ├── settings/                    # DataStore settings
 │   ├── security/SecretsStore.kt     # Keystore AES-GCM secret storage
-│   ├── ai/                          # providers, streaming, search, images, ChatEngine
+│   ├── ai/                          # providers, streaming, search, images, transcription, ChatEngine
 │   ├── voice/                       # SpeechRecognizer + TextToSpeech wrappers
 │   ├── util/                        # file ingest, sharing/PDF/TXT, media saving, notifications
-│   ├── vm/                          # Chat, Settings, Library, Explore, Image view models
-│   └── ui/                          # theme, chat, sidebar, settings, library, explore,
+│   ├── vm/                          # Chat, Projects, Settings, Library, Explore, Image view models
+│   └── ui/                          # theme, chat, sidebar, projects, settings, library, explore,
 │                                    # image, voice, markdown and shared components
 ├── app/src/main/res/                # strings, themes, adaptive icon, FileProvider paths
 ├── app/src/test/                    # JVM unit tests (model catalog, titles, ingest, factory, time)
@@ -210,8 +215,8 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 
 ## 7. Honest limitations
 
-- **Audio transcription** is not implemented; audio attachments get a note instead of a fake transcript. Voice input via `SpeechRecognizer` works.
-- **Cloud sync / Firebase Auth** is not wired. Everything is local; the older project's Firebase setup is not used by this app.
+- **Audio transcription** requires configuring OpenAI Whisper or a custom `/audio/transcriptions` endpoint in **Settings → Voice**; when unconfigured, audio attachments send an honest note instead of a fake transcript. Video attachments are not analyzed in this build.
+- **Cloud sync / Firebase Auth** is not wired. Everything is local (SQLite v2); the older project's Firebase setup is not used by this app.
 - **Payments** are not integrated. Plan cards are informational and clearly marked.
 - **Image models** are fixed to `gpt-image-1` for OpenAI-compatible image generation; use a custom endpoint for other models.
 - **TTS pause** is a stop, because Android's TTS engine has no true pause/resume. The UI labels it as stop.

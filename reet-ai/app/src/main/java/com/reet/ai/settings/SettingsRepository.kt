@@ -13,6 +13,7 @@ import com.reet.ai.core.ImageProviderType
 import com.reet.ai.core.ResponseStyle
 import com.reet.ai.core.SearchProviderType
 import com.reet.ai.core.ThemeMode
+import com.reet.ai.core.TranscriptionProviderType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -57,6 +58,9 @@ class SettingsRepository(context: Context) {
         searchEndpoint = this[Keys.SEARCH_ENDPOINT].orEmpty(),
         imageProvider = this[Keys.IMAGE_PROVIDER].toEnum(ImageProviderType.NONE),
         imageEndpoint = this[Keys.IMAGE_ENDPOINT].orEmpty(),
+        transcriptionProvider = this[Keys.TRANSCRIPTION_PROVIDER].toEnum(TranscriptionProviderType.NONE),
+        transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
+        transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
         activeModelKey = this[Keys.ACTIVE_MODEL].orEmpty(),
@@ -84,6 +88,9 @@ class SettingsRepository(context: Context) {
         this[Keys.SEARCH_ENDPOINT] = settings.searchEndpoint
         this[Keys.IMAGE_PROVIDER] = settings.imageProvider.name
         this[Keys.IMAGE_ENDPOINT] = settings.imageEndpoint
+        this[Keys.TRANSCRIPTION_PROVIDER] = settings.transcriptionProvider.name
+        this[Keys.TRANSCRIPTION_ENDPOINT] = settings.transcriptionEndpoint
+        this[Keys.TRANSCRIPTION_MODEL] = settings.transcriptionModel
         this[Keys.PROXY_ENABLED] = settings.proxyEnabled
         this[Keys.PROXY_URL] = settings.proxyUrl
         this[Keys.ACTIVE_MODEL] = settings.activeModelKey
@@ -114,6 +121,9 @@ class SettingsRepository(context: Context) {
         val SEARCH_ENDPOINT = stringPreferencesKey("search_endpoint")
         val IMAGE_PROVIDER = stringPreferencesKey("image_provider")
         val IMAGE_ENDPOINT = stringPreferencesKey("image_endpoint")
+        val TRANSCRIPTION_PROVIDER = stringPreferencesKey("transcription_provider")
+        val TRANSCRIPTION_ENDPOINT = stringPreferencesKey("transcription_endpoint")
+        val TRANSCRIPTION_MODEL = stringPreferencesKey("transcription_model")
         val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
         val PROXY_URL = stringPreferencesKey("proxy_url")
         val ACTIVE_MODEL = stringPreferencesKey("active_model")

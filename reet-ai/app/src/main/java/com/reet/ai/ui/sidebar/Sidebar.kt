@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -75,6 +76,7 @@ fun SidebarContent(
     onUnarchive: (Conversation) -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenExplore: () -> Unit,
+    onOpenProjects: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenUpgrade: () -> Unit,
     onOpenHelp: () -> Unit,
@@ -124,6 +126,7 @@ fun SidebarContent(
         )
         SidebarAction(label = "Library", icon = Icons.Outlined.FolderOpen, onClick = onOpenLibrary)
         SidebarAction(label = "Explore assistants", icon = Icons.Outlined.Explore, onClick = onOpenExplore)
+        SidebarAction(label = "Projects", icon = Icons.Outlined.Folder, onClick = onOpenProjects)
 
         HorizontalDivider(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

@@ -50,6 +50,10 @@ class ProviderRepository(
 
     fun setImageKey(key: String) = secrets.put(SecretsStore.KEY_IMAGE, key)
 
+    fun transcriptionKey(): String = secrets.get(SecretsStore.KEY_TRANSCRIPTION)
+
+    fun setTranscriptionKey(key: String) = secrets.put(SecretsStore.KEY_TRANSCRIPTION, key)
+
     fun proxyToken(): String = secrets.get(SecretsStore.KEY_PROXY)
 
     fun setProxyToken(token: String) = secrets.put(SecretsStore.KEY_PROXY, token)

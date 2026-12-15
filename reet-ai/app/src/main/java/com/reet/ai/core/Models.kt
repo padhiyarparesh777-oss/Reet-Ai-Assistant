@@ -3,7 +3,7 @@ package com.reet.ai.core
 /** Roles that can appear in a conversation. */
 enum class Role { USER, ASSISTANT, SYSTEM }
 
-enum class AttachmentKind { IMAGE, PDF, TEXT, DOCUMENT, SPREADSHEET, AUDIO, OTHER }
+enum class AttachmentKind { IMAGE, PDF, TEXT, DOCUMENT, SPREADSHEET, AUDIO, VIDEO, OTHER }
 
 enum class LibraryKind { FILE, IMAGE, DOCUMENT, AUDIO, CONVERSATION, GENERATED_IMAGE }
 
@@ -39,7 +39,27 @@ data class Conversation(
     val pinned: Boolean = false,
     val archived: Boolean = false,
     val assistantId: Long? = null,
+    val projectId: Long? = null,
     val modelKey: String = "",
+)
+
+data class Project(
+    val id: Long = 0L,
+    val name: String,
+    val instructions: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class ProjectFile(
+    val id: Long = 0L,
+    val projectId: Long,
+    val name: String,
+    val mime: String,
+    val sizeBytes: Long = 0L,
+    val uri: String,
+    val extractedText: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 data class LibraryItem(
@@ -93,6 +113,9 @@ data class ModelSpec(
     val providerId: String,
     val providerLabel: String,
     val supportsImages: Boolean = false,
+    val supportsFiles: Boolean = true,
+    val supportsWebSearch: Boolean = true,
+    val supportsStreaming: Boolean = true,
     val kind: ModelKind = ModelKind.CHAT,
 ) {
     val key: String get() = "$providerId::$id"
@@ -147,6 +170,12 @@ data class SearchResult(
     val snippet: String,
 )
 
+enum class TranscriptionProviderType(val label: String) {
+    NONE("Not configured"),
+    OPENAI("OpenAI Whisper"),
+    CUSTOM("Custom endpoint"),
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -188,6 +217,9 @@ data class AppSettings(
     val searchEndpoint: String = "",
     val imageProvider: ImageProviderType = ImageProviderType.NONE,
     val imageEndpoint: String = "",
+    val transcriptionProvider: TranscriptionProviderType = TranscriptionProviderType.NONE,
+    val transcriptionEndpoint: String = "",
+    val transcriptionModel: String = "whisper-1",
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",
     val activeModelKey: String = "",

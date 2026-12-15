@@ -34,15 +34,32 @@ object FileIngest {
                 lower.endsWith(".png") || lower.endsWith(".webp") -> AttachmentKind.IMAGE
             cleanMime == "application/pdf" || lower.endsWith(".pdf") -> AttachmentKind.PDF
             cleanMime.startsWith("audio/") || lower.endsWith(".mp3") || lower.endsWith(".wav") ||
-                lower.endsWith(".m4a") -> AttachmentKind.AUDIO
+                lower.endsWith(".m4a") || lower.endsWith(".ogg") || lower.endsWith(".aac") -> AttachmentKind.AUDIO
+            cleanMime.startsWith("video/") || lower.endsWith(".mp4") || lower.endsWith(".mov") ||
+                lower.endsWith(".mkv") || lower.endsWith(".webm") -> AttachmentKind.VIDEO
             lower.endsWith(".docx") || lower.endsWith(".doc") -> AttachmentKind.DOCUMENT
             lower.endsWith(".xlsx") || lower.endsWith(".xls") || lower.endsWith(".csv") ||
                 cleanMime.contains("spreadsheet") -> AttachmentKind.SPREADSHEET
-            cleanMime.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".md") ->
-                AttachmentKind.TEXT
+            isPlainText(cleanMime, lower) -> AttachmentKind.TEXT
             else -> AttachmentKind.OTHER
         }
     }
+
+    private fun isPlainText(cleanMime: String, lowerName: String): Boolean =
+        cleanMime.startsWith("text/") ||
+            cleanMime == "application/json" ||
+            cleanMime == "application/xml" ||
+            lowerName.endsWith(".txt") ||
+            lowerName.endsWith(".md") ||
+            lowerName.endsWith(".json") ||
+            lowerName.endsWith(".xml") ||
+            lowerName.endsWith(".kt") ||
+            lowerName.endsWith(".java") ||
+            lowerName.endsWith(".py") ||
+            lowerName.endsWith(".js") ||
+            lowerName.endsWith(".ts") ||
+            lowerName.endsWith(".yaml") ||
+            lowerName.endsWith(".yml")
 
     suspend fun inspect(context: Context, uri: Uri, fallbackName: String = "attachment"): Attachment =
         withContext(Dispatchers.IO) {
@@ -68,7 +85,12 @@ object FileIngest {
             val finalUri = local?.absolutePath ?: uri.toString()
             val finalSize = local?.length()?.takeIf { it > 0 } ?: size
 
-            val text = if (kind == AttachmentKind.IMAGE || kind == AttachmentKind.AUDIO) {
+            val text = if (
+                kind == AttachmentKind.IMAGE ||
+                kind == AttachmentKind.AUDIO ||
+                kind == AttachmentKind.VIDEO ||
+                kind == AttachmentKind.OTHER
+            ) {
                 ""
             } else {
                 val readUri = local?.let { Uri.fromFile(it) } ?: uri
@@ -111,9 +133,9 @@ object FileIngest {
             } else {
                 xlsxText(resolver.openInputStream(uri))
             }
-            AttachmentKind.TEXT, AttachmentKind.OTHER ->
+            AttachmentKind.TEXT ->
                 resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(MAX_TEXT_CHARS) }.orEmpty()
-            AttachmentKind.IMAGE, AttachmentKind.AUDIO -> ""
+            AttachmentKind.IMAGE, AttachmentKind.AUDIO, AttachmentKind.VIDEO, AttachmentKind.OTHER -> ""
         }
     }
 

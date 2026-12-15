@@ -51,6 +51,7 @@ import com.reet.ai.ui.image.ImageGenScreen
 import com.reet.ai.ui.library.LibraryScreen
 import com.reet.ai.ui.misc.HelpScreen
 import com.reet.ai.ui.misc.UpgradeScreen
+import com.reet.ai.ui.projects.ProjectsScreen
 import com.reet.ai.ui.settings.SettingsScreen
 import com.reet.ai.ui.settings.SettingsStartPage
 import com.reet.ai.ui.theme.ReetTheme
@@ -59,6 +60,7 @@ import com.reet.ai.vm.ChatViewModel
 import com.reet.ai.vm.ExploreViewModel
 import com.reet.ai.vm.ImageViewModel
 import com.reet.ai.vm.LibraryViewModel
+import com.reet.ai.vm.ProjectsViewModel
 import com.reet.ai.vm.SettingsViewModel
 
 class MainActivity : FragmentActivity() {
@@ -68,7 +70,7 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-private enum class Screen { CHAT, LIBRARY, EXPLORE, SETTINGS, IMAGE, UPGRADE, HELP, VOICE }
+private enum class Screen { CHAT, LIBRARY, EXPLORE, PROJECTS, SETTINGS, IMAGE, UPGRADE, HELP, VOICE }
 
 @Composable
 private fun ReetAIApp() {
@@ -79,6 +81,7 @@ private fun ReetAIApp() {
     val chatViewModel: ChatViewModel = viewModel()
     val libraryViewModel: LibraryViewModel = viewModel()
     val exploreViewModel: ExploreViewModel = viewModel()
+    val projectsViewModel: ProjectsViewModel = viewModel()
     val settingsViewModel: SettingsViewModel = viewModel()
     val imageViewModel: ImageViewModel = viewModel()
 
@@ -110,6 +113,7 @@ private fun ReetAIApp() {
             }
             Screen.LIBRARY -> libraryViewModel.refresh()
             Screen.EXPLORE -> exploreViewModel.refresh()
+            Screen.PROJECTS -> projectsViewModel.refresh()
             Screen.IMAGE -> imageViewModel.refreshConfig()
             Screen.SETTINGS -> settingsViewModel.load()
             else -> Unit
@@ -195,6 +199,7 @@ private fun ReetAIApp() {
                             viewModel = chatViewModel,
                             onOpenLibrary = { screen = Screen.LIBRARY },
                             onOpenExplore = { screen = Screen.EXPLORE },
+                            onOpenProjects = { screen = Screen.PROJECTS },
                             onOpenSettings = {
                                 settingsStart = SettingsStartPage.ROOT
                                 screen = Screen.SETTINGS
@@ -219,6 +224,19 @@ private fun ReetAIApp() {
                             onBack = { screen = Screen.CHAT },
                             onStartAssistant = { id, name ->
                                 chatViewModel.startWithAssistant(id, name)
+                                screen = Screen.CHAT
+                            },
+                        )
+
+                        Screen.PROJECTS -> ProjectsScreen(
+                            viewModel = projectsViewModel,
+                            onBack = { screen = Screen.CHAT },
+                            onNewProjectChat = { projectId ->
+                                chatViewModel.startInProject(projectId)
+                                screen = Screen.CHAT
+                            },
+                            onOpenChat = { conversationId ->
+                                chatViewModel.openConversation(conversationId)
                                 screen = Screen.CHAT
                             },
                         )

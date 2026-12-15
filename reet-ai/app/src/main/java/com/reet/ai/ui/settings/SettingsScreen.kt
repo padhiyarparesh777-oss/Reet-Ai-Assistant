@@ -80,6 +80,7 @@ import com.reet.ai.core.ProviderType
 import com.reet.ai.core.ResponseStyle
 import com.reet.ai.core.SearchProviderType
 import com.reet.ai.core.ThemeMode
+import com.reet.ai.core.TranscriptionProviderType
 import com.reet.ai.ui.components.Avatar
 import com.reet.ai.ui.components.BannerBar
 import com.reet.ai.ui.components.ConfirmDialog
@@ -193,6 +194,7 @@ fun SettingsScreen(
 
         SettingsPage.VOICE -> VoiceSettingsPage(
             state = state,
+            viewModel = viewModel,
             onUpdate = viewModel::updateSettings,
             onBack = { page = SettingsPage.ROOT },
         )
@@ -1009,6 +1011,7 @@ private fun AppearancePage(
 @Composable
 private fun VoiceSettingsPage(
     state: com.reet.ai.vm.SettingsUiState,
+    viewModel: SettingsViewModel,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -1016,6 +1019,8 @@ private fun VoiceSettingsPage(
     val context = LocalContext.current
     val tts = remember { TtsPlayer(context) }
     var speaking by remember { mutableStateOf(false) }
+    var transcriptionKey by remember { mutableStateOf("") }
+    val transcriptionMasked = remember(state.loaded, state.message) { viewModel.transcriptionKeyMasked() }
     DisposableEffect(Unit) {
         tts.onSpeakingChanged = { speaking = it }
         onDispose { tts.shutdown() }
@@ -1065,6 +1070,82 @@ private fun VoiceSettingsPage(
                 }) { Text("Test voice") }
                 if (speaking) {
                     TextButton(onClick = { tts.pauseOrStop() }) { Text("Stop") }
+                }
+            }
+        }
+
+        SectionHeader("Audio transcription")
+        SettingsCard {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                SelectionRow(
+                    label = "Provider",
+                    value = settings.transcriptionProvider.label,
+                    options = TranscriptionProviderType.entries.map { it.name to it.label },
+                    onSelect = { name ->
+                        onUpdate { it.copy(transcriptionProvider = TranscriptionProviderType.valueOf(name)) }
+                    },
+                )
+                OutlinedTextField(
+                    value = settings.transcriptionEndpoint,
+                    onValueChange = { value ->
+                        onUpdate { it.copy(transcriptionEndpoint = value) }
+                    },
+                    label = { Text("Transcription endpoint") },
+                    placeholder = {
+                        Text(
+                            if (settings.transcriptionProvider == TranscriptionProviderType.OPENAI) {
+                                "https://api.openai.com/v1/audio/transcriptions"
+                            } else {
+                                "https://your-endpoint.example/v1/audio/transcriptions"
+                            },
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                )
+                OutlinedTextField(
+                    value = settings.transcriptionModel,
+                    onValueChange = { value ->
+                        onUpdate { it.copy(transcriptionModel = value) }
+                    },
+                    label = { Text("Model id") },
+                    placeholder = { Text("whisper-1") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                )
+                OutlinedTextField(
+                    value = transcriptionKey,
+                    onValueChange = { transcriptionKey = it },
+                    label = { Text("Transcription API key") },
+                    placeholder = {
+                        Text(if (transcriptionMasked.isBlank()) "Not set" else "Saved: $transcriptionMasked")
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            if (transcriptionKey.isNotBlank()) {
+                                viewModel.setTranscriptionKey(transcriptionKey)
+                                transcriptionKey = ""
+                                viewModel.notify("Transcription key saved.")
+                            } else {
+                                viewModel.notify("Type a key first.")
+                            }
+                        },
+                    ) { Text("Save transcription key") }
+                    if (transcriptionMasked.isNotBlank()) StatusPill("Key saved")
                 }
             }
         }
