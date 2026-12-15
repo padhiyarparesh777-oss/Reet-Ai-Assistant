@@ -1,6 +1,7 @@
 package com.reet.ai.ui.settings
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.ai.BuildConfig
 import com.reet.ai.ai.ModelCatalog
@@ -116,6 +118,16 @@ fun SettingsScreen(
     }
     var editingProviderId by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.updateSettings { it.copy(notificationsEnabled = granted) }
+        if (!granted) {
+            viewModel.notify("Notifications need permission. You can grant it later in system settings.")
+        }
+    }
 
     if (confirmClear) {
         ConfirmDialog(
@@ -137,7 +149,17 @@ fun SettingsScreen(
             onPage = { page = it },
             onOpenUpgrade = onOpenUpgrade,
             onToggleNotifications = { enabled ->
-                viewModel.updateSettings { it.copy(notificationsEnabled = enabled) }
+                val needsPermission = enabled &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                if (needsPermission) {
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    viewModel.updateSettings { it.copy(notificationsEnabled = enabled) }
+                }
             },
             onDismissMessage = viewModel::dismissMessage,
         )
@@ -297,7 +319,7 @@ private fun SettingsRoot(
                 )
                 ToggleRow(
                     title = "Notifications",
-                    subtitle = "Local reminders and app notices",
+                    subtitle = "Reply-ready alert when the app is in the background",
                     checked = settings.notificationsEnabled,
                     onCheckedChange = onToggleNotifications,
                     icon = Icons.Outlined.Notifications,

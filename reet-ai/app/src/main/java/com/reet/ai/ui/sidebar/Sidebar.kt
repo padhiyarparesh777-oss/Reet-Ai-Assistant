@@ -60,6 +60,7 @@ import com.reet.ai.util.TimeUtils
 @Composable
 fun SidebarContent(
     conversations: List<Conversation>,
+    archivedConversations: List<Conversation>,
     searchResults: List<Conversation>,
     searchQuery: String,
     activeConversationId: Long?,
@@ -71,6 +72,7 @@ fun SidebarContent(
     onDelete: (Conversation) -> Unit,
     onPin: (Conversation) -> Unit,
     onArchive: (Conversation) -> Unit,
+    onUnarchive: (Conversation) -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenExplore: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -153,6 +155,7 @@ fun SidebarContent(
                             onDelete = { onDelete(conversation) },
                             onPin = { onPin(conversation) },
                             onArchive = { onArchive(conversation) },
+                            onUnarchive = { onUnarchive(conversation) },
                         )
                     }
                 }
@@ -171,8 +174,25 @@ fun SidebarContent(
                                 onDelete = { onDelete(conversation) },
                                 onPin = { onPin(conversation) },
                                 onArchive = { onArchive(conversation) },
+                                onUnarchive = { onUnarchive(conversation) },
                             )
                         }
+                    }
+                }
+                if (archivedConversations.isNotEmpty()) {
+                    item { SectionHeader("Archived", Modifier.padding(horizontal = 12.dp)) }
+                    items(archivedConversations, key = { "a-${it.id}" }) { conversation ->
+                        ConversationRow(
+                            conversation = conversation,
+                            active = conversation.id == activeConversationId,
+                            archived = true,
+                            onClick = { onOpenConversation(conversation.id) },
+                            onRename = { onRename(conversation) },
+                            onDelete = { onDelete(conversation) },
+                            onPin = { onPin(conversation) },
+                            onArchive = { onArchive(conversation) },
+                            onUnarchive = { onUnarchive(conversation) },
+                        )
                     }
                 }
             } else {
@@ -180,11 +200,13 @@ fun SidebarContent(
                     ConversationRow(
                         conversation = conversation,
                         active = conversation.id == activeConversationId,
+                        archived = conversation.archived,
                         onClick = { onOpenConversation(conversation.id) },
                         onRename = { onRename(conversation) },
                         onDelete = { onDelete(conversation) },
                         onPin = { onPin(conversation) },
                         onArchive = { onArchive(conversation) },
+                        onUnarchive = { onUnarchive(conversation) },
                     )
                 }
             }
@@ -236,6 +258,8 @@ private fun ConversationRow(
     onDelete: () -> Unit,
     onPin: () -> Unit,
     onArchive: () -> Unit,
+    onUnarchive: () -> Unit,
+    archived: Boolean = false,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
@@ -299,11 +323,11 @@ private fun ConversationRow(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Archive") },
+                text = { Text(if (archived) "Unarchive" else "Archive") },
                 leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = {
                     menuOpen = false
-                    onArchive()
+                    if (archived) onUnarchive() else onArchive()
                 },
             )
             DropdownMenuItem(

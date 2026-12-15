@@ -6,23 +6,38 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import java.util.Locale
 
 /** Saves generated or downloaded images so other apps can open them. */
 object MediaSaver {
 
     /** Inserts into the shared Pictures collection (API 29+), else app storage. */
     fun saveImage(context: Context, bytes: ByteArray, displayName: String, mime: String = "image/png"): String {
-        val extension = when (mime) {
-            "image/webp" -> "webp"
+        val requested = mime.lowercase(Locale.ROOT)
+        val normalized = when (requested) {
+            "image/jpg", "image/pjpeg" -> "image/jpeg"
+            else -> if (requested.startsWith("image/")) requested else "image/png"
+        }
+        val extension = when (normalized) {
             "image/jpeg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/heic", "image/heif" -> "heic"
+            "image/svg+xml" -> "svg"
             else -> "png"
         }
-        val name = "$displayName.$extension"
+        val base = displayName
+            .substringBeforeLast('.')
+            .replace(Regex("""[^A-Za-z0-9 _-]"""), "")
+            .trim()
+            .take(60)
+            .ifBlank { "reet-image" }
+        val name = "$base.$extension"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                put(MediaStore.Images.Media.MIME_TYPE, normalized)
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Reet AI")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }

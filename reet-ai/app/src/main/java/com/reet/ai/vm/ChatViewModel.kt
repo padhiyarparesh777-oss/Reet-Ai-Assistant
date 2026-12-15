@@ -18,6 +18,7 @@ import com.reet.ai.core.ModelSpec
 import com.reet.ai.core.Role
 import com.reet.ai.data.ChatRepository
 import com.reet.ai.util.FileIngest
+import com.reet.ai.util.Notifier
 import com.reet.ai.util.ShareUtils
 import com.reet.ai.voice.TtsPlayer
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withContext
 
 data class ChatUiState(
     val conversations: List<Conversation> = emptyList(),
+    val archivedConversations: List<Conversation> = emptyList(),
     val searchResults: List<Conversation> = emptyList(),
     val searchQuery: String = "",
     val activeConversationId: Long? = null,
@@ -59,6 +61,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var streamingJob: Job? = null
+    private var requestInFlight = false
     private var settings: AppSettings = AppSettings()
 
     private var ttsPlayer: TtsPlayer? = null
@@ -87,8 +90,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshConversations() {
         viewModelScope.launch {
-            val list = withContext(Dispatchers.IO) { app.chatRepository.conversations() }
-            _state.update { it.copy(conversations = list) }
+            val all = withContext(Dispatchers.IO) {
+                app.chatRepository.conversations(includeArchived = true)
+            }
+            val list = all.filterNot { it.archived }
+            val archived = all.filter { it.archived }
+            val active = _state.value.activeConversationId
+            if (active != null && all.none { it.id == active }) {
+                // The open chat no longer exists (deleted, or local data was cleared).
+                newChat()
+            }
+            _state.update { it.copy(conversations = list, archivedConversations = archived) }
         }
     }
 
@@ -197,6 +209,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun unarchiveConversation(id: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.chatRepository.setArchived(id, false) }
+            refreshConversations()
+        }
+    }
+
     fun startWithAssistant(assistantId: Long, assistantName: String) {
         viewModelScope.launch {
             val current = app.settingsRepository.current()
@@ -298,11 +317,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun send() {
         val snapshot = _state.value
-        if (snapshot.isStreaming) return
+        if (snapshot.isStreaming || requestInFlight) return
         val text = snapshot.draft.trim()
         if (text.isEmpty() && snapshot.pendingAttachments.isEmpty()) return
 
-        viewModelScope.launch {
+        launchRequest {
             settings = app.settingsRepository.current()
             val existingId = snapshot.activeConversationId
             val conversationId: Long
@@ -345,6 +364,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             generateReply(conversationId, _state.value.messages, settings)
+        }
+    }
+
+    private fun launchRequest(block: suspend () -> Unit) {
+        if (requestInFlight) return
+        requestInFlight = true
+        viewModelScope.launch {
+            try {
+                block()
+            } finally {
+                requestInFlight = false
+            }
         }
     }
 
@@ -423,6 +454,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (result.ok && currentSettings.notificationsEnabled) {
+                Notifier.replyReady(
+                    app,
+                    _state.value.activeTitle.ifBlank { "Reet AI" },
+                    result.text,
+                )
+            }
+
             if (result.ok && currentSettings.autoPlayResponses) {
                 speakText(result.text, currentSettings)
             }
@@ -461,11 +500,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun regenerate(messageId: Long) {
         val snapshot = _state.value
+        if (snapshot.isStreaming || requestInFlight) return
         val conversationId = snapshot.activeConversationId ?: return
         val index = snapshot.messages.indexOfFirst { it.id == messageId }
         if (index < 0) return
         val target = snapshot.messages[index]
-        viewModelScope.launch {
+        launchRequest {
             if (target.role == Role.USER) {
                 // Keep the user prompt, drop everything after it, then answer again.
                 val remaining = snapshot.messages.take(index + 1)
@@ -486,12 +526,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun editUserMessage(message: Message, newText: String) {
         val snapshot = _state.value
+        if (snapshot.isStreaming || requestInFlight) return
         val conversationId = snapshot.activeConversationId ?: return
         val index = snapshot.messages.indexOfFirst { it.id == message.id }
         if (index < 0) return
         val clean = newText.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
+        launchRequest {
             withContext(Dispatchers.IO) {
                 app.chatRepository.updateMessageContent(message.id, clean)
                 app.chatRepository.truncateFrom(conversationId, message.id + 1)

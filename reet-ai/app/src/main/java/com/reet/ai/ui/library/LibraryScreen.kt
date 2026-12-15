@@ -474,23 +474,28 @@ private suspend fun downloadItem(
         val text = viewModel.exportText(item)
             ?: return "This chat has no content to export yet."
         val name = item.title.replace(Regex("""[^A-Za-z0-9 _-]"""), "").trim().ifBlank { "reet-chat" }
-        val location = withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             MediaSaver.saveDocument(context, text.toByteArray(), "$name.txt", "text/plain")
         }
-        return "Saved to Downloads/Reet AI (${location.takeLast(24)}…)."
+        return "Saved to Downloads/Reet AI."
     }
 
     val bytes = withContext(Dispatchers.IO) { readBytes(context, item.uri) }
         ?: return "Could not read this file. It may have been moved or deleted."
     val name = item.title.ifBlank { "reet-file" }
-    val location = withContext(Dispatchers.IO) {
+    withContext(Dispatchers.IO) {
         if (item.kind == LibraryKind.IMAGE || item.kind == LibraryKind.GENERATED_IMAGE) {
-            MediaSaver.saveImage(context, bytes, name.substringBeforeLast('.'), item.mime.ifBlank { "image/png" })
+            MediaSaver.saveImage(context, bytes, name, item.mime.ifBlank { "image/png" })
         } else {
             MediaSaver.saveDocument(context, bytes, name, item.mime.ifBlank { "application/octet-stream" })
         }
     }
-    return "Downloaded to $location"
+    val label = if (item.kind == LibraryKind.IMAGE || item.kind == LibraryKind.GENERATED_IMAGE) {
+        "Pictures/Reet AI"
+    } else {
+        "Downloads/Reet AI"
+    }
+    return "Saved to $label."
 }
 
 private fun readBytes(context: android.content.Context, uri: String): ByteArray? = runCatching {

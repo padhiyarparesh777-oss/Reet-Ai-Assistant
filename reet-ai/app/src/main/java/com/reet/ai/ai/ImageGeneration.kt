@@ -58,7 +58,8 @@ class ImageGenerator(private val providers: ProviderRepository) {
             .put("size", aspect.size)
         if (provider == ImageProviderType.OPENAI) {
             body.put("model", "gpt-image-1")
-            body.put("quality", quality.value)
+            // gpt-image-1 accepts low / medium / high, not the DALL-E names.
+            body.put("quality", if (quality == ImageQuality.HD) "high" else "medium")
         }
 
         val headers = if (key.isNotBlank()) mapOf("Authorization" to "Bearer $key") else emptyMap()

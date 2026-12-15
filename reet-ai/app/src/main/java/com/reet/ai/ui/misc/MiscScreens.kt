@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,8 @@ fun UpgradeScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var billingInfo by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { viewModel.load() }
 
     if (billingInfo) {
         AlertDialog(
@@ -310,8 +313,8 @@ private val faqs = listOf(
     Faq(
         "How do attachments work?",
         "Images are sent to vision-capable models. PDF, DOCX, CSV, XLSX and TXT files have their text " +
-            "extracted locally and added to your message. Audio files are kept in the library; transcription " +
-            "depends on the provider you use.",
+            "extracted locally and added to your message. Audio files are attached and kept in the library; " +
+            "file transcription is not enabled in this build, so the app says that instead of inventing a transcript.",
     ),
     Faq(
         "How do I export a conversation?",
@@ -359,7 +362,8 @@ fun HelpScreen(onBack: () -> Unit) {
                 )
             }
             Text(
-                "Everything in Reet AI is functional offline except model calls, which need your provider.",
+                "Chats, settings and the library work offline. Chat, web search and image generation need " +
+                    "the provider you configure.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),

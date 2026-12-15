@@ -1,10 +1,12 @@
 package com.reet.ai.ui.chat
 
+import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
@@ -49,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +77,9 @@ import com.reet.ai.ui.components.TypingDots
 import com.reet.ai.ui.markdown.MarkdownText
 import com.reet.ai.util.ShareUtils
 import com.reet.ai.util.TimeUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -90,6 +97,7 @@ fun MessageRow(
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var menuOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
@@ -320,8 +328,22 @@ fun MessageRow(
                                     text = { Text("Export as PDF") },
                                     onClick = {
                                         menuOpen = false
-                                        val file = ShareUtils.exportPdf(context, "Reet AI reply", message.content)
-                                        ShareUtils.shareFile(context, file, "application/pdf", "Reet AI reply")
+                                        scope.launch {
+                                            val file = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    ShareUtils.exportPdf(context, "Reet AI reply", message.content)
+                                                }.getOrNull()
+                                            }
+                                            if (file == null) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Could not create the PDF.",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            } else {
+                                                ShareUtils.shareFile(context, file, "application/pdf", "Reet AI reply")
+                                            }
+                                        }
                                     },
                                 )
                                 DropdownMenuItem(
@@ -389,10 +411,11 @@ private fun attachmentStrip(attachments: List<Attachment>, onPreview: (String) -
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        attachments.take(4).forEach { attachment ->
+        attachments.forEach { attachment ->
             if (attachment.kind == AttachmentKind.IMAGE) {
                 AsyncImage(
                     model = modelFor(attachment.uri),

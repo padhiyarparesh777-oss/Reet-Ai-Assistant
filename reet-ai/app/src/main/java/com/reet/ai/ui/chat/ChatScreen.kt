@@ -103,6 +103,8 @@ fun ChatScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
+    val activeConversation = state.conversations.firstOrNull { it.id == state.activeConversationId }
+        ?: state.archivedConversations.firstOrNull { it.id == state.activeConversationId }
 
     val documentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -139,6 +141,7 @@ fun ChatScreen(
             ) {
                 SidebarContent(
                     conversations = state.conversations,
+                    archivedConversations = state.archivedConversations,
                     searchResults = state.searchResults,
                     searchQuery = state.searchQuery,
                     activeConversationId = state.activeConversationId,
@@ -156,6 +159,7 @@ fun ChatScreen(
                     onDelete = { deleteTarget = it },
                     onPin = { viewModel.togglePin(it.id) },
                     onArchive = { viewModel.archiveConversation(it.id) },
+                    onUnarchive = { viewModel.unarchiveConversation(it.id) },
                     onOpenLibrary = {
                         scope.launch { drawerState.close() }
                         onOpenLibrary()
@@ -190,52 +194,55 @@ fun ChatScreen(
                 onMenu = { scope.launch { drawerState.open() } },
                 onModelClick = { showModelPicker = true },
                 onNewChat = { viewModel.newChat() },
-                hasConversation = state.activeConversationId != null,
                 onMore = { showMoreMenu = true },
                 moreMenu = {
                     DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Share chat") },
-                            leadingIcon = { Icon(Icons.Outlined.Share, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.shareConversation()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Export as TXT") },
-                            leadingIcon = { Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.exportConversation(false)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Export as PDF") },
-                            leadingIcon = { Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.exportConversation(true)
-                            },
-                        )
                         if (state.activeConversationId != null) {
+                            DropdownMenuItem(
+                                text = { Text("Share chat") },
+                                leadingIcon = { Icon(Icons.Outlined.Share, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    viewModel.shareConversation()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export as TXT") },
+                                leadingIcon = { Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    viewModel.exportConversation(false)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export as PDF") },
+                                leadingIcon = { Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    viewModel.exportConversation(true)
+                                },
+                            )
+                        }
+                        if (activeConversation != null) {
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Rename chat") },
                                 leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     showMoreMenu = false
-                                    renameTarget = state.conversations.firstOrNull {
-                                        it.id == state.activeConversationId
-                                    }
+                                    renameTarget = activeConversation
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Archive chat") },
+                                text = { Text(if (activeConversation.archived) "Unarchive chat" else "Archive chat") },
                                 leadingIcon = { Icon(Icons.Outlined.Archive, null, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     showMoreMenu = false
-                                    state.activeConversationId?.let { viewModel.archiveConversation(it) }
+                                    if (activeConversation.archived) {
+                                        viewModel.unarchiveConversation(activeConversation.id)
+                                    } else {
+                                        viewModel.archiveConversation(activeConversation.id)
+                                    }
                                 },
                             )
                             DropdownMenuItem(
@@ -250,9 +257,17 @@ fun ChatScreen(
                                 },
                                 onClick = {
                                     showMoreMenu = false
-                                    deleteTarget = state.conversations.firstOrNull {
-                                        it.id == state.activeConversationId
-                                    }
+                                    deleteTarget = activeConversation
+                                },
+                            )
+                        }
+                        if (state.activeConversationId == null) {
+                            DropdownMenuItem(
+                                text = { Text("Start a new chat") },
+                                leadingIcon = { Icon(Icons.Outlined.AddComment, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    viewModel.newChat()
                                 },
                             )
                         }
@@ -269,7 +284,18 @@ fun ChatScreen(
                             viewModel.setDraft(prompt)
                         },
                         onCreateImage = onOpenImageGen,
-                        onAnalyzeDocument = { documentLauncher.launch(arrayOf("application/pdf", "text/plain")) },
+                        onAnalyzeDocument = {
+                            documentLauncher.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "text/plain",
+                                    "text/csv",
+                                    "application/msword",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                ),
+                            )
+                        },
                         onOpenSettings = onOpenSettings,
                     )
                 } else {
@@ -361,7 +387,6 @@ private fun ChatTopBar(
     onMenu: () -> Unit,
     onModelClick: () -> Unit,
     onNewChat: () -> Unit,
-    hasConversation: Boolean,
     onMore: () -> Unit,
     moreMenu: @Composable () -> Unit,
 ) {

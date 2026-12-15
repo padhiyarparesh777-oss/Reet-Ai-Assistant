@@ -1,5 +1,7 @@
 package com.reet.ai.ui.explore
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -40,13 +42,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,7 +61,11 @@ import com.reet.ai.ui.components.BannerBar
 import com.reet.ai.ui.components.EmptyState
 import com.reet.ai.ui.components.SimpleTopBar
 import com.reet.ai.ui.components.StatusPill
+import com.reet.ai.util.FileIngest
 import com.reet.ai.vm.ExploreViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ExploreScreen(
@@ -258,6 +267,37 @@ private fun CreateAssistantDialog(
     var knowledge by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(categories.first()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val knowledgePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            importing = true
+            error = null
+            val attachment = withContext(Dispatchers.IO) {
+                runCatching { FileIngest.inspect(context, uri) }.getOrNull()
+            }
+            importing = false
+            val extracted = attachment?.extractedText.orEmpty()
+            if (extracted.isBlank()) {
+                error = "Could not extract text from that file."
+            } else {
+                knowledge = buildString {
+                    if (knowledge.isNotBlank()) {
+                        append(knowledge.trim())
+                        append("\n\n")
+                    }
+                    append("File: ${attachment?.name ?: "knowledge"}")
+                    append("\n")
+                    append(extracted.take(40_000))
+                }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -302,6 +342,23 @@ private fun CreateAssistantDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                TextButton(
+                    onClick = {
+                        knowledgePicker.launch(
+                            arrayOf(
+                                "application/pdf",
+                                "text/plain",
+                                "text/csv",
+                                "application/msword",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            ),
+                        )
+                    },
+                    enabled = !importing,
+                ) {
+                    Text(if (importing) "Reading file…" else "Attach a knowledge file")
+                }
                 Text("Category", style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),

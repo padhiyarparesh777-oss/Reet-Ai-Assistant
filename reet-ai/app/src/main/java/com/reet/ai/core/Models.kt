@@ -181,7 +181,7 @@ data class AppSettings(
     val voiceSpeed: Float = 1.0f,
     val speechLanguage: String = "en-IN",
     val autoPlayResponses: Boolean = false,
-    val notificationsEnabled: Boolean = true,
+    val notificationsEnabled: Boolean = false,
     val biometricLock: Boolean = false,
     val webSearchEnabled: Boolean = false,
     val searchProvider: SearchProviderType = SearchProviderType.NONE,

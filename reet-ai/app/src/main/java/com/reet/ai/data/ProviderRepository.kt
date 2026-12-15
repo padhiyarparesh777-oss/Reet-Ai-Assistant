@@ -61,7 +61,8 @@ class ProviderRepository(
         "openai" -> SecretsStore.KEY_OPENAI
         "gemini" -> SecretsStore.KEY_GEMINI
         "anthropic" -> SecretsStore.KEY_ANTHROPIC
-        else -> SecretsStore.KEY_CUSTOM
+        // Each custom endpoint gets its own key slot.
+        else -> "provider_key_$providerId"
     }
 
     companion object {

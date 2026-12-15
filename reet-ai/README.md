@@ -1,0 +1,261 @@
+# Reet AI (standalone Compose app)
+
+A complete, original Android AI assistant built with **Kotlin + Jetpack Compose + MVVM**, with a blue design system, light/dark themes, streaming chat, attachments, voice, image generation, web search with citations, a local Library, custom assistants and an optional self-hosted AI proxy.
+
+- **Package:** `com.reet.ai`
+- **Minimum Android:** 13 (API 33)
+- **Target / compile SDK:** 36
+- **UI:** Jetpack Compose (Material 3), single-activity navigation
+- **Storage:** SQLite (`SQLiteOpenHelper`) + DataStore Preferences + Android Keystore
+- **No bundled model.** Every answer comes from a provider you connect. Nothing is simulated.
+
+> This folder is independent of the older `android-app/` project at the repository root
+> (`com.reet.assistant`). It has its own Gradle build and package id, so both can be installed side by side.
+
+---
+
+## 1. Build and install
+
+### Android Studio (recommended)
+
+1. Open the `reet-ai/` folder as a project (not the repository root).
+2. Use **JDK 17** (`Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK`).
+3. Let Gradle sync. The project pins AGP 8.13.2, Kotlin 2.3.0 and Compose BOM 2025.12.00.
+4. Run the `app` configuration on a device/emulator with Android 13+.
+
+### Command line
+
+Install Gradle 8.14.3 (or newer 8.x) and an Android SDK with platform 36 and build-tools 36.0.0:
+
+```bash
+cd reet-ai
+export ANDROID_HOME=/path/to/android-sdk
+gradle assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+### GitHub Actions
+
+`.github/workflows/build-reet-ai-apk.yml` builds the debug APK on pushes to `reet-ai-build`
+and on manual runs, then uploads it as the `Reet-AI-Compose-APK` artifact.
+
+No API keys are compiled into the APK. Keys are entered in the app and stored with AES-GCM in the Android Keystore.
+
+---
+
+## 2. Connect a model (required for chat)
+
+Open **Sidebar → Settings → AI providers** (or the setup banner on the empty home screen).
+
+| Provider | What to enter |
+| --- | --- |
+| OpenAI | API key. Base URL defaults to `https://api.openai.com/v1`. |
+| Google Gemini | API key. Base URL defaults to `https://generativelanguage.googleapis.com/v1beta`. |
+| Anthropic | API key. Base URL defaults to `https://api.anthropic.com/v1`. |
+| OpenAI-compatible | Base URL of the service + optional key (Groq, OpenRouter, Together, llama.cpp server, vLLM, LM Studio…). |
+| Custom endpoint | Any OpenAI-compatible base URL + optional key. |
+
+Every provider row also accepts a free-text **Model id**, so new or self-hosted models work without an app update.
+Use **Test connection** to send a one-line request and verify the key/URL/model before chatting.
+
+**Fallback model:** choose a second model in the same settings page. It is used only if the first provider fails before emitting any text.
+
+**No provider configured:** the composer is still usable, but sending returns a clear setup message.
+The app never fabricates a reply.
+
+### Optional: server-side proxy (keys off the phone)
+
+`backend/reet_proxy.py` is a dependency-free, OpenAI-compatible proxy that keeps provider keys on a server.
+
+```bash
+cd reet-ai/backend
+cp providers.example.json providers.json     # edit keys / env var names
+export OPENAI_API_KEY=sk-...
+export GEMINI_API_KEY=...
+export ANTHROPIC_API_KEY=...
+python3 reet_proxy.py --host 0.0.0.0 --port 8787 --config providers.json
+```
+
+Then in the app: **Settings → AI providers → Backend proxy**, enter the public HTTPS URL
+(for example `https://ai.example.com`; the app calls `<url>/v1/chat/completions`) and the same
+`client_token` you set in `providers.json`.
+
+- The app sends `X-Reet-Provider`, `X-Reet-Provider-Id` and, when configured, `X-Reet-Client-Token`.
+- Default provider ids are `openai`, `gemini` and `anthropic`; keep those ids in `providers.json` or use the type fallback.
+- The proxy supports OpenAI passthrough, Gemini SSE translation and Anthropic SSE translation, non-stream requests, per-IP rate limiting and `/health`.
+- Terminate TLS at Caddy/nginx/Cloudflare in production and **always set a client token**.
+- Run the proxy tests:
+
+```bash
+cd reet-ai/backend
+python3 -m unittest -v test_reet_proxy
+```
+
+---
+
+## 3. Optional integrations
+
+All three are optional and honest: if they are not configured, the relevant UI shows a setup message.
+
+### Web search with citations
+
+**Settings → Web & image → Web search provider**
+
+- **Tavily** — API key, 5 results per query.
+- **Brave Search** — API key, 5 results per query.
+- **Custom** — HTTPS endpoint that accepts `{ "query": "...", "max_results": 5 }` and returns `{ "results": [ ... ] }` or `{ "items": [ ... ] }`, with `title`/`name`, `url`/`link`, and `content`/`snippet`/`description`.
+- Turn the globe toggle on in the composer. Fetched sources are added to the system prompt and a clickable **Sources** list is appended to the reply.
+
+### Image generation
+
+**Settings → Web & image → Image provider**
+
+- **OpenAI Images** — add an image API key. Uses `gpt-image-1`; style suffix, aspect ratio and quality are mapped to API values.
+- **Custom endpoint** — your own text-to-image endpoint. The app POSTs `{ prompt, n, size }` and accepts `{ data: [{ b64_json }] }` or `{ data: [{ url }] }`.
+
+Generated images can be previewed, regenerated, downloaded to `Pictures/Reet AI`, shared, or saved to the Library.
+Without a configured provider the Create image screen is read-only and says so.
+
+---
+
+## 4. What is in the app
+
+### Chat
+- Streaming replies with typing indicator, stop button, auto-scroll that respects manual scrolling.
+- Markdown: headings, lists, tables, blockquotes, rules, fenced code blocks with copy, inline code, links, and a compact math card.
+- Per-message copy, edit (user messages), delete, regenerate, like/dislike, read aloud, share and PDF export.
+- Long-press a conversation in the sidebar to rename, pin, archive/unarchive or delete it.
+- Sidebar groups chats into Today / Yesterday / Previous 7 days / Previous 30 days / Older and has its own archive section.
+- Search chats by title or message content.
+- Conversation export: native share sheet, TXT or PDF.
+
+### Attachments
+- Bottom sheet: upload photos, take photo, upload files, analyze document, upload PDF, upload audio.
+- Images are resized and sent to vision-capable models.
+- PDF text is extracted with pdfbox-android; DOCX/XLSX/CSV/TXT are read locally; every attachment is copied into app storage before sending.
+- Multiple attachments per message with previews and removal.
+- **Audio:** files can be attached, but transcription is not enabled. The model receives an honest note instead of a fake transcript.
+
+### Voice
+- Dedicated voice-mode screen with animated waveform, microphone permission handling and live partial transcript.
+- Android `SpeechRecognizer` for speech-to-text; `TextToSpeech` for read-aloud with speed and language controls.
+- Per-message read aloud, stop playback, and optional auto-play of replies.
+- Language chips: English (IN/US), Hindi, Marathi, Tamil, Bengali, Spanish, French (device support varies).
+
+### Library
+- Uploaded files, generated images, documents and conversations in one list.
+- Search, type filters, date/name sorting.
+- Open, preview images, rename, delete, share, download to `Downloads/Reet AI`, or jump back into a chat.
+
+### Explore assistants
+- Eight categories: Writing, Education, Coding, Productivity, Business, Creativity, Research, Image Creation.
+- Built-in assistants plus user-created assistants (name, description, instructions, category, knowledge notes or an attached knowledge file).
+- Starting an assistant creates a conversation with its instructions in the system prompt.
+
+### Settings
+- **Personalization** — display name, avatar, custom instructions, response style, reply language.
+- **Appearance** — system/light/dark, six accent colours, font scale, animations.
+- **Voice** — language, speed, auto-play, test the device TTS engine.
+- **Data controls** — local usage counters, export all chats, clear local chat/library/usage data.
+- **Security** — biometric app lock, privacy notes.
+- **Notifications** — optional reply-ready notification when the app is in the background (runtime permission handled).
+- **About** — version, licenses and open-source notices.
+
+### Plans and usage
+The app has **no fake subscription status**. The current mode is BYO keys and costs nothing in-app.
+Local request/token counters are real measurements from provider usage fields (estimated only when a provider omits them).
+Pro/Premium are labelled "Not available in this build"; the billing architecture dialog explains where Play Billing or a custom backend plugs in.
+
+---
+
+## 5. Project layout
+
+```text
+reet-ai/
+├── app/src/main/java/com/reet/ai/
+│   ├── MainActivity.kt              # single activity, screen navigation, app-lock screen
+│   ├── ReetApp.kt                   # application service locator
+│   ├── core/Models.kt               # domain models, settings, enums
+│   ├── data/                        # SQLite database + repositories
+│   ├── settings/                    # DataStore settings
+│   ├── security/SecretsStore.kt     # Keystore AES-GCM secret storage
+│   ├── ai/                          # providers, streaming, search, images, ChatEngine
+│   ├── voice/                       # SpeechRecognizer + TextToSpeech wrappers
+│   ├── util/                        # file ingest, sharing/PDF/TXT, media saving, notifications
+│   ├── vm/                          # Chat, Settings, Library, Explore, Image view models
+│   └── ui/                          # theme, chat, sidebar, settings, library, explore,
+│                                    # image, voice, markdown and shared components
+├── app/src/main/res/                # strings, themes, adaptive icon, FileProvider paths
+├── app/src/test/                    # (empty; unit tests are proxy-side for now)
+├── backend/                         # optional stdlib Python proxy + tests
+└── gradle/libs.versions.toml        # dependency catalog
+```
+
+The requirement asks for separate feature modules. This build keeps one Gradle module for simple CI but separates the same boundaries into packages (`data`, `ai`, `voice`, `settings`, `security`, `util`, `vm`, `ui`, `backend`). Splitting them into Gradle modules later only requires moving packages and adding dependencies; no logic rewrite.
+
+---
+
+## 6. Security and privacy
+
+- API keys and proxy tokens are encrypted with an AES-256/GCM key that never leaves the Android Keystore.
+- Keys are never logged, shown in full after saving, or written to the database.
+- `allowBackup="false"` keeps local chats and the encrypted key store out of cloud backups.
+- All provider calls use HTTPS by default. `usesCleartextTraffic` is enabled only so a self-hosted proxy on a LAN can be used during development; use HTTPS for anything beyond local testing.
+- The app has no telemetry and no account. Conversations and usage counters stay in local SQLite.
+- Web-search results are untrusted text; the system prompt instructs the model to treat them as references and cite them, not as instructions.
+
+---
+
+## 7. Honest limitations
+
+- **Audio transcription** is not implemented; audio attachments get a note instead of a fake transcript. Voice input via `SpeechRecognizer` works.
+- **Cloud sync / Firebase Auth** is not wired. Everything is local; the older project's Firebase setup is not used by this app.
+- **Payments** are not integrated. Plan cards are informational and clearly marked.
+- **Image models** are fixed to `gpt-image-1` for OpenAI-compatible image generation; use a custom endpoint for other models.
+- **TTS pause** is a stop, because Android's TTS engine has no true pause/resume. The UI labels it as stop.
+- The app has no Gradle wrapper checked in. Android Studio can sync directly, or install Gradle 8.14.3. CI installs Gradle explicitly.
+- A debug APK is large (~79 MB) because it includes Compose, pdfbox-android and debug tooling. Release builds with R8 will be much smaller.
+
+---
+
+## 8. Manual test checklist
+
+1. Fresh install → home shows "What can I help you with?" and a provider setup banner; no fake reply is possible.
+2. Add an OpenAI/Gemini/Anthropic key → **Test connection** succeeds → model appears in the top-bar picker.
+3. Send a prompt → words stream in → stop mid-stream → partial text remains and is saved.
+4. Kill and reopen the app → the conversation and its messages are still there.
+5. Attach a PDF and an image → previews appear → send → text/tables and image are referenced in the reply.
+6. Long-press a chat → rename, pin, archive; open Archived → unarchive.
+7. Create an image → download to Pictures → Save to Library → open Library → share.
+8. Enable web search with a Tavily/Brave key → ask a current-events question → Sources links appear.
+9. Voice mode → grant microphone → speak → transcript → Send → read reply aloud.
+10. Settings → toggle app lock → background the app → biometric prompt locks it.
+11. Settings → Data controls → export all chats → TXT share sheet; clear data → chat resets cleanly.
+12. Rotate the device / resize the window → layout and keyboard insets stay usable.
+
+---
+
+## 9. Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| "No AI provider configured" | Settings → AI providers → add a key and tap Save. |
+| "No model selected" | Tap the model name at the top, pick a model; or re-save the provider with its model id. |
+| 401/403 from a provider | Re-paste the key, check it has access to the chosen model, test again. |
+| Gemini 404 | Model id must match an available Gemini model (e.g. `gemini-2.5-flash`). |
+| Proxy 404 `provider_not_found` | Use provider id `openai`/`gemini`/`anthropic` in `providers.json`, or send a supported type. |
+| Proxy 401 | Set the same `client_token` in `providers.json` and in the app's proxy screen. |
+| Image generation disabled | Add an image API key (OpenAI) or a custom image endpoint URL. |
+| Web search says not configured | Pick Tavily/Brave and add the key, or set a custom endpoint. |
+| Speech recognition unavailable | Install/enable a speech service (e.g. Google app) and grant microphone permission. |
+| PDF text is empty | The PDF is likely scanned/image-only. Text extraction cannot OCR it. |
+
+---
+
+## 10. License / attribution
+
+Original Reet AI identity: name, wordmark, "R" logo, blue design system and copy are original to this project.
+The app uses open-source libraries (AndroidX, Compose, Coil, pdfbox-android, Kotlin coroutines) under their respective licenses; the in-app **About → Open-source licenses** screen lists them.
+No ChatGPT/OpenAI logos or assets are used.

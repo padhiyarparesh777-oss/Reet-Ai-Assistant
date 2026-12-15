@@ -45,11 +45,20 @@ class ImageViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<ImageUiState> = _state.asStateFlow()
 
     init {
+        loadConfig()
+    }
+
+    private fun loadConfig() {
         viewModelScope.launch {
             val settings = app.settingsRepository.current()
+            val ready = when (settings.imageProvider) {
+                ImageProviderType.NONE -> false
+                ImageProviderType.OPENAI -> app.providerRepository.imageKey().isNotBlank()
+                ImageProviderType.CUSTOM -> settings.imageEndpoint.isNotBlank()
+            }
             _state.update {
                 it.copy(
-                    configured = settings.imageProvider != ImageProviderType.NONE,
+                    configured = ready,
                     providerLabel = settings.imageProvider.label,
                 )
             }
@@ -63,17 +72,7 @@ class ImageViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissError() = _state.update { it.copy(error = null) }
     fun dismissMessage() = _state.update { it.copy(message = null) }
 
-    fun refreshConfig() {
-        viewModelScope.launch {
-            val settings = app.settingsRepository.current()
-            _state.update {
-                it.copy(
-                    configured = settings.imageProvider != ImageProviderType.NONE,
-                    providerLabel = settings.imageProvider.label,
-                )
-            }
-        }
-    }
+    fun refreshConfig() = loadConfig()
 
     fun generate() {
         val snapshot = _state.value
@@ -152,7 +151,12 @@ class ImageViewModel(application: Application) : AndroidViewModel(application) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = File(path).readBytes()
-                    MediaSaver.saveImage(app, bytes, "reet-${System.currentTimeMillis()}")
+                    val mime = when {
+                        path.endsWith(".webp") -> "image/webp"
+                        path.endsWith(".jpg") || path.endsWith(".jpeg") -> "image/jpeg"
+                        else -> "image/png"
+                    }
+                    MediaSaver.saveImage(app, bytes, "reet-${System.currentTimeMillis()}", mime)
                 }
             }
             _state.update {
@@ -169,6 +173,11 @@ class ImageViewModel(application: Application) : AndroidViewModel(application) {
     fun share() {
         val snapshot = _state.value
         val path = snapshot.resultFile ?: return
-        ShareUtils.shareFile(app, File(path), "image/png", "Reet AI image")
+        val mime = when {
+            path.endsWith(".webp") -> "image/webp"
+            path.endsWith(".jpg") || path.endsWith(".jpeg") -> "image/jpeg"
+            else -> "image/png"
+        }
+        ShareUtils.shareFile(app, File(path), mime, "Reet AI image")
     }
 }

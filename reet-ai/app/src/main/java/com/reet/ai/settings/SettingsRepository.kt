@@ -50,7 +50,7 @@ class SettingsRepository(context: Context) {
         voiceSpeed = (this[Keys.VOICE_SPEED] ?: 1.0f).coerceIn(0.6f, 1.6f),
         speechLanguage = this[Keys.SPEECH_LANGUAGE] ?: "en-IN",
         autoPlayResponses = this[Keys.AUTO_PLAY] ?: false,
-        notificationsEnabled = this[Keys.NOTIFICATIONS] ?: true,
+        notificationsEnabled = this[Keys.NOTIFICATIONS] ?: false,
         biometricLock = this[Keys.BIOMETRIC_LOCK] ?: false,
         webSearchEnabled = this[Keys.WEB_SEARCH] ?: false,
         searchProvider = this[Keys.SEARCH_PROVIDER].toEnum(SearchProviderType.NONE),
