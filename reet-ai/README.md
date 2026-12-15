@@ -7,7 +7,7 @@ A complete, original Android AI assistant built with **Kotlin + Jetpack Compose 
 - **Target / compile SDK:** 36
 - **UI:** Jetpack Compose (Material 3), single-activity navigation
 - **Storage:** SQLite (`SQLiteOpenHelper`) + DataStore Preferences + Android Keystore
-- **Built-in Free AI + BYO keys.** Includes a ready-to-use no-key provider (Pollinations `openai-fast`), plus OpenAI, Gemini, Anthropic, Groq, OpenAI-compatible and custom endpoints. Nothing is simulated.
+- **Built-in Free AI + BYO keys.** Includes built-in no-key models (`openai-fast` on Pollinations with automatic Hugging Face `Llama 3.2 3B` / `Gemma 2 2B` failover), plus OpenAI, Gemini, Anthropic, Groq, OpenAI-compatible and custom endpoints. Nothing is simulated.
 
 > This folder is independent of the older `android-app/` project at the repository root
 > (`com.reet.assistant`). It has its own Gradle build and package id, so both can be installed side by side.

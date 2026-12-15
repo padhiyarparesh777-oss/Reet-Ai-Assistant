@@ -94,6 +94,7 @@ internal fun SpecialFeaturesPage(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
+    onEditProvider: (String) -> Unit,
     onOpenProviders: () -> Unit,
     onOpenWebImage: () -> Unit,
     onOpenVoice: () -> Unit,
@@ -188,6 +189,7 @@ internal fun SpecialFeaturesPage(
             SpecialTab.API -> ApiAndEngineTab(
                 state = state,
                 onUpdate = viewModel::updateSettings,
+                onEditProvider = onEditProvider,
                 onOpenProviders = onOpenProviders,
                 onOpenWebImage = onOpenWebImage,
                 onOpenVoice = onOpenVoice,
@@ -504,6 +506,7 @@ private fun PermissionRow(
 private fun ApiAndEngineTab(
     state: SettingsUiState,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onEditProvider: (String) -> Unit,
     onOpenProviders: () -> Unit,
     onOpenWebImage: () -> Unit,
     onOpenVoice: () -> Unit,
@@ -511,12 +514,64 @@ private fun ApiAndEngineTab(
     val settings = state.settings
     val enabledModels = state.providers.filter { it.config.enabled }.flatMap { ModelCatalog.modelsFor(it.config) }
     val activeModel = ModelCatalog.resolveActive(enabledModels, settings.activeModelKey)
+    val fallbackLabel = enabledModels.firstOrNull { it.key == settings.fallbackModelKey }
+        ?.let { "${it.label} · ${it.providerLabel}" }
+        ?: "None"
 
-    SectionHeader("AI models & API configuration")
+    SectionHeader("Model selection & fallback")
+    SettingsCard {
+        Column(modifier = Modifier.padding(horizontal = 12.dp)) {
+            if (enabledModels.isNotEmpty()) {
+                SelectionRow(
+                    label = "Active AI model",
+                    value = activeModel?.let { "${it.label} · ${it.providerLabel}" } ?: "Auto",
+                    options = enabledModels.map { it.key to "${it.label} · ${it.providerLabel}" },
+                    onSelect = { key -> onUpdate { it.copy(activeModelKey = key) } },
+                )
+            }
+            SelectionRow(
+                label = "Fallback model",
+                value = fallbackLabel,
+                options = listOf("" to "None") + enabledModels.map { it.key to "${it.label} · ${it.providerLabel}" },
+                onSelect = { key -> onUpdate { it.copy(fallbackModelKey = key) } },
+            )
+        }
+    }
+
+    SectionHeader("API keys & endpoints (tap to configure)")
+    SettingsCard {
+        state.providers.forEach { provider ->
+            val ready = (settings.proxyEnabled && settings.proxyUrl.isNotBlank()) ||
+                (provider.config.baseUrl.isNotBlank() && (provider.hasKey || !provider.config.type.requiresKey))
+            PreferenceRow(
+                title = provider.config.label,
+                subtitle = "${provider.config.model.ifBlank { "No model" }} · ${if (!provider.config.enabled) "Disabled" else if (ready) "Ready" else "Needs API key"}",
+                icon = Icons.Outlined.Psychology,
+                onClick = { onEditProvider(provider.config.id) },
+                trailing = {
+                    StatusPill(
+                        text = if (!provider.config.enabled) "Off" else if (ready) "Ready" else "Setup",
+                        container = if (ready && provider.config.enabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        content = if (ready && provider.config.enabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
+            )
+        }
+    }
+
+    SectionHeader("More API & engine settings")
     SettingsCard {
         PreferenceRow(
-            title = "AI providers & API keys",
-            subtitle = "Active: ${activeModel?.let { "${it.label} (${it.providerLabel})" } ?: "Free AI / Default"} · ${state.providers.size} configured",
+            title = "All AI provider settings",
+            subtitle = "Add custom OpenAI-compatible endpoints or toggle providers",
             icon = Icons.Outlined.Psychology,
             onClick = onOpenProviders,
             trailing = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },

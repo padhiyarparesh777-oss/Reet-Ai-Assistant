@@ -2,7 +2,9 @@ package com.reet.ai
 
 import com.reet.ai.ai.AnthropicProvider
 import com.reet.ai.ai.AudioTranscriber
+import com.reet.ai.ai.FreeAiProvider
 import com.reet.ai.ai.GeminiProvider
+import com.reet.ai.ai.GradioSseUtils
 import com.reet.ai.ai.HttpSse
 import com.reet.ai.ai.MemoryEngine
 import com.reet.ai.ai.ModelCatalog
@@ -173,9 +175,16 @@ class ReetUnitTests {
 
         val freeModels = ModelCatalog.modelsFor(free!!)
         assertTrue(freeModels.any { it.id == "openai-fast" && !it.supportsImages })
+        assertTrue(freeModels.any { it.id == "llama-3.2-3b-free" && !it.supportsImages })
         val freeTransport = ProviderFactory.create(free, "", ProxyConfig())
-        assertTrue(freeTransport is OpenAiCompatibleProvider)
+        assertTrue(freeTransport is FreeAiProvider)
         assertEquals("Free AI (No Key)", freeTransport?.label)
+
+        assertEquals(
+            "Main Vadodara mein \nrehti",
+            GradioSseUtils.extractCumulativeText("""["Main Vadodara mein \nrehti", null]"""),
+        )
+        assertEquals("rehti", GradioSseUtils.computeDelta("Main ", "Main rehti"))
     }
 
     @Test

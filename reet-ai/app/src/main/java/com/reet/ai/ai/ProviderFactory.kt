@@ -31,9 +31,10 @@ object ProviderFactory {
         return when (config.type) {
             ProviderType.OPENAI,
             ProviderType.GROQ,
-            ProviderType.FREE,
             ProviderType.OPENAI_COMPATIBLE,
             -> OpenAiCompatibleProvider(config.baseUrl, apiKey, label = config.label)
+
+            ProviderType.FREE -> FreeAiProvider(config.baseUrl, apiKey, label = config.label)
 
             ProviderType.CUSTOM ->
                 if (config.baseUrl.isBlank()) null

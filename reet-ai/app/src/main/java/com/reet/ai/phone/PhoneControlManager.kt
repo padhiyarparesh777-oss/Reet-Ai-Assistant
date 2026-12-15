@@ -611,18 +611,23 @@ object PhoneControlManager {
         val searchUrl = "https://www.youtube.com/results?search_query=" + URLEncoder.encode(query, "UTF-8")
         val conn = (URL(searchUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 3500
-            readTimeout = 4500
+            connectTimeout = 4000
+            readTimeout = 6000
             setRequestProperty(
                 "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             )
             setRequestProperty("Accept-Language", "en-US,en;q=0.9")
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
             val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""").find(html)?.groupValues?.getOrNull(1)
+            Regex(""""videoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
+                .find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
+                    .find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("""watch\?v=([A-Za-z0-9_-]{11})""")
+                    .find(html)?.groupValues?.getOrNull(1)
         } finally {
             conn.disconnect()
         }

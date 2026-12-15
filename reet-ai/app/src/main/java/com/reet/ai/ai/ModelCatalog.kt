@@ -52,7 +52,9 @@ object ModelCatalog {
     )
 
     private val free = listOf(
-        Entry("openai-fast", "GPT-6 Luna (Free)", "No API key needed · 1 concurrent request", false),
+        Entry("openai-fast", "GPT-6 Luna (Free + Auto Backup)", "No API key needed · Auto-switches if busy", false),
+        Entry("llama-3.2-3b-free", "Llama 3.2 3B (HF Free)", "No API key or cooldown · Open-weights chat", false),
+        Entry("gemma-2-2b-free", "Gemma 2 2B (HF Free)", "No API key · Fast everyday chat", false),
     )
 
     private val compatible = listOf(

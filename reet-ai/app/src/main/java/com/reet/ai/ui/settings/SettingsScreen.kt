@@ -179,6 +179,7 @@ fun SettingsScreen(
             state = state,
             viewModel = viewModel,
             onBack = { page = SettingsPage.ROOT },
+            onEditProvider = { editingProviderId = it },
             onOpenProviders = { page = SettingsPage.PROVIDERS },
             onOpenWebImage = { page = SettingsPage.WEB_IMAGE },
             onOpenVoice = { page = SettingsPage.VOICE },
@@ -1520,7 +1521,7 @@ internal fun SettingsPageScaffold(
 }
 
 @Composable
-private fun SelectionRow(
+internal fun SelectionRow(
     label: String,
     value: String,
     options: List<Pair<String, String>>,

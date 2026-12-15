@@ -44,6 +44,12 @@ object PhoneActionProtocol {
         return cleaned to actions
     }
 
+    fun looksMultiStepPrompt(rawPrompt: String): Boolean {
+        val lower = rawPrompt.trim().lowercase(Locale.ROOT)
+        val connectors = listOf(" and ", " aur ", " then ", " fir ", " karke ", " ke ", " pe click", " pe touch", " aur send")
+        return connectors.any { lower.contains(it) }
+    }
+
     /** Strips completed AND incomplete trailing `[[REET_...` tags during streaming UI updates. */
     fun stripControlTagsForDisplay(rawText: String): String {
         val noActions = extractActionTags(rawText).first

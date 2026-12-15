@@ -706,10 +706,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (outcome.needsObservation) delay(450L)
                 }
 
+                val lastUserPrompt = history.lastOrNull { it.role == Role.USER }?.content.orEmpty()
+                val explicitObserve = roundOutcomes.any { it.ok && it.tool in setOf("read_screen", "list_apps", "wait") }
+                val chainedUiStep = ReetAccessibilityService.isEnabled() &&
+                    PhoneActionProtocol.looksMultiStepPrompt(lastUserPrompt) &&
+                    roundOutcomes.any { it.ok && it.needsObservation }
                 val needsFollowUp = currentSettings.multiStepAgent &&
                     stepIndex + 1 < maxRounds &&
-                    roundOutcomes.any { it.ok && it.tool in setOf("read_screen", "list_apps", "wait") }
+                    (explicitObserve || chainedUiStep)
                 if (!needsFollowUp) break
+                if (!explicitObserve) delay(650L)
 
                 workingTurns.add(ChatTurn(role = "assistant", text = cleanVisible.ifBlank { "Checking device..." }))
                 val feedback = buildString {

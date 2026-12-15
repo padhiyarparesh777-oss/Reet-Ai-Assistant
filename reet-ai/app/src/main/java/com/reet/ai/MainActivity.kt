@@ -1,6 +1,7 @@
 package com.reet.ai
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
@@ -27,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +46,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.reet.ai.core.AppSettings
+import com.reet.ai.phone.ReetQuickTileService
 import com.reet.ai.ui.chat.ChatScreen
 import com.reet.ai.ui.components.ReetLogo
 import com.reet.ai.ui.explore.ExploreScreen
@@ -63,16 +66,29 @@ import com.reet.ai.vm.ProjectsViewModel
 import com.reet.ai.vm.SettingsViewModel
 
 class MainActivity : FragmentActivity() {
+    private var voiceTriggerSeq by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { ReetAIApp() }
+        if (intent?.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false) == true) {
+            voiceTriggerSeq++
+        }
+        setContent { ReetAIApp(voiceTriggerSeq = voiceTriggerSeq) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false)) {
+            voiceTriggerSeq++
+        }
     }
 }
 
 private enum class Screen { CHAT, LIBRARY, EXPLORE, PROJECTS, SETTINGS, IMAGE, HELP, VOICE }
 
 @Composable
-private fun ReetAIApp() {
+private fun ReetAIApp(voiceTriggerSeq: Int = 0) {
     val context = LocalContext.current
     val app = context.applicationContext as ReetApp
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
@@ -88,6 +104,10 @@ private fun ReetAIApp() {
     var settingsStart by remember { mutableStateOf(SettingsStartPage.ROOT) }
     var locked by remember { mutableStateOf(false) }
     var lockError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(voiceTriggerSeq) {
+        if (voiceTriggerSeq > 0) screen = Screen.VOICE
+    }
 
     LaunchedEffect(settings.biometricLock) {
         if (settings.biometricLock) locked = true
