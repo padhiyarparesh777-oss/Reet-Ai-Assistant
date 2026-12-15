@@ -6,6 +6,43 @@
   "val_split_ratio": 0.15,
   "seed": 42,
   "max_seq_length": 512,
+  "model_selection": {
+    "description": "Select AI model for inference. Qwen2.5-0.5B is fastest for phones.",
+    "options": {
+      "qwen_0.5b": {
+        "name": "Qwen/Qwen2.5-0.5B-Instruct",
+        "gguf": "qwen-2.5-0.5b-instruct-Q4_K_M.gguf",
+        "size_mb": 400,
+        "speed_tokens_sec": "20-40",
+        "languages": [
+          "English",
+          "Hinglish"
+        ],
+        "best_for": "General assistant, Hinglish mixing, budget phones"
+      },
+      "phi_3_mini": {
+        "name": "microsoft/Phi-3-mini-4k-instruct",
+        "gguf": "phi-3-mini-4k-instruct-Q4_K_M.gguf",
+        "size_mb": 2048,
+        "speed_tokens_sec": "25-35",
+        "languages": [
+          "English"
+        ],
+        "best_for": "Concise answers, instruction following"
+      },
+      "mistral_7b": {
+        "name": "mistralai/Mistral-7B-Instruct-v0.1",
+        "gguf": "mistral-7b-instruct-Q4_K_M.gguf",
+        "size_mb": 4500,
+        "speed_tokens_sec": "15-25",
+        "languages": [
+          "English"
+        ],
+        "best_for": "Complex reasoning, coding queries"
+      }
+    },
+    "selected": "phi_3_mini"
+  },
   "lora": {
     "r": 16,
     "lora_alpha": 32,
