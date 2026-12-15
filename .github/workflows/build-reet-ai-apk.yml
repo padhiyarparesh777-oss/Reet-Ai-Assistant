@@ -9,7 +9,7 @@ on:
       - '.github/workflows/build-reet-ai-apk.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -48,3 +48,17 @@ jobs:
           name: Reet-AI-Compose-APK
           path: reet-ai/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK to reet-ai-apk release
+        if: github.ref == 'refs/heads/reet-ai-build'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd reet-ai
+          if gh release view reet-ai-apk >/dev/null 2>&1; then
+            gh release upload reet-ai-apk app/build/outputs/apk/debug/app-debug.apk --clobber
+          else
+            gh release create reet-ai-apk app/build/outputs/apk/debug/app-debug.apk \
+              --title "Reet AI Compose (Latest Build)" \
+              --notes "Standalone Reet AI Compose app (package com.reet.ai). Connect your own OpenAI, Gemini, Anthropic, or custom provider key. No model bundled, no simulated replies."
+          fi
