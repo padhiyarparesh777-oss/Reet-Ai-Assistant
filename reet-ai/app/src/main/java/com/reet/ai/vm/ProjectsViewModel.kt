@@ -179,7 +179,7 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteProjectFile(file: ProjectFile) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.projectRepository.deleteProjectFile(file.id) }
+            withContext(Dispatchers.IO) { app.projectRepository.deleteFile(file.id) }
             refresh()
         }
     }
