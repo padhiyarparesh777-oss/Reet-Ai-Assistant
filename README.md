@@ -46,6 +46,14 @@ Reet-Ai-Assistant/
 └── requirements-train.txt                  # GPU dependencies for Colab/Kaggle
 ```
 
+Additional folders:
+
+```text
+backend/                                   # Hands-free phone-control API server (stdlib only)
+android-app/app/src/main/java/com/reet/assistant/backend/
+                                           # Phone-side backend client + agent loop
+```
+
 ---
 
 ## Step-by-Step Workflow
@@ -97,7 +105,20 @@ The `android-app/` folder contains the native **Reet AI** Android app (White Liq
 2. Install `Reet-AI-debug.apk` on your Android phone (Android 13+).
 3. Open **Reet AI** → tap **Get Free Gemini API Key**, paste your key, and tap **Activate Reet AI**.
 4. Reet automatically extracts & recalls personal facts into its local SQLite **Memory Bank**, and lets you export `👍` / corrected replies as `.jsonl` for future Colab retraining. In-app `.gguf` inference is not enabled yet; until then replies come from the configured cloud or free open-source backends. **P0 security gates**: API-key paste detection, Shizuku system-action confirmation, workspace tool confirmation prompts, and MCP `tools/call` confirmation badges are active. **Onboarding permissions**: RECORD_AUDIO, CAMERA, POST_NOTIFICATIONS, FOREGROUND_SERVICE, SCHEDULE_EXACT_ALARM, BIND_ACCESSIBILITY_SERVICE — all required for full feature functionality and requested at first use.
-### 5. Standalone Reet AI Compose app (`reet-ai/`)
+
+### 5. Hands-Free Phone Control (Backend Agent)
+
+Reet can control the phone from voice commands while the app is closed:
+wake word → command → the backend plans one action at a time → the phone
+executes it through Accessibility (tap, scroll, type, back/home, open app) →
+repeat until the task is done, then Reet speaks the result.
+
+1. Start the backend: `python3 backend/run_server.py` (add `REET_LLM_*` env vars for full agent intelligence; without them simple open/scroll/back/type commands still work).
+2. In the app: **Settings → Plugins → Built-in Capabilities → Hands-Free Backend Agent**, enter `http://<server-ip>:8787` (or `http://127.0.0.1:8787` if the backend runs on the phone in Termux) plus the token, switch it ON and save.
+3. Enable **Reet AI** accessibility + Wake Word, then say *"Reet"* followed by your command.
+4. No root or Shizuku needed. Details: [`backend/README.md`](backend/README.md).
+
+### 6. Standalone Reet AI Compose app (`reet-ai/`)
 
 `reet-ai/` is a separate, original Android app (**package `com.reet.ai`**) with a clean blue design system, ChatGPT-inspired navigation, streaming chat, Markdown, attachments, voice, image generation, web-search citations, a local Library, custom assistants, provider proxy support and encrypted API keys. It installs side by side with the older `android-app/` build.
 
