@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Info
@@ -95,9 +96,20 @@ import com.reet.ai.vm.ProviderUiState
 import com.reet.ai.vm.SettingsViewModel
 import com.reet.ai.voice.TtsPlayer
 
-private enum class SettingsPage { ROOT, PROVIDERS, WEB_IMAGE, PERSONALIZATION, APPEARANCE, VOICE, DATA, SECURITY, ABOUT }
+private enum class SettingsPage {
+    ROOT,
+    SPECIAL_FEATURES,
+    PROVIDERS,
+    WEB_IMAGE,
+    PERSONALIZATION,
+    APPEARANCE,
+    VOICE,
+    DATA,
+    SECURITY,
+    ABOUT,
+}
 
-enum class SettingsStartPage { ROOT, PROVIDERS, WEB_IMAGE }
+enum class SettingsStartPage { ROOT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES }
 
 @Composable
 fun SettingsScreen(
@@ -112,6 +124,7 @@ fun SettingsScreen(
                 SettingsStartPage.ROOT -> SettingsPage.ROOT
                 SettingsStartPage.PROVIDERS -> SettingsPage.PROVIDERS
                 SettingsStartPage.WEB_IMAGE -> SettingsPage.WEB_IMAGE
+                SettingsStartPage.SPECIAL_FEATURES -> SettingsPage.SPECIAL_FEATURES
             },
         )
     }
@@ -160,6 +173,15 @@ fun SettingsScreen(
                 }
             },
             onDismissMessage = viewModel::dismissMessage,
+        )
+
+        SettingsPage.SPECIAL_FEATURES -> SpecialFeaturesPage(
+            state = state,
+            viewModel = viewModel,
+            onBack = { page = SettingsPage.ROOT },
+            onOpenProviders = { page = SettingsPage.PROVIDERS },
+            onOpenWebImage = { page = SettingsPage.WEB_IMAGE },
+            onOpenVoice = { page = SettingsPage.VOICE },
         )
 
         SettingsPage.PROVIDERS -> ProvidersPage(
@@ -288,6 +310,21 @@ private fun SettingsRoot(
                     subtitle = webSummary(settings),
                     icon = Icons.Outlined.Language,
                     onClick = { onPage(SettingsPage.WEB_IMAGE) },
+                    trailing = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
+                )
+            }
+
+            SectionHeader("Special Features")
+            SettingsCard {
+                PreferenceRow(
+                    title = "Special Features",
+                    subtitle = buildString {
+                        append(if (settings.phoneControlEnabled) "Phone control ON" else "Phone control OFF")
+                        append(" · ${state.memories.size} memories")
+                        if (settings.cloudSyncEnabled) append(" · Cloud ON")
+                    },
+                    icon = Icons.Outlined.AutoAwesome,
+                    onClick = { onPage(SettingsPage.SPECIAL_FEATURES) },
                     trailing = { Icon(Icons.Outlined.ChevronRight, contentDescription = null) },
                 )
             }
@@ -1464,7 +1501,7 @@ private fun AboutPage(onBack: () -> Unit) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun SettingsPageScaffold(
+internal fun SettingsPageScaffold(
     title: String,
     onBack: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,

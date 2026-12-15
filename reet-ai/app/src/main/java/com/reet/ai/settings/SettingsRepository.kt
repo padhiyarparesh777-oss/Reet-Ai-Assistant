@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.reet.ai.core.AccentColor
@@ -66,6 +68,23 @@ class SettingsRepository(context: Context) {
         activeModelKey = this[Keys.ACTIVE_MODEL].orEmpty(),
         fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
+        phoneControlEnabled = this[Keys.PHONE_CONTROL] ?: true,
+        autoExecuteActions = this[Keys.AUTO_EXECUTE] ?: true,
+        youtubeAutoPlay = this[Keys.YOUTUBE_AUTO_PLAY] ?: true,
+        voiceAutoExecute = this[Keys.VOICE_AUTO_EXECUTE] ?: true,
+        allowAiPhoneActions = this[Keys.ALLOW_AI_ACTIONS] ?: true,
+        multiStepAgent = this[Keys.MULTI_STEP_AGENT] ?: true,
+        phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
+        reetPersonaEnabled = this[Keys.REET_PERSONA] ?: true,
+        autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
+        reetBackstorySeeded = this[Keys.REET_BACKSTORY_SEEDED] ?: false,
+        cloudSyncEnabled = this[Keys.CLOUD_SYNC] ?: false,
+        firebaseProjectId = this[Keys.FIREBASE_PROJECT_ID].orEmpty(),
+        firebaseAppId = this[Keys.FIREBASE_APP_ID].orEmpty(),
+        firebaseDbUrl = this[Keys.FIREBASE_DB_URL].orEmpty(),
+        firebaseUserEmail = this[Keys.FIREBASE_USER_EMAIL].orEmpty(),
+        firebaseUserId = this[Keys.FIREBASE_USER_ID].orEmpty(),
+        lastCloudSyncAt = this[Keys.LAST_CLOUD_SYNC_AT] ?: 0L,
     )
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
@@ -96,6 +115,23 @@ class SettingsRepository(context: Context) {
         this[Keys.ACTIVE_MODEL] = settings.activeModelKey
         this[Keys.FALLBACK_MODEL] = settings.fallbackModelKey
         this[Keys.ONBOARDING_DONE] = settings.onboardingDone
+        this[Keys.PHONE_CONTROL] = settings.phoneControlEnabled
+        this[Keys.AUTO_EXECUTE] = settings.autoExecuteActions
+        this[Keys.YOUTUBE_AUTO_PLAY] = settings.youtubeAutoPlay
+        this[Keys.VOICE_AUTO_EXECUTE] = settings.voiceAutoExecute
+        this[Keys.ALLOW_AI_ACTIONS] = settings.allowAiPhoneActions
+        this[Keys.MULTI_STEP_AGENT] = settings.multiStepAgent
+        this[Keys.PHONE_AGENT_STEPS] = settings.phoneAgentMaxSteps.coerceIn(1, 12)
+        this[Keys.REET_PERSONA] = settings.reetPersonaEnabled
+        this[Keys.AUTO_SAVE_MEMORIES] = settings.autoSaveMemories
+        this[Keys.REET_BACKSTORY_SEEDED] = settings.reetBackstorySeeded
+        this[Keys.CLOUD_SYNC] = settings.cloudSyncEnabled
+        this[Keys.FIREBASE_PROJECT_ID] = settings.firebaseProjectId
+        this[Keys.FIREBASE_APP_ID] = settings.firebaseAppId
+        this[Keys.FIREBASE_DB_URL] = settings.firebaseDbUrl
+        this[Keys.FIREBASE_USER_EMAIL] = settings.firebaseUserEmail
+        this[Keys.FIREBASE_USER_ID] = settings.firebaseUserId
+        this[Keys.LAST_CLOUD_SYNC_AT] = settings.lastCloudSyncAt
     }
 
     private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
@@ -129,5 +165,22 @@ class SettingsRepository(context: Context) {
         val ACTIVE_MODEL = stringPreferencesKey("active_model")
         val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        val PHONE_CONTROL = booleanPreferencesKey("phone_control_enabled")
+        val AUTO_EXECUTE = booleanPreferencesKey("auto_execute_actions")
+        val YOUTUBE_AUTO_PLAY = booleanPreferencesKey("youtube_auto_play")
+        val VOICE_AUTO_EXECUTE = booleanPreferencesKey("voice_auto_execute")
+        val ALLOW_AI_ACTIONS = booleanPreferencesKey("allow_ai_phone_actions")
+        val MULTI_STEP_AGENT = booleanPreferencesKey("multi_step_agent")
+        val PHONE_AGENT_STEPS = intPreferencesKey("phone_agent_max_steps")
+        val REET_PERSONA = booleanPreferencesKey("reet_persona_enabled")
+        val AUTO_SAVE_MEMORIES = booleanPreferencesKey("auto_save_memories")
+        val REET_BACKSTORY_SEEDED = booleanPreferencesKey("reet_backstory_seeded")
+        val CLOUD_SYNC = booleanPreferencesKey("cloud_sync_enabled")
+        val FIREBASE_PROJECT_ID = stringPreferencesKey("firebase_project_id")
+        val FIREBASE_APP_ID = stringPreferencesKey("firebase_app_id")
+        val FIREBASE_DB_URL = stringPreferencesKey("firebase_db_url")
+        val FIREBASE_USER_EMAIL = stringPreferencesKey("firebase_user_email")
+        val FIREBASE_USER_ID = stringPreferencesKey("firebase_user_id")
+        val LAST_CLOUD_SYNC_AT = longPreferencesKey("last_cloud_sync_at")
     }
 }

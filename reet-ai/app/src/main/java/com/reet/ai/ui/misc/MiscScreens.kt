@@ -91,6 +91,13 @@ private val faqs = listOf(
         "Run the bundled proxy (see the repository's backend folder) with provider keys on the server, then " +
             "enable Settings → Web & image → Use my backend proxy and enter its base URL and optional token.",
     ),
+    Faq(
+        "How do Special Features, Phone Control, and Cloud Memory work?",
+        "Open Settings → Special Features to toggle hands-free Phone Control, enable Accessibility Service " +
+            "(screen touch, scrolling, app closing, and typing into active Gboard fields), activate Device Admin " +
+            "(instant screen lock), configure Reet companion memories, and connect Firebase or the backend proxy " +
+            "for permanent cloud sync.",
+    ),
 )
 
 @Composable

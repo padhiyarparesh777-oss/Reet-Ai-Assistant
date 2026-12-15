@@ -163,6 +163,7 @@ Without a configured provider the Create image screen is read-only and says so.
 - Starting an assistant creates a conversation with its instructions in the system prompt.
 
 ### Settings
+- **Special Features** — Phone Control & Direct Auto-Execute (open/close apps, YouTube direct autoplay, screen touch/scroll/UI reading via `ReetAccessibilityService`, keyboard/Gboard text injection & send, flashlight/volume/brightness/settings panels), Permissions Hub (Accessibility, Device Admin screen lock via `ReetDeviceAdminReceiver`, overlay, write settings, notification listener, battery exemption, runtime permissions), API & Engine quick hub, and Reet Companion Persona + Permanent Cloud Memory (SQLite + Firebase Realtime DB / Firestore REST + Backend `/v1/memories` sync).
 - **Personalization** — display name, avatar, custom instructions, response style, reply language.
 - **Appearance** — system/light/dark, six accent colours, font scale, animations.
 - **Voice** — language, speed, auto-play, test the device TTS engine.

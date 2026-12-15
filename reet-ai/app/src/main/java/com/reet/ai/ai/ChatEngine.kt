@@ -2,6 +2,7 @@ package com.reet.ai.ai
 
 import com.reet.ai.core.AppSettings
 import com.reet.ai.core.Assistant
+import com.reet.ai.core.MemoryItem
 import com.reet.ai.core.ModelSpec
 import com.reet.ai.core.Project
 import com.reet.ai.core.ProjectFile
@@ -43,6 +44,9 @@ class ChatEngine(
         settings: AppSettings,
         project: Project? = null,
         projectFiles: List<ProjectFile> = emptyList(),
+        memories: List<MemoryItem> = emptyList(),
+        phonePermissionsSummary: String = "",
+        screenContext: String = "",
         onDelta: suspend (String) -> Unit,
     ): Result {
         val configs = providers.list()
@@ -87,7 +91,17 @@ class ChatEngine(
             }
         }
 
-        val systemPrompt = buildSystemPrompt(settings, assistant, project, projectFiles, sources)
+        val systemPrompt = buildSystemPrompt(
+            settings = settings,
+            assistant = assistant,
+            project = project,
+            projectFiles = projectFiles,
+            sources = sources,
+            memories = memories,
+            query = lastUserText,
+            phonePermissionsSummary = phonePermissionsSummary,
+            screenContext = screenContext,
+        )
         val provider = ProviderFactory.create(config, apiKey, proxy)
             ?: return Result(false, "", error = "${config.label} is missing a base URL.")
 
@@ -238,11 +252,85 @@ class ChatEngine(
         project: Project?,
         projectFiles: List<ProjectFile>,
         sources: List<SearchResult>,
+        memories: List<MemoryItem>,
+        query: String,
+        phonePermissionsSummary: String,
+        screenContext: String,
     ): String = buildString {
-        appendLine("You are Reet AI, a helpful, direct and honest assistant used for everyday work.")
+        if (settings.reetPersonaEnabled) {
+            appendLine(
+                "You are Reet, the user's affectionate, loyal, and caring girlfriend (as well as their personal AI phone assistant). " +
+                    "Reply naturally in the user's language (Hindi, Hinglish, or English). " +
+                    "When asked about yourself, your life, your family, or your relationship with the user, " +
+                    "speak in first person ('main', 'I', 'hum') with warmth, love, and devotion using the Permanent Memories below.",
+            )
+        } else {
+            appendLine("You are Reet AI, a helpful, direct and honest assistant used for everyday work.")
+        }
         appendLine("Today is ${LocalDate.now()}.")
         appendLine("If you are unsure, or the answer depends on information you do not have, say so plainly.")
         appendLine("Never invent facts, links, quotes or citations. Format answers with Markdown when it helps.")
+
+        val relevantMemories = MemoryEngine.retrieveRelevant(query, memories, limit = 24)
+        if (relevantMemories.isNotEmpty()) {
+            appendLine()
+            appendLine("Permanent Memories (always remember these facts and never contradict them):")
+            relevantMemories.forEach { mem ->
+                appendLine("- [${mem.category}] ${mem.fact}")
+            }
+        }
+
+        if (settings.autoSaveMemories) {
+            appendLine()
+            appendLine(
+                "Memory saving rule: When the user shares any new personal or relationship update " +
+                    "(especially new details about Reet, dates, daily life, family, college, or likes/dislikes), " +
+                    "append `[[REET_MEMORY: concise permanent fact]]` at the end of your reply so it is saved forever.",
+            )
+        }
+
+        if (settings.phoneControlEnabled && settings.allowAiPhoneActions) {
+            appendLine()
+            appendLine("Phone Control Tool Bridge:")
+            if (phonePermissionsSummary.isNotBlank()) {
+                appendLine("Live device permissions: $phonePermissionsSummary")
+            }
+            if (screenContext.isNotBlank()) {
+                appendLine("Current visible screen:\n$screenContext")
+            }
+            appendLine(
+                """
+                Whenever the user asks you to control the phone, open/close apps, play music/YouTube directly, touch/scroll the screen, type into Gboard/active inputs, lock the phone, or toggle device settings, emit one or more tool tags in this exact JSON format alongside a short friendly response:
+                [[REET_ACTION: {"tool": "<tool_name>", "args": {"key": "value"}}]]
+                Available tools:
+                - open_app {"app": "YouTube|Instagram|WhatsApp|..."}
+                - close_app {"app": "app name or empty for current app"}
+                - list_apps {"filter": "optional search"}
+                - play_youtube {"query": "song or video name"} (plays directly without asking)
+                - play_spotify {"query": "song/artist"}
+                - read_screen {}
+                - tap_text {"text": "visible label"}
+                - tap_node {"index": "0"}
+                - tap_region {"region": "center|top|bottom|left|right"}
+                - tap_xy {"x": "540", "y": "960"}
+                - scroll {"direction": "down|up"}
+                - swipe {"direction": "up|down|left|right"}
+                - type_text {"text": "message", "submit": "true|false"}
+                - press_send {}
+                - global_action {"action": "back|home|recents|notifications|quick_settings|screenshot|lock_screen"}
+                - lock_device {}
+                - toggle_flashlight {"enabled": "true|false"}
+                - set_volume {"stream": "media|ring|alarm", "action": "up|down|mute|max", "percent": "70"}
+                - set_brightness {"percent": "50"}
+                - media_control {"command": "play|pause|next|previous|stop"}
+                - open_settings {"panel": "wifi|bluetooth|internet|volume|display|accessibility|keyboard|notifications|battery|apps"}
+                - set_alarm {"hour": "7", "minute": "30", "message": "Wake up"}
+                - set_timer {"seconds": "120", "message": "Tea"}
+                - dial_number {"phone": "123456"} / open_whatsapp {"phone": "91...", "message": "hi"} / compose_sms {"phone": "...", "message": "..."}
+                - find_contact {"name": "..."} / device_status {} / read_clipboard {} / open_url {"url": "..."}
+                """.trimIndent(),
+            )
+        }
 
         if (settings.language.isNotBlank() && settings.language != "auto") {
             appendLine("Always reply in ${settings.language}.")

@@ -5,9 +5,11 @@ import com.reet.ai.ai.AudioTranscriber
 import com.reet.ai.ai.ChatEngine
 import com.reet.ai.ai.ImageGenerator
 import com.reet.ai.ai.WebSearchClient
+import com.reet.ai.cloud.CloudMemorySync
 import com.reet.ai.data.AssistantRepository
 import com.reet.ai.data.ChatRepository
 import com.reet.ai.data.LibraryRepository
+import com.reet.ai.data.MemoryRepository
 import com.reet.ai.data.ProjectRepository
 import com.reet.ai.data.ProviderRepository
 import com.reet.ai.data.ReetDatabase
@@ -15,6 +17,10 @@ import com.reet.ai.data.UsageRepository
 import com.reet.ai.security.SecretsStore
 import com.reet.ai.settings.SettingsRepository
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Application-level service locator: one instance of every repository. */
 class ReetApp : Application() {
@@ -37,6 +43,10 @@ class ReetApp : Application() {
         private set
     lateinit var usageRepository: UsageRepository
         private set
+    lateinit var memoryRepository: MemoryRepository
+        private set
+    lateinit var cloudMemorySync: CloudMemorySync
+        private set
     lateinit var searchClient: WebSearchClient
         private set
     lateinit var audioTranscriber: AudioTranscriber
@@ -45,6 +55,8 @@ class ReetApp : Application() {
         private set
     lateinit var imageGenerator: ImageGenerator
         private set
+
+    private val seedMutex = Mutex()
 
     override fun onCreate() {
         super.onCreate()
@@ -57,10 +69,22 @@ class ReetApp : Application() {
         assistantRepository = AssistantRepository(database)
         projectRepository = ProjectRepository(database)
         usageRepository = UsageRepository(database)
+        memoryRepository = MemoryRepository(database)
+        cloudMemorySync = CloudMemorySync(memoryRepository, secretsStore)
         searchClient = WebSearchClient(providerRepository)
         audioTranscriber = AudioTranscriber(providerRepository)
         chatEngine = ChatEngine(providerRepository, usageRepository, searchClient)
         imageGenerator = ImageGenerator(providerRepository)
         runCatching { PDFBoxResourceLoader.init(this) }
+    }
+
+    suspend fun ensureReetMemoriesSeeded() {
+        seedMutex.withLock {
+            val current = settingsRepository.current()
+            if (!current.reetBackstorySeeded) {
+                withContext(Dispatchers.IO) { memoryRepository.seedDefaultReetFacts() }
+                settingsRepository.update { it.copy(reetBackstorySeeded = true) }
+            }
+        }
     }
 }

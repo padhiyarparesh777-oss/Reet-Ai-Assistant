@@ -11,6 +11,7 @@ import com.reet.ai.core.AttachmentKind
 import com.reet.ai.core.Conversation
 import com.reet.ai.core.LibraryItem
 import com.reet.ai.core.LibraryKind
+import com.reet.ai.core.MemoryItem
 import com.reet.ai.core.Message
 import com.reet.ai.core.Project
 import com.reet.ai.core.ProjectFile
@@ -152,10 +153,26 @@ class ReetDatabase(context: Context) :
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id TEXT NOT NULL UNIQUE,
+                fact TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'general',
+                keywords TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'auto',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                synced INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
         db.execSQL("CREATE INDEX idx_messages_conversation ON messages(conversation_id)")
         db.execSQL("CREATE INDEX idx_attachments_message ON attachments(message_id)")
         db.execSQL("CREATE INDEX idx_usage_day ON usage_events(day)")
         db.execSQL("CREATE INDEX idx_project_files_project ON project_files(project_id)")
+        db.execSQL("CREATE INDEX idx_memories_category ON memories(category)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -187,6 +204,24 @@ class ReetDatabase(context: Context) :
                 """.trimIndent(),
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id)")
+        }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id TEXT NOT NULL UNIQUE,
+                    fact TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'general',
+                    keywords TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'auto',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    synced INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category)")
         }
     }
 
@@ -583,6 +618,57 @@ class ReetDatabase(context: Context) :
         )
     }
 
+    // -- memories ---------------------------------------------------------
+
+    fun listMemories(): List<MemoryItem> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM memories ORDER BY updated_at DESC, id DESC",
+            null,
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.toMemoryItem()) }
+        }
+
+    fun upsertMemory(item: MemoryItem): Long {
+        val values = ContentValues().apply {
+            put("doc_id", item.docId)
+            put("fact", item.fact.trim())
+            put("category", item.category.ifBlank { "general" })
+            put("keywords", item.keywords)
+            put("source", item.source.ifBlank { "auto" })
+            put("created_at", item.createdAt)
+            put("updated_at", item.updatedAt)
+            put("synced", if (item.synced) 1 else 0)
+        }
+        val existingId = readableDatabase.rawQuery(
+            "SELECT id FROM memories WHERE doc_id = ?",
+            arrayOf(item.docId),
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+
+        return if (existingId != null) {
+            writableDatabase.update("memories", values, "id = ?", arrayOf(existingId.toString()))
+            existingId
+        } else {
+            writableDatabase.insert("memories", null, values)
+        }
+    }
+
+    fun deleteMemory(id: Long) {
+        writableDatabase.delete("memories", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun markMemoriesSynced(docIds: Collection<String>) {
+        if (docIds.isEmpty()) return
+        val db = writableDatabase
+        val values = ContentValues().apply { put("synced", 1) }
+        docIds.forEach { docId ->
+            db.update("memories", values, "doc_id = ?", arrayOf(docId))
+        }
+    }
+
+    fun clearMemories() {
+        writableDatabase.delete("memories", null, null)
+    }
+
     fun clearAllData() {
         val db = writableDatabase
         db.delete("attachments", null, null)
@@ -596,7 +682,7 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_ai.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }
 
@@ -696,4 +782,16 @@ private fun Cursor.toProvider(): ProviderConfig = ProviderConfig(
     baseUrl = str("base_url"),
     model = str("model"),
     enabled = int("enabled") == 1,
+)
+
+private fun Cursor.toMemoryItem(): MemoryItem = MemoryItem(
+    id = long("id"),
+    docId = str("doc_id"),
+    fact = str("fact"),
+    category = str("category"),
+    keywords = str("keywords"),
+    source = str("source"),
+    createdAt = long("created_at"),
+    updatedAt = long("updated_at"),
+    synced = int("synced") == 1,
 )

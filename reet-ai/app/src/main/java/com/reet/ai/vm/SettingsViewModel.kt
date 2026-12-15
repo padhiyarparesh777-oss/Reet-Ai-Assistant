@@ -6,13 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.reet.ai.ReetApp
 import com.reet.ai.ai.ChatRequest
 import com.reet.ai.ai.ChatTurn
+import com.reet.ai.ai.PhoneActionCall
 import com.reet.ai.ai.ProviderFactory
 import com.reet.ai.ai.ProviderReply
 import com.reet.ai.ai.ProxyConfig
+import com.reet.ai.cloud.FirebaseConfigParser
 import com.reet.ai.core.AppSettings
+import com.reet.ai.core.MemoryItem
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
 import com.reet.ai.core.UsageSummary
+import com.reet.ai.phone.PhoneControlManager
 import com.reet.ai.util.ShareUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class ProviderUiState(
     val config: ProviderConfig,
@@ -34,6 +40,9 @@ data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val providers: List<ProviderUiState> = emptyList(),
     val usage: UsageSummary = UsageSummary(),
+    val memories: List<MemoryItem> = emptyList(),
+    val syncingMemories: Boolean = false,
+    val firebaseAuthBusy: Boolean = false,
     val loaded: Boolean = false,
     val message: String? = null,
 )
@@ -50,6 +59,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun load() {
         viewModelScope.launch {
+            app.ensureReetMemoriesSeeded()
             val settings = app.settingsRepository.current()
             val providers = withContext(Dispatchers.IO) {
                 app.providerRepository.all().map { config ->
@@ -60,11 +70,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             val usage = withContext(Dispatchers.IO) { app.usageRepository.summary() }
+            val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
             _state.update {
                 it.copy(
                     settings = settings,
                     providers = providers,
                     usage = usage,
+                    memories = memories,
                     loaded = true,
                 )
             }
@@ -166,6 +178,222 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun transcriptionKeyMasked(): String = app.providerRepository.transcriptionKey().let(::mask)
     fun proxyTokenMasked(): String = app.providerRepository.proxyToken().let(::mask)
     fun providerKeyMasked(config: ProviderConfig): String = mask(app.providerRepository.apiKey(config))
+    fun firebaseApiKeyMasked(): String = app.cloudMemorySync.firebaseApiKey().let(::mask)
+    fun firebaseDbSecretMasked(): String = app.cloudMemorySync.firebaseDbSecret().let(::mask)
+
+    // -- Special Features: Memories & Cloud Sync --------------------------
+
+    fun addMemory(fact: String, category: String = "reet") {
+        val clean = fact.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                app.memoryRepository.saveFact(fact = clean, category = category, source = "manual")
+            }
+            val updated = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            _state.update { it.copy(memories = updated, message = "Saved permanently: $clean") }
+            if (_state.value.settings.cloudSyncEnabled) syncMemoriesNow()
+        }
+    }
+
+    fun deleteMemory(id: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.memoryRepository.delete(id) }
+            val updated = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            _state.update { it.copy(memories = updated, message = "Memory removed.") }
+        }
+    }
+
+    fun resetDefaultReetMemories() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.memoryRepository.seedDefaultReetFacts() }
+            val updated = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            updateSettings { it.copy(reetBackstorySeeded = true, reetPersonaEnabled = true) }
+            _state.update { it.copy(memories = updated, message = "Default Reet profile & memories restored.") }
+        }
+    }
+
+    fun setFirebaseSecrets(apiKey: String?, dbSecret: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (apiKey != null && apiKey.isNotBlank()) app.cloudMemorySync.setFirebaseApiKey(apiKey)
+            if (dbSecret != null && dbSecret.isNotBlank()) app.cloudMemorySync.setFirebaseDbSecret(dbSecret)
+        }
+    }
+
+    fun importFirebaseConfigJson(rawJson: String): Boolean {
+        val parsed = FirebaseConfigParser.parseJson(rawJson)
+        if (parsed == null) {
+            notify("Could not parse Firebase config JSON. Provide project_id / apiKey or databaseURL.")
+            return false
+        }
+        viewModelScope.launch {
+            if (parsed.apiKey.isNotBlank()) {
+                withContext(Dispatchers.IO) { app.cloudMemorySync.setFirebaseApiKey(parsed.apiKey) }
+            }
+            updateSettings {
+                it.copy(
+                    cloudSyncEnabled = true,
+                    firebaseProjectId = parsed.projectId.ifBlank { it.firebaseProjectId },
+                    firebaseAppId = parsed.appId.ifBlank { it.firebaseAppId },
+                    firebaseDbUrl = parsed.databaseUrl.ifBlank { it.firebaseDbUrl },
+                )
+            }
+            notify("Firebase config imported and Cloud Sync enabled.")
+        }
+        return true
+    }
+
+    fun signInFirebase(email: String, password: String) = authenticateFirebase(email, password, isSignUp = false)
+
+    fun signUpFirebase(email: String, password: String) = authenticateFirebase(email, password, isSignUp = true)
+
+    private fun authenticateFirebase(email: String, password: String, isSignUp: Boolean) {
+        if (email.isBlank() || password.length < 6) {
+            notify("Enter a valid email and a password of at least 6 characters.")
+            return
+        }
+        _state.update { it.copy(firebaseAuthBusy = true) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (isSignUp) {
+                        app.cloudMemorySync.signUpFirebase(email, password)
+                    } else {
+                        app.cloudMemorySync.signInFirebase(email, password)
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { session ->
+                    updateSettings {
+                        it.copy(
+                            cloudSyncEnabled = true,
+                            firebaseUserEmail = session.email,
+                            firebaseUserId = session.userId,
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            firebaseAuthBusy = false,
+                            message = "Signed in to Firebase as ${session.email}.",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            firebaseAuthBusy = false,
+                            message = err.message ?: "Firebase sign-in failed.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun signOutFirebase() {
+        app.cloudMemorySync.signOut()
+        updateSettings { it.copy(firebaseUserEmail = "", firebaseUserId = "") }
+        notify("Signed out of Firebase Auth.")
+    }
+
+    fun syncMemoriesNow() {
+        if (_state.value.syncingMemories) return
+        _state.update { it.copy(syncingMemories = true) }
+        viewModelScope.launch {
+            val current = app.settingsRepository.current()
+            val result = withContext(Dispatchers.IO) {
+                runCatching { app.cloudMemorySync.syncMemories(current) }
+            }
+            val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            result.fold(
+                onSuccess = { summary ->
+                    updateSettings { it.copy(lastCloudSyncAt = System.currentTimeMillis()) }
+                    _state.update {
+                        it.copy(
+                            syncingMemories = false,
+                            memories = memories,
+                            message = "Cloud sync (${summary.providerLabel}): ${summary.pushed} pushed, ${summary.pulled} pulled.",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            syncingMemories = false,
+                            memories = memories,
+                            message = err.message ?: "Cloud sync failed.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun exportMemoriesJson() {
+        viewModelScope.launch {
+            val json = withContext(Dispatchers.IO) {
+                val arr = JSONArray()
+                app.memoryRepository.list().forEach { item ->
+                    arr.put(
+                        JSONObject()
+                            .put("doc_id", item.docId)
+                            .put("fact", item.fact)
+                            .put("category", item.category)
+                            .put("keywords", item.keywords)
+                            .put("source", item.source)
+                            .put("created_at", item.createdAt)
+                            .put("updated_at", item.updatedAt),
+                    )
+                }
+                JSONObject().put("memories", arr).toString(2)
+            }
+            val file = withContext(Dispatchers.IO) { ShareUtils.exportTxt(app, "Reet Memories Backup", json) }
+            ShareUtils.shareFile(app, file, "application/json", "Reet Memories Backup")
+        }
+    }
+
+    fun importMemoriesJson(rawJson: String) {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                runCatching {
+                    val trimmed = rawJson.trim()
+                    val arr = if (trimmed.startsWith("[")) {
+                        JSONArray(trimmed)
+                    } else {
+                        JSONObject(trimmed).getJSONArray("memories")
+                    }
+                    var imported = 0
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val fact = obj.optString("fact").trim()
+                        if (fact.isBlank()) continue
+                        app.memoryRepository.saveFact(
+                            fact = fact,
+                            category = obj.optString("category", "general"),
+                            source = "import",
+                        )
+                        imported++
+                    }
+                    imported
+                }.getOrDefault(-1)
+            }
+            val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            if (count >= 0) {
+                _state.update { it.copy(memories = memories, message = "Imported $count permanent memories.") }
+            } else {
+                notify("Invalid memories JSON format.")
+            }
+        }
+    }
+
+    fun runQuickPhoneTest(call: PhoneActionCall) {
+        viewModelScope.launch {
+            val current = app.settingsRepository.current()
+            val result = PhoneControlManager.execute(app, call, current)
+            notify(result.message)
+        }
+    }
 
     /** Sends a one-line prompt to prove the saved credentials really work. */
     fun testProvider(config: ProviderConfig, pendingKey: String) {

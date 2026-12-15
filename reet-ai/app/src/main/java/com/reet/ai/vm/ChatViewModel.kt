@@ -7,7 +7,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.reet.ai.ReetApp
 import com.reet.ai.ai.ChatTurn
+import com.reet.ai.ai.MemoryEngine
 import com.reet.ai.ai.ModelCatalog
+import com.reet.ai.ai.PhoneActionCall
+import com.reet.ai.ai.PhoneActionProtocol
 import com.reet.ai.ai.TranscriptionOutcome
 import com.reet.ai.core.AppSettings
 import com.reet.ai.core.AttachmentKind
@@ -19,12 +22,17 @@ import com.reet.ai.core.ModelSpec
 import com.reet.ai.core.Project
 import com.reet.ai.core.Role
 import com.reet.ai.data.ChatRepository
+import com.reet.ai.phone.PermissionHub
+import com.reet.ai.phone.PhoneControlManager
+import com.reet.ai.phone.PhoneExecutionResult
+import com.reet.ai.phone.ReetAccessibilityService
 import com.reet.ai.util.FileIngest
 import com.reet.ai.util.Notifier
 import com.reet.ai.util.ShareUtils
 import com.reet.ai.voice.TtsPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,6 +89,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            app.ensureReetMemoriesSeeded()
             settings = app.settingsRepository.current()
             val transcriptionReady = withContext(Dispatchers.IO) {
                 app.audioTranscriber.isConfigured(settings)
@@ -455,7 +464,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     // -- sending ----------------------------------------------------------
 
-    fun send() {
+    fun send() = sendInternal(speakOverride = false)
+
+    fun sendVoiceCommand(transcript: String) {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) return
+        setDraft(clean)
+        sendInternal(speakOverride = true)
+    }
+
+    private fun sendInternal(speakOverride: Boolean) {
         val snapshot = _state.value
         if (snapshot.isStreaming || requestInFlight) return
         val text = snapshot.draft.trim()
@@ -473,6 +491,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         launchRequest {
+            app.ensureReetMemoriesSeeded()
             settings = app.settingsRepository.current()
             val existingId = snapshot.activeConversationId
             val conversationId: Long
@@ -519,7 +538,49 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     banner = null,
                 )
             }
-            generateReply(conversationId, _state.value.messages, settings)
+
+            // Capture lasting personal / Reet facts mentioned in daily chat.
+            if (settings.autoSaveMemories && text.isNotBlank()) {
+                captureUserMemories(text, settings)
+            }
+
+            // Fast direct device execution when user gives an unambiguous phone command.
+            val directAction = if (settings.phoneControlEnabled && settings.autoExecuteActions && snapshot.pendingAttachments.isEmpty()) {
+                PhoneActionProtocol.matchDirectCommand(text)
+            } else {
+                null
+            }
+            if (directAction != null) {
+                handleDirectPhoneCommand(conversationId, directAction, settings, speakOverride)
+                return@launchRequest
+            }
+
+            generateReply(conversationId, _state.value.messages, settings, speakOverride)
+        }
+    }
+
+    private suspend fun handleDirectPhoneCommand(
+        conversationId: Long,
+        action: PhoneActionCall,
+        currentSettings: AppSettings,
+        speakOverride: Boolean,
+    ) {
+        val result = PhoneControlManager.execute(app, action, currentSettings)
+        val prefix = if (result.ok) "✓ " else "⚠ "
+        val replyText = prefix + result.message
+        val label = if (currentSettings.reetPersonaEnabled) "Reet · Phone Control" else "Phone Control"
+        val msg = Message(
+            conversationId = conversationId,
+            role = Role.ASSISTANT,
+            content = replyText,
+            modelLabel = label,
+            isError = !result.ok,
+        )
+        val msgId = withContext(Dispatchers.IO) { app.chatRepository.addMessage(msg) }
+        _state.update { it.copy(messages = it.messages + msg.copy(id = msgId)) }
+        refreshConversations()
+        if (currentSettings.autoPlayResponses || speakOverride) {
+            speakText(result.message, currentSettings)
         }
     }
 
@@ -535,7 +596,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun generateReply(conversationId: Long, history: List<Message>, currentSettings: AppSettings) {
+    private fun generateReply(
+        conversationId: Long,
+        history: List<Message>,
+        currentSettings: AppSettings,
+        speakOverride: Boolean = false,
+    ) {
         streamingJob = viewModelScope.launch {
             val placeholder = Message(conversationId = conversationId, role = Role.ASSISTANT, content = "")
             val placeholderId = withContext(Dispatchers.IO) { app.chatRepository.addMessage(placeholder) }
@@ -547,7 +613,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val turns = buildTurns(history)
+            val baseTurns = buildTurns(history)
             val assistant = _state.value.activeAssistantId?.let { id ->
                 withContext(Dispatchers.IO) { app.assistantRepository.get(id) }
             }
@@ -557,44 +623,143 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val projectFiles = project?.let {
                 withContext(Dispatchers.IO) { app.projectRepository.files(it.id) }
             }.orEmpty()
+            val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            val perms = PermissionHub.snapshot(app)
+            val permsSummary =
+                "Accessibility=${if (perms.accessibilityOn) "ON" else "OFF"}, " +
+                    "DeviceAdmin=${if (perms.deviceAdminOn) "ON" else "OFF"}, " +
+                    "WriteSettings=${if (perms.writeSettingsGranted) "ON" else "OFF"}, " +
+                    "Contacts=${if (perms.contactsGranted) "ON" else "OFF"}"
 
-            val buffer = StringBuilder()
-            var lastFlush = 0L
-            val result = app.chatEngine.reply(
-                turns = turns,
-                assistant = assistant,
-                settings = currentSettings,
-                project = project,
-                projectFiles = projectFiles,
-            ) { chunk ->
-                buffer.append(chunk)
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastFlush >= 60L) {
-                    lastFlush = now
-                    val snapshot = buffer.toString()
-                    _state.update { current ->
-                        current.copy(
-                            messages = current.messages.map {
-                                if (it.id == placeholderId) it.copy(content = snapshot) else it
-                            },
-                        )
+            val workingTurns = baseTurns.toMutableList()
+            val allActionOutcomes = mutableListOf<PhoneExecutionResult>()
+            val savedMemoryFacts = mutableListOf<String>()
+            val maxRounds = if (currentSettings.phoneControlEnabled && currentSettings.multiStepAgent) {
+                currentSettings.phoneAgentMaxSteps.coerceIn(1, 10)
+            } else {
+                1
+            }
+
+            var finalResult: com.reet.ai.ai.ChatEngine.Result? = null
+            var latestVisibleText = ""
+
+            for (stepIndex in 0 until maxRounds) {
+                val screenSnapshot = if (stepIndex > 0 && ReetAccessibilityService.isEnabled()) {
+                    ReetAccessibilityService.readCurrentScreen()
+                } else {
+                    ""
+                }
+
+                val buffer = StringBuilder()
+                var lastFlush = 0L
+                val result = app.chatEngine.reply(
+                    turns = workingTurns,
+                    assistant = assistant,
+                    settings = currentSettings,
+                    project = project,
+                    projectFiles = projectFiles,
+                    memories = memories,
+                    phonePermissionsSummary = permsSummary,
+                    screenContext = screenSnapshot,
+                ) { chunk ->
+                    buffer.append(chunk)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastFlush >= 60L) {
+                        lastFlush = now
+                        val cleanPreview = PhoneActionProtocol.stripControlTagsForDisplay(buffer.toString())
+                        _state.update { current ->
+                            current.copy(
+                                messages = current.messages.map {
+                                    if (it.id == placeholderId) it.copy(content = cleanPreview) else it
+                                },
+                            )
+                        }
                     }
                 }
+                finalResult = result
+                if (!result.ok) break
+
+                val (noMemText, aiMemories) = MemoryEngine.extractAiMemoryTags(result.text)
+                if (currentSettings.autoSaveMemories && aiMemories.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        aiMemories.forEach { fact ->
+                            app.memoryRepository.saveFact(fact = fact, source = "ai")
+                        }
+                    }
+                    savedMemoryFacts.addAll(aiMemories)
+                }
+
+                val (cleanVisible, actionCalls) = PhoneActionProtocol.extractActionTags(noMemText)
+                latestVisibleText = cleanVisible
+
+                val canExecute = currentSettings.phoneControlEnabled &&
+                    currentSettings.allowAiPhoneActions &&
+                    currentSettings.autoExecuteActions &&
+                    actionCalls.isNotEmpty()
+                if (!canExecute) break
+
+                val roundOutcomes = mutableListOf<PhoneExecutionResult>()
+                for (call in actionCalls) {
+                    val outcome = PhoneControlManager.execute(app, call, currentSettings)
+                    roundOutcomes.add(outcome)
+                    allActionOutcomes.add(outcome)
+                    if (outcome.needsObservation) delay(450L)
+                }
+
+                val needsFollowUp = currentSettings.multiStepAgent &&
+                    stepIndex + 1 < maxRounds &&
+                    roundOutcomes.any { it.ok && it.tool in setOf("read_screen", "list_apps", "wait") }
+                if (!needsFollowUp) break
+
+                workingTurns.add(ChatTurn(role = "assistant", text = cleanVisible.ifBlank { "Checking device..." }))
+                val feedback = buildString {
+                    appendLine("Device tool execution output:")
+                    roundOutcomes.forEach { r -> appendLine("- ${r.tool}: ${r.message}") }
+                    if (ReetAccessibilityService.isEnabled()) {
+                        appendLine("\nUpdated screen:")
+                        appendLine(ReetAccessibilityService.readCurrentScreen())
+                    }
+                    appendLine("Continue with the next action tag if more steps remain, otherwise give a concise final confirmation.")
+                }
+                workingTurns.add(ChatTurn(role = "user", text = feedback))
             }
 
-            val withSources = if (result.ok && result.sources.isNotEmpty()) {
-                appendSources(result.text, result.sources)
-            } else {
-                result.text
+            if (savedMemoryFacts.isNotEmpty() && currentSettings.cloudSyncEnabled) {
+                syncMemoriesInBackground(currentSettings)
             }
-            val finalText = if (result.ok) withSources else result.error.ifBlank { "Something went wrong." }
+
+            val resolvedResult = finalResult
+            val assembledBody = buildString {
+                if (resolvedResult?.ok == true) {
+                    val withSources = if (resolvedResult.sources.isNotEmpty()) {
+                        appendSources(latestVisibleText, resolvedResult.sources)
+                    } else {
+                        latestVisibleText
+                    }
+                    append(withSources)
+                    if (allActionOutcomes.isNotEmpty()) {
+                        if (isNotBlank()) append("\n\n")
+                        append(formatActionFooter(allActionOutcomes))
+                    }
+                    if (savedMemoryFacts.isNotEmpty()) {
+                        if (isNotBlank()) append("\n\n")
+                        append("_Saved to memory: ${savedMemoryFacts.joinToString("; ")}_")
+                    }
+                } else {
+                    append(resolvedResult?.error?.ifBlank { null } ?: "Something went wrong.")
+                }
+            }.ifBlank { "Done." }
+
+            val ok = resolvedResult?.ok == true
+            val modelLabel = resolvedResult?.modelLabel.orEmpty()
+            val searchNote = resolvedResult?.searchNote.orEmpty()
 
             withContext(Dispatchers.IO) {
                 app.chatRepository.updateMessageResult(
                     placeholderId,
-                    finalText,
-                    result.modelLabel,
-                    !result.ok,
+                    assembledBody,
+                    modelLabel,
+                    !ok,
                 )
             }
             _state.update { current ->
@@ -602,9 +767,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     messages = current.messages.map {
                         if (it.id == placeholderId) {
                             it.copy(
-                                content = finalText,
-                                modelLabel = result.modelLabel,
-                                isError = !result.ok,
+                                content = assembledBody,
+                                modelLabel = modelLabel,
+                                isError = !ok,
                             )
                         } else {
                             it
@@ -612,7 +777,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     isStreaming = false,
                     streamingMessageId = null,
-                    banner = result.searchNote.ifBlank { null } ?: current.banner,
+                    banner = searchNote.ifBlank { null } ?: current.banner,
                 )
             }
 
@@ -627,19 +792,52 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            if (result.ok && currentSettings.notificationsEnabled) {
+            val spokenSummary = latestVisibleText.ifBlank {
+                allActionOutcomes.lastOrNull()?.message.orEmpty()
+            }
+            if (ok && currentSettings.notificationsEnabled) {
                 Notifier.replyReady(
                     app,
                     _state.value.activeTitle.ifBlank { "Reet AI" },
-                    result.text,
+                    spokenSummary,
                 )
             }
 
-            if (result.ok && currentSettings.autoPlayResponses) {
-                speakText(result.text, currentSettings)
+            if (ok && (currentSettings.autoPlayResponses || speakOverride)) {
+                speakText(spokenSummary, currentSettings)
             }
         }
     }
+
+    private suspend fun captureUserMemories(userText: String, currentSettings: AppSettings) {
+        val extracted = MemoryEngine.extractMemories(userText)
+        if (extracted.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            extracted.forEach { (fact, category) ->
+                app.memoryRepository.saveFact(fact = fact, category = category, source = "auto")
+            }
+        }
+        if (currentSettings.cloudSyncEnabled) {
+            syncMemoriesInBackground(currentSettings)
+        }
+    }
+
+    private fun syncMemoriesInBackground(currentSettings: AppSettings) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.cloudMemorySync.syncMemories(currentSettings)
+                app.settingsRepository.update { it.copy(lastCloudSyncAt = System.currentTimeMillis()) }
+            }
+        }
+    }
+
+    private fun formatActionFooter(outcomes: List<PhoneExecutionResult>): String = buildString {
+        append("**Phone Actions**\n")
+        outcomes.forEach { outcome ->
+            val mark = if (outcome.ok) "✓" else "⚠"
+            append("- $mark `${outcome.tool}`: ${outcome.message}\n")
+        }
+    }.trimEnd()
 
     fun stop() {
         val streamingId = _state.value.streamingMessageId

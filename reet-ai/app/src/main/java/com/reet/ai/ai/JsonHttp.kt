@@ -6,7 +6,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Small non-streaming JSON/HTTP helper used by search and image generation. */
+/** Small non-streaming JSON/HTTP helper used by search, image generation, and cloud sync. */
 internal object JsonHttp {
 
     data class Response(val code: Int, val body: String) {
@@ -15,40 +15,53 @@ internal object JsonHttp {
 
     suspend fun post(
         url: String,
-        headers: Map<String, String>,
+        headers: Map<String, String> = emptyMap(),
         body: String,
         timeoutMs: Int = 120_000,
-    ): Response = withContext(Dispatchers.IO) {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = timeoutMs
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "application/json")
-            headers.forEach { (key, value) -> setRequestProperty(key, value) }
-        }
-        try {
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            readResponse(connection)
-        } finally {
-            connection.disconnect()
-        }
-    }
+    ): Response = request("POST", url, headers, body, timeoutMs)
+
+    suspend fun patch(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String,
+        timeoutMs: Int = 60_000,
+    ): Response = request("PATCH", url, headers, body, timeoutMs)
+
+    suspend fun put(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String,
+        timeoutMs: Int = 60_000,
+    ): Response = request("PUT", url, headers, body, timeoutMs)
 
     suspend fun get(
         url: String,
-        headers: Map<String, String>,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 60_000,
+    ): Response = request("GET", url, headers, null, timeoutMs)
+
+    suspend fun request(
+        method: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String? = null,
         timeoutMs: Int = 60_000,
     ): Response = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = method
             connectTimeout = 20_000
             readTimeout = timeoutMs
             setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
             headers.forEach { (key, value) -> setRequestProperty(key, value) }
         }
         try {
+            if (body != null) {
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
             readResponse(connection)
         } finally {
             connection.disconnect()

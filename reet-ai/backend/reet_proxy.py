@@ -44,12 +44,14 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Iterable
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -104,6 +106,7 @@ class ProxyConfig:
                 token = os.environ.get(env_name, "")
         self.client_token = token.strip()
         self.rate_limit = int(raw.get("rate_limit_per_minute", 60))
+        self.memory_file = str(raw.get("memory_file") or os.path.join(os.path.dirname(__file__), "reet_memories.json"))
 
     def find(self, provider_id: str, provider_type: str) -> Provider | None:
         if provider_id:
@@ -122,6 +125,74 @@ class ProxyConfig:
             if normalized in OPENAI_TYPES and provider.type in OPENAI_TYPES:
                 return provider
         return None
+
+
+class MemoryStore:
+    """Persistent thread-safe JSON store for /v1/memories cloud sync."""
+
+    def __init__(self, file_path: str) -> None:
+        self.file_path = Path(file_path)
+        self._lock = threading.Lock()
+        self._items: dict[str, dict[str, Any]] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.file_path.exists():
+            return
+        try:
+            data = json.loads(self.file_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict) and item.get("doc_id") and item.get("fact"):
+                        self._items[str(item["doc_id"])] = dict(item)
+        except Exception:  # noqa: BLE001
+            self._items = {}
+
+    def _save(self) -> None:
+        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.file_path.with_suffix(".tmp")
+        ordered = sorted(self._items.values(), key=lambda entry: int(entry.get("updated_at") or 0), reverse=True)
+        tmp.write_text(json.dumps(ordered, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.file_path)
+
+    def list_all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return sorted(self._items.values(), key=lambda entry: int(entry.get("updated_at") or 0), reverse=True)
+
+    def upsert_many(self, items: list[dict[str, Any]]) -> int:
+        saved = 0
+        with self._lock:
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                doc_id = str(raw.get("doc_id") or "").strip()
+                fact = str(raw.get("fact") or "").strip()
+                if not doc_id or not fact:
+                    continue
+                existing = self._items.get(doc_id)
+                updated_at = int(raw.get("updated_at") or int(time.time() * 1000))
+                if existing and int(existing.get("updated_at") or 0) > updated_at:
+                    continue
+                self._items[doc_id] = {
+                    "doc_id": doc_id,
+                    "fact": fact[:500],
+                    "category": str(raw.get("category") or "general")[:64],
+                    "keywords": str(raw.get("keywords") or "")[:500],
+                    "source": str(raw.get("source") or "cloud")[:32],
+                    "created_at": int(raw.get("created_at") or updated_at),
+                    "updated_at": updated_at,
+                }
+                saved += 1
+            self._save()
+        return saved
+
+    def delete(self, doc_id: str) -> bool:
+        with self._lock:
+            removed = self._items.pop(doc_id, None)
+            if removed is not None:
+                self._save()
+                return True
+            return False
 
 
 def load_config(path: str) -> ProxyConfig:
@@ -375,6 +446,7 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
     # Injected by make_server.
     config: ProxyConfig
     limiter: RateLimiter
+    memory_store: MemoryStore
 
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write("[reet-proxy] %s - %s\n" % (self.address_string(), fmt % args))
@@ -428,7 +500,8 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
     # -- Routes -----------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802 (http.server API)
-        if self.path.split("?")[0] in {"/health", "/v1/health"}:
+        path = self.path.split("?")[0].rstrip("/")
+        if path in {"/health", "/v1/health"}:
             self.send_json(
                 200,
                 {
@@ -441,10 +514,47 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path in {"/v1/memories", "/memories"}:
+            if not self.require_auth():
+                return
+            self.send_json(200, {"ok": True, "memories": self.memory_store.list_all()})
+            return
+        self.send_error_json(404, "Unknown route.", "not_found")
+
+    def do_DELETE(self) -> None:  # noqa: N802 (http.server API)
+        path = self.path.split("?")[0].rstrip("/")
+        if path.startswith("/v1/memories/") or path.startswith("/memories/"):
+            if not self.require_auth():
+                return
+            doc_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+            deleted = self.memory_store.delete(doc_id)
+            if deleted:
+                self.send_json(200, {"ok": True, "deleted": doc_id})
+            else:
+                self.send_error_json(404, "Memory not found.", "not_found")
+            return
         self.send_error_json(404, "Unknown route.", "not_found")
 
     def do_POST(self) -> None:  # noqa: N802 (http.server API)
         path = self.path.split("?")[0].rstrip("/")
+        if path in {"/v1/memories", "/memories"}:
+            if not self.require_auth():
+                return
+            raw = self.read_body()
+            if raw is None:
+                return
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.send_error_json(400, "Request body must be valid JSON.")
+                return
+            items = body.get("memories") if isinstance(body, dict) else None
+            if not isinstance(items, list):
+                self.send_error_json(400, "`memories` must be a JSON array.")
+                return
+            saved = self.memory_store.upsert_many(items)
+            self.send_json(200, {"ok": True, "saved": saved, "memories": self.memory_store.list_all()})
+            return
         if path not in {"/v1/chat/completions", "/chat/completions"}:
             self.send_error_json(404, "Unknown route.", "not_found")
             return
@@ -687,7 +797,11 @@ def make_server(
     handler = type(
         "ConfiguredReetProxyHandler",
         (ReetProxyHandler,),
-        {"config": config, "limiter": RateLimiter(config.rate_limit)},
+        {
+            "config": config,
+            "limiter": RateLimiter(config.rate_limit),
+            "memory_store": MemoryStore(config.memory_file),
+        },
     )
     return ThreadingHTTPServer((host, port), handler)
 

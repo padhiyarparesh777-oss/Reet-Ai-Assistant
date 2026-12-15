@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,12 +122,21 @@ fun VoiceModeScreen(
         if (granted) startListening() else error = "Microphone permission is required for voice input."
     }
 
+    val latestAutoExecute by rememberUpdatedState(settings.voiceAutoExecute)
+
     DisposableEffect(speech) {
         speech.onListeningChanged = { listening = it }
         speech.onPartial = { partial = it }
-        speech.onFinal = {
-            transcript = it
-            partial = ""
+        speech.onFinal = { finalText ->
+            if (latestAutoExecute && !chatViewModel.state.value.isStreaming && finalText.isNotBlank()) {
+                speech.stop()
+                chatViewModel.sendVoiceCommand(finalText)
+                transcript = ""
+                partial = ""
+            } else {
+                transcript = finalText
+                partial = ""
+            }
         }
         speech.onError = {
             error = it
@@ -252,8 +262,7 @@ fun VoiceModeScreen(
                                         val text = transcript.trim()
                                         if (text.isNotEmpty()) {
                                             speech.stop()
-                                            chatViewModel.setDraft(text)
-                                            chatViewModel.send()
+                                            chatViewModel.sendVoiceCommand(text)
                                             transcript = ""
                                             partial = ""
                                         }

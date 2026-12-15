@@ -232,6 +232,47 @@ data class AppSettings(
     val activeModelKey: String = "",
     val fallbackModelKey: String = "",
     val onboardingDone: Boolean = false,
+    // Special Features: Phone Control & Automation
+    val phoneControlEnabled: Boolean = true,
+    val autoExecuteActions: Boolean = true,
+    val youtubeAutoPlay: Boolean = true,
+    val voiceAutoExecute: Boolean = true,
+    val allowAiPhoneActions: Boolean = true,
+    val multiStepAgent: Boolean = true,
+    val phoneAgentMaxSteps: Int = 6,
+    // Special Features: Reet Companion Persona & Permanent Cloud Memory
+    val reetPersonaEnabled: Boolean = true,
+    val autoSaveMemories: Boolean = true,
+    val reetBackstorySeeded: Boolean = false,
+    val cloudSyncEnabled: Boolean = false,
+    val firebaseProjectId: String = "",
+    val firebaseAppId: String = "",
+    val firebaseDbUrl: String = "",
+    val firebaseUserEmail: String = "",
+    val firebaseUserId: String = "",
+    val lastCloudSyncAt: Long = 0L,
+)
+
+// ---------------------------------------------------------------------------
+// Long-term memory & cloud sync
+// ---------------------------------------------------------------------------
+
+data class MemoryItem(
+    val id: Long = 0L,
+    val docId: String,
+    val fact: String,
+    val category: String = "general",
+    val keywords: String = "",
+    val source: String = "auto",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val synced: Boolean = false,
+)
+
+data class MemorySyncSummary(
+    val pushed: Int = 0,
+    val pulled: Int = 0,
+    val providerLabel: String = "",
 )
 
 // ---------------------------------------------------------------------------

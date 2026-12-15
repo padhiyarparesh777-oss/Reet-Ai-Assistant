@@ -1,9 +1,11 @@
 package com.reet.ai.data
 
+import com.reet.ai.ai.MemoryEngine
 import com.reet.ai.core.Assistant
 import com.reet.ai.core.Conversation
 import com.reet.ai.core.LibraryItem
 import com.reet.ai.core.LibraryKind
+import com.reet.ai.core.MemoryItem
 import com.reet.ai.core.Message
 import com.reet.ai.core.Project
 import com.reet.ai.core.ProjectFile
@@ -275,4 +277,47 @@ class UsageRepository(private val db: ReetDatabase) {
         db.recordUsage(modelKey, tokensIn, tokensOut)
 
     fun summary(): UsageSummary = db.usageSummary()
+}
+
+/** Permanent on-device & cloud-syncable memories for Reet persona and daily facts. */
+class MemoryRepository(private val db: ReetDatabase) {
+
+    fun list(): List<MemoryItem> = db.listMemories()
+
+    fun saveFact(
+        fact: String,
+        category: String = MemoryEngine.inferCategory(fact),
+        source: String = "manual",
+        synced: Boolean = false,
+    ): MemoryItem {
+        val clean = fact.trim().take(400)
+        val docId = MemoryEngine.stableDocId(clean)
+        val now = System.currentTimeMillis()
+        val item = MemoryItem(
+            docId = docId,
+            fact = clean,
+            category = category.ifBlank { MemoryEngine.inferCategory(clean) },
+            keywords = MemoryEngine.extractKeywords(clean),
+            source = source,
+            createdAt = now,
+            updatedAt = now,
+            synced = synced,
+        )
+        val rowId = db.upsertMemory(item)
+        return item.copy(id = rowId)
+    }
+
+    fun upsertRemote(item: MemoryItem): Long = db.upsertMemory(item.copy(synced = true))
+
+    fun seedDefaultReetFacts() {
+        MemoryEngine.DEFAULT_REET_FACTS.forEach { preset ->
+            saveFact(fact = preset.fact, category = preset.category, source = "preset", synced = false)
+        }
+    }
+
+    fun delete(id: Long) = db.deleteMemory(id)
+
+    fun markSynced(docIds: Collection<String>) = db.markMemoriesSynced(docIds)
+
+    fun clearAll() = db.clearMemories()
 }

@@ -13,7 +13,9 @@ required.
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -153,11 +155,22 @@ class FakeUpstream:
 # Proxy test harness
 # ---------------------------------------------------------------------------
 
-def make_config(upstream_port: int, *, token: str = "", rate_limit: int = 60) -> proxy.ProxyConfig:
+def make_config(
+    upstream_port: int,
+    *,
+    token: str = "",
+    rate_limit: int = 60,
+    memory_file: str = "",
+) -> proxy.ProxyConfig:
+    if not memory_file:
+        fd, memory_file = tempfile.mkstemp(prefix="reet_mem_test_", suffix=".json")
+        os.close(fd)
+        os.unlink(memory_file)
     return proxy.ProxyConfig(
         {
             "client_token": token,
             "rate_limit_per_minute": rate_limit,
+            "memory_file": memory_file,
             "providers": {
                 "openai-main": {
                     "type": "openai",
@@ -216,16 +229,29 @@ class ProxyHarness:
         token: str = "",
         timeout: float = 10,
     ) -> tuple[int, str]:
+        return self.request("POST", "/v1/chat/completions", body, provider=provider, token=token, timeout=timeout)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        provider: str = "",
+        token: str = "",
+        timeout: float = 10,
+    ) -> tuple[int, str]:
         headers = {"Content-Type": "application/json"}
         if provider:
             headers["X-Reet-Provider"] = provider
         if token:
             headers["Authorization"] = f"Bearer {token}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(
-            self.url("/v1/chat/completions"),
-            data=json.dumps(body).encode("utf-8"),
+            self.url(path),
+            data=data,
             headers=headers,
-            method="POST",
+            method=method,
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -428,6 +454,38 @@ class ProxyHttpTests(unittest.TestCase):
         status, text = self.proxy.post({"model": "x", "messages": []}, provider="openai")
         self.assertEqual(status, 400)
         self.assertIn("messages", text)
+
+    def test_memories_roundtrip_and_delete(self) -> None:
+        status, text = self.proxy.request(
+            "POST",
+            "/v1/memories",
+            {
+                "memories": [
+                    {
+                        "doc_id": "mem_reet_1",
+                        "fact": "Reet lives in Vadodara near junction",
+                        "category": "reet",
+                        "keywords": "reet vadodara junction",
+                        "source": "manual",
+                        "created_at": 1000,
+                        "updated_at": 2000,
+                    }
+                ]
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(text)["saved"], 1)
+
+        status, text = self.proxy.request("GET", "/v1/memories")
+        self.assertEqual(status, 200)
+        memories = json.loads(text)["memories"]
+        self.assertEqual(len(memories), 1)
+        self.assertEqual(memories[0]["doc_id"], "mem_reet_1")
+
+        status, _ = self.proxy.request("DELETE", "/v1/memories/mem_reet_1")
+        self.assertEqual(status, 200)
+        status, text = self.proxy.request("GET", "/v1/memories")
+        self.assertEqual(json.loads(text)["memories"], [])
 
 
 class AuthAndLimitTests(unittest.TestCase):

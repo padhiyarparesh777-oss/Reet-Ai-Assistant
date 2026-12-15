@@ -4,14 +4,18 @@ import com.reet.ai.ai.AnthropicProvider
 import com.reet.ai.ai.AudioTranscriber
 import com.reet.ai.ai.GeminiProvider
 import com.reet.ai.ai.HttpSse
+import com.reet.ai.ai.MemoryEngine
 import com.reet.ai.ai.ModelCatalog
 import com.reet.ai.ai.OpenAiCompatibleProvider
+import com.reet.ai.ai.PhoneActionProtocol
 import com.reet.ai.ai.ProviderFactory
 import com.reet.ai.ai.ProxyConfig
 import com.reet.ai.ai.parseDataUri
+import com.reet.ai.cloud.FirebaseConfigParser
 import com.reet.ai.core.AttachmentKind
 import com.reet.ai.core.Conversation
 import com.reet.ai.core.DateBucket
+import com.reet.ai.core.MemoryItem
 import com.reet.ai.core.Project
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
@@ -236,5 +240,93 @@ class ReetUnitTests {
             projectId = project.id,
         )
         assertEquals(7L, chat.projectId)
+    }
+
+    @Test
+    fun directPhoneCommandMatchingAndActionTagParsingWork() {
+        val ytHindi = PhoneActionProtocol.matchDirectCommand("YouTube pe Kesariya song play karo")
+        assertEquals("play_youtube", ytHindi?.tool)
+        assertEquals("Kesariya", ytHindi?.args?.get("query"))
+
+        val ytEnglish = PhoneActionProtocol.matchDirectCommand("play Believer on YouTube without asking")
+        assertEquals("play_youtube", ytEnglish?.tool)
+        assertEquals("Believer", ytEnglish?.args?.get("query"))
+
+        val openInsta = PhoneActionProtocol.matchDirectCommand("Instagram open karo")
+        assertEquals("open_app", openInsta?.tool)
+        assertEquals("Instagram", openInsta?.args?.get("app"))
+
+        val closeApp = PhoneActionProtocol.matchDirectCommand("close Instagram app")
+        assertEquals("close_app", closeApp?.tool)
+        assertEquals("Instagram", closeApp?.args?.get("app"))
+
+        val lockCmd = PhoneActionProtocol.matchDirectCommand("phone lock karo")
+        assertEquals("lock_device", lockCmd?.tool)
+
+        val tapCmd = PhoneActionProtocol.matchDirectCommand("Subscribe pe touch karo")
+        assertEquals("tap_text", tapCmd?.tool)
+        assertEquals("Subscribe", tapCmd?.args?.get("text"))
+
+        val typeSend = PhoneActionProtocol.matchDirectCommand("type Good morning and send")
+        assertEquals("type_text", typeSend?.tool)
+        assertEquals("Good morning", typeSend?.args?.get("text"))
+        assertEquals("true", typeSend?.args?.get("submit"))
+
+        // Conversational questions about Reet must NEVER be hijacked as device commands.
+        assertNull(PhoneActionProtocol.matchDirectCommand("Reet ka birthday kab hai?"))
+        assertNull(PhoneActionProtocol.matchDirectCommand("Reet kaha rehti hai batao"))
+
+        val rawReply = "Haan jaan, abhi play kar rahi hoon! " +
+            "[[REET_ACTION: {\"tool\": \"play_youtube\", \"args\": {\"query\": \"Raataan Lambiyan\", \"auto\": true}}]]" +
+            "\n[[REET_MEMORY: User loves listening to Raataan Lambiyan.]]"
+        val (noMem, memFacts) = MemoryEngine.extractAiMemoryTags(rawReply)
+        assertEquals(listOf("User loves listening to Raataan Lambiyan."), memFacts)
+        val (cleanVisible, actions) = PhoneActionProtocol.extractActionTags(noMem)
+        assertEquals("Haan jaan, abhi play kar rahi hoon!", cleanVisible)
+        assertEquals(1, actions.size)
+        assertEquals("play_youtube", actions[0].tool)
+        assertEquals("Raataan Lambiyan", actions[0].args["query"])
+
+        assertEquals(
+            "Opening now...",
+            PhoneActionProtocol.stripControlTagsForDisplay("Opening now...\n[[REET_ACTION: {\"tool\":"),
+        )
+    }
+
+    @Test
+    fun memoryEngineDefaultsAndFirebaseConfigParserWork() {
+        val factsText = MemoryEngine.DEFAULT_REET_FACTS.joinToString("\n") { it.fact }
+        assertTrue(factsText.contains("27/08/2026"))
+        assertTrue(factsText.contains("Bhartiben"))
+        assertTrue(factsText.contains("Vadodara"))
+        assertTrue(factsText.contains("16/08/2008"))
+        assertTrue(factsText.contains("3 times"))
+        assertTrue(factsText.contains("6 years"))
+
+        val extracted = MemoryEngine.extractMemories("Yaad rakhna Reet ko cold coffee bahut pasand hai")
+        assertTrue(extracted.any { it.first.contains("cold coffee") })
+        assertTrue(MemoryEngine.extractMemories("Reet ka birthday kab hai?").isEmpty())
+
+        val items = listOf(
+            MemoryItem(id = 1L, docId = "m1", fact = "Likes coffee", category = "preference", keywords = "coffee"),
+            MemoryItem(id = 2L, docId = "m2", fact = "Reet lives in Vadodara", category = "reet", keywords = "reet vadodara"),
+        )
+        val retrieved = MemoryEngine.retrieveRelevant("coffee", items, limit = 5)
+        assertEquals(2, retrieved.size)
+        assertEquals("m2", retrieved.first().docId)
+
+        val parsed = FirebaseConfigParser.parseJson(
+            """
+            {
+              "project_info": { "project_id": "reet-cloud-123", "firebase_url": "https://reet-cloud-123-default-rtdb.firebaseio.com" },
+              "client": [{ "client_info": { "mobilesdk_app_id": "1:123:android:abc" }, "api_key": [{ "current_key": "AIzaTestKey123" }] }]
+            }
+            """.trimIndent(),
+        )
+        assertEquals("reet-cloud-123", parsed?.projectId)
+        assertEquals("1:123:android:abc", parsed?.appId)
+        assertEquals("AIzaTestKey123", parsed?.apiKey)
+        assertEquals("https://reet-cloud-123-default-rtdb.firebaseio.com", parsed?.databaseUrl)
+        assertNull(FirebaseConfigParser.parseJson("{}"))
     }
 }
