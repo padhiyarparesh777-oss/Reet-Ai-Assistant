@@ -272,6 +272,15 @@ class ReetDatabase(context: Context) :
         writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString()))
     }
 
+    fun updateMessageResult(id: Long, content: String, modelLabel: String, isError: Boolean) {
+        val values = ContentValues().apply {
+            put("content", content)
+            put("model_label", modelLabel)
+            put("is_error", if (isError) 1 else 0)
+        }
+        writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString()))
+    }
+
     fun setMessageFeedback(id: Long, feedback: Int) {
         val values = ContentValues().apply { put("feedback", feedback) }
         writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString()))

@@ -97,3 +97,11 @@ The `android-app/` folder contains the native **Reet AI** Android app (White Liq
 2. Install `Reet-AI-debug.apk` on your Android phone (Android 13+).
 3. Open **Reet AI** → tap **Get Free Gemini API Key**, paste your key, and tap **Activate Reet AI**.
 4. Reet automatically extracts & recalls personal facts into its local SQLite **Memory Bank**, and lets you export `👍` / corrected replies as `.jsonl` for future Colab retraining. In-app `.gguf` inference is not enabled yet; until then replies come from the configured cloud or free open-source backends. **P0 security gates**: API-key paste detection, Shizuku system-action confirmation, workspace tool confirmation prompts, and MCP `tools/call` confirmation badges are active. **Onboarding permissions**: RECORD_AUDIO, CAMERA, POST_NOTIFICATIONS, FOREGROUND_SERVICE, SCHEDULE_EXACT_ALARM, BIND_ACCESSIBILITY_SERVICE — all required for full feature functionality and requested at first use.
+### 5. Standalone Reet AI Compose app (`reet-ai/`)
+
+`reet-ai/` is a separate, original Android app (**package `com.reet.ai`**) with a clean blue design system, ChatGPT-inspired navigation, streaming chat, Markdown, attachments, voice, image generation, web-search citations, a local Library, custom assistants, provider proxy support and encrypted API keys. It installs side by side with the older `android-app/` build.
+
+- **Full setup, feature list and troubleshooting:** [`reet-ai/README.md`](reet-ai/README.md)
+- **Build:** open the `reet-ai/` folder in Android Studio (JDK 17) or run `gradle assembleDebug` with Android SDK 36.
+- **APK from CI:** push to the `reet-ai-build` branch (or run the workflow manually) and download the **`Reet-AI-Compose-APK`** artifact from GitHub Actions.
+- **Keys:** no model is bundled. Connect OpenAI, Gemini, Anthropic, an OpenAI-compatible endpoint or the optional stdlib proxy in `reet-ai/backend/`; unconfigured features show a setup message instead of a simulated reply.

@@ -422,7 +422,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val finalText = if (result.ok) withSources else result.error.ifBlank { "Something went wrong." }
 
             withContext(Dispatchers.IO) {
-                app.chatRepository.updateMessageContent(placeholderId, finalText)
+                app.chatRepository.updateMessageResult(
+                    placeholderId,
+                    finalText,
+                    result.modelLabel,
+                    !result.ok,
+                )
             }
             _state.update { current ->
                 current.copy(
@@ -517,7 +522,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val remaining = snapshot.messages.take(index)
                 withContext(Dispatchers.IO) { app.chatRepository.truncateFrom(conversationId, messageId) }
                 _state.update { it.copy(messages = remaining, isStreaming = false, streamingMessageId = null) }
-                if (remaining.isEmpty()) return@launch
+                if (remaining.isEmpty()) return@launchRequest
                 val current = app.settingsRepository.current()
                 generateReply(conversationId, remaining, current)
             }

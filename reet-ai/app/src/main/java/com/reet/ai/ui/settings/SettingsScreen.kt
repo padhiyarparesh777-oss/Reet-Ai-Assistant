@@ -404,8 +404,14 @@ private fun ProvidersPage(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 12.dp),
         )
+        val proxyActive = state.settings.proxyEnabled && state.settings.proxyUrl.isNotBlank()
         state.providers.forEach { provider ->
-            val connected = provider.hasKey || provider.config.type == ProviderType.CUSTOM
+            val hasUrl = provider.config.baseUrl.isNotBlank()
+            val connected = proxyActive || when (provider.config.type) {
+                ProviderType.CUSTOM -> hasUrl
+                else -> hasUrl && provider.hasKey
+            }
+            val missingLabel = if (!hasUrl) "Needs URL" else "Needs key"
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -428,7 +434,7 @@ private fun ProvidersPage(
                             Spacer(Modifier.width(8.dp))
                             StatusPill(
                                 text = when {
-                                    !connected -> "Needs key"
+                                    !connected -> missingLabel
                                     !provider.config.enabled -> "Disabled"
                                     else -> "Ready"
                                 },

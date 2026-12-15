@@ -81,13 +81,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun saveProvider(config: ProviderConfig, apiKey: String?) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val hasKey = withContext(Dispatchers.IO) {
                 app.providerRepository.save(config)
                 if (!apiKey.isNullOrBlank()) {
                     app.providerRepository.setApiKey(config, apiKey.trim())
                 } else if (apiKey != null && apiKey.isBlank()) {
                     app.providerRepository.setApiKey(config, "")
                 }
+                app.providerRepository.apiKey(config).isNotBlank()
             }
             _state.update { current ->
                 current.copy(
@@ -95,7 +96,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         if (provider.config.id == config.id) {
                             provider.copy(
                                 config = config,
-                                hasKey = app.providerRepository.apiKey(config).isNotBlank(),
+                                hasKey = hasKey,
                                 testResult = null,
                             )
                         } else {

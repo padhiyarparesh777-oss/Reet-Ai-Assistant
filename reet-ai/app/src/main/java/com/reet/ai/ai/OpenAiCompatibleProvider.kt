@@ -43,39 +43,22 @@ class OpenAiCompatibleProvider(
             .put("temperature", request.temperature)
             .put("max_tokens", request.maxTokens)
 
-        val connection = try {
-            HttpSse.openPost(url, headers, body.toString())
-        } catch (error: Exception) {
-            return ProviderReply.Failure("Could not reach $label: ${error.message ?: "network error"}")
-        }
-
         val builder = StringBuilder()
-        val outcome = try {
-            HttpSse.stream(connection) { payload ->
-                val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@stream
-                val choices = json.optJSONArray("choices")
-                if (choices != null && choices.length() > 0) {
-                    val choice = choices.optJSONObject(0)
-                    val delta = choice?.optJSONObject("delta")
-                    val text = delta?.optString("content").orEmpty()
-                    if (text.isNotEmpty()) {
-                        builder.append(text)
-                        onDelta(text)
-                    }
+        val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
+            val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@postAndStream
+            val choices = json.optJSONArray("choices")
+            if (choices != null && choices.length() > 0) {
+                val choice = choices.optJSONObject(0)
+                val delta = choice?.optJSONObject("delta")
+                val text = delta?.nonNullString("content").orEmpty()
+                if (text.isNotEmpty()) {
+                    builder.append(text)
+                    onDelta(text)
                 }
             }
-        } catch (error: Exception) {
-            return ProviderReply.Failure("Stream interrupted: ${error.message ?: "connection lost"}")
-        } finally {
-            connection.disconnect()
         }
 
-        if (outcome.httpCode !in 200..299) {
-            return ProviderReply.Failure(
-                HttpSse.friendlyHttpError(outcome.httpCode, outcome.errorBody),
-                retryable = outcome.httpCode != 401 && outcome.httpCode != 403,
-            )
-        }
+        result.toFailureOrNull("Could not reach $label", "Stream interrupted")?.let { return it }
         val text = builder.toString()
         if (text.isBlank()) {
             return ProviderReply.Failure("$label returned an empty response.")

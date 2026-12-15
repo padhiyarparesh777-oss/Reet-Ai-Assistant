@@ -78,7 +78,7 @@ class ImageGenerator(private val providers: ProviderRepository) {
         val first = root.optJSONArray("data")?.optJSONObject(0)
             ?: return ImageOutcome.Failure("Provider returned no image data.")
 
-        val base64 = first.optString("b64_json")
+        val base64 = first.nonNullString("b64_json")
         if (base64.isNotBlank()) {
             val bytes = runCatching { Base64.decode(base64, Base64.DEFAULT) }.getOrElse {
                 return ImageOutcome.Failure("Could not decode the generated image.")
@@ -86,7 +86,7 @@ class ImageGenerator(private val providers: ProviderRepository) {
             return ImageOutcome.Success(bytes, "image/png")
         }
 
-        val url = first.optString("url")
+        val url = first.nonNullString("url")
         if (url.isBlank()) return ImageOutcome.Failure("Provider returned no image URL.")
         val bytes = runCatching { JsonHttp.getBytes(url) }.getOrElse {
             return ImageOutcome.Failure("Could not download the image: ${it.message ?: "network error"}")

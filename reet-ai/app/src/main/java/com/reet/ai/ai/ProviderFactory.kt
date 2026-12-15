@@ -21,7 +21,7 @@ object ProviderFactory {
                 if (proxy.token.isNotBlank()) put("X-Reet-Client-Token", proxy.token)
             }
             return OpenAiCompatibleProvider(
-                baseUrl = proxy.url.trimEnd('/') + "/v1",
+                baseUrl = proxyBaseUrl(proxy.url),
                 apiKey = proxy.token,
                 extraHeaders = headers,
                 label = "${config.label} (proxy)",
@@ -40,5 +40,10 @@ object ProviderFactory {
             ProviderType.GEMINI -> GeminiProvider(config.baseUrl, apiKey, config.label)
             ProviderType.ANTHROPIC -> AnthropicProvider(config.baseUrl, apiKey, config.label)
         }
+    }
+
+    internal fun proxyBaseUrl(raw: String): String {
+        val root = raw.trim().trimEnd('/').removeSuffix("/v1")
+        return "$root/v1"
     }
 }

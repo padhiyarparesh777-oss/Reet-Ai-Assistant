@@ -188,7 +188,7 @@ reet-ai/
 │   └── ui/                          # theme, chat, sidebar, settings, library, explore,
 │                                    # image, voice, markdown and shared components
 ├── app/src/main/res/                # strings, themes, adaptive icon, FileProvider paths
-├── app/src/test/                    # (empty; unit tests are proxy-side for now)
+├── app/src/test/                    # JVM unit tests (model catalog, titles, ingest, factory, time)
 ├── backend/                         # optional stdlib Python proxy + tests
 └── gradle/libs.versions.toml        # dependency catalog
 ```

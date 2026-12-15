@@ -105,11 +105,11 @@ class WebSearchClient(private val providers: ProviderRepository) {
         val results = mutableListOf<SearchResult>()
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
-            val title = item.optString("title").ifBlank { item.optString("name") }
-            val url = item.optString("url").ifBlank { item.optString("link") }
-            val snippet = item.optString("content")
-                .ifBlank { item.optString("snippet") }
-                .ifBlank { item.optString("description") }
+            val title = item.nonNullString("title").ifBlank { item.nonNullString("name") }
+            val url = item.nonNullString("url").ifBlank { item.nonNullString("link") }
+            val snippet = item.nonNullString("content")
+                .ifBlank { item.nonNullString("snippet") }
+                .ifBlank { item.nonNullString("description") }
             if (url.isBlank()) continue
             results.add(SearchResult(title = title.ifBlank { url }, url = url, snippet = snippet))
             if (results.size >= 5) break

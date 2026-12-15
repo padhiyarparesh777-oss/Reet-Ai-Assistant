@@ -108,6 +108,7 @@ fun VoiceModeScreen(
         if (!speech.isAvailable()) {
             error = "Speech recognition is not available on this device."
         } else {
+            chatViewModel.stopSpeaking()
             error = null
             partial = ""
             speech.start(language)
@@ -183,6 +184,7 @@ fun VoiceModeScreen(
                     text = when {
                         chatState.speaking -> "Reet is speaking"
                         listening -> "Listening…"
+                        chatState.isStreaming -> "Reet is answering…"
                         partial.isNotBlank() -> "Hearing you"
                         transcript.isNotBlank() -> "Ready to send"
                         else -> "Talk to Reet AI"
@@ -204,7 +206,7 @@ fun VoiceModeScreen(
                 )
 
                 Spacer(Modifier.height(16.dp))
-                Waveform(active = listening || chatState.speaking)
+                Waveform(active = listening || chatState.speaking || chatState.isStreaming)
                 Spacer(Modifier.height(16.dp))
 
                 Surface(
@@ -256,6 +258,7 @@ fun VoiceModeScreen(
                                             partial = ""
                                         }
                                     },
+                                    enabled = !chatState.isStreaming,
                                     shape = RoundedCornerShape(12.dp),
                                 ) {
                                     Icon(Icons.Outlined.Send, null, modifier = Modifier.size(16.dp))
@@ -307,7 +310,9 @@ fun VoiceModeScreen(
                 ) {
                     IconButton(
                         onClick = {
+                            speech.stop()
                             chatViewModel.setDraft(transcript.ifBlank { partial })
+                            onBack()
                         },
                         enabled = transcript.isNotBlank() || partial.isNotBlank(),
                         modifier = Modifier.size(44.dp),

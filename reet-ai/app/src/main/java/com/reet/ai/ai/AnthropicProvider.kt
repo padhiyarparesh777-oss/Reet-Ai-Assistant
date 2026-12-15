@@ -60,53 +60,37 @@ class AnthropicProvider(
             body.put("system", request.systemPrompt)
         }
 
-        val connection = try {
-            HttpSse.openPost(url, headers, body.toString())
-        } catch (error: Exception) {
-            return ProviderReply.Failure("Could not reach Anthropic: ${error.message ?: "network error"}")
-        }
-
         val builder = StringBuilder()
         var inputTokens = 0L
         var outputTokens = 0L
-        val outcome = try {
-            HttpSse.stream(connection) { payload ->
-                val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@stream
-                when (json.optString("type")) {
-                    "message_start" -> {
-                        val usage = json.optJSONObject("message")?.optJSONObject("usage")
-                        if (usage != null) inputTokens = usage.optLong("input_tokens", 0L)
-                    }
-                    "content_block_delta" -> {
-                        val text = json.optJSONObject("delta")?.optString("text").orEmpty()
-                        if (text.isNotEmpty()) {
-                            builder.append(text)
-                            onDelta(text)
-                        }
-                    }
-                    "message_delta" -> {
-                        val usage = json.optJSONObject("usage")
-                        if (usage != null) outputTokens = usage.optLong("output_tokens", outputTokens)
-                    }
-                    "error" -> {
-                        val message = json.optJSONObject("error")?.optString("message")
-                            ?: "Anthropic reported an error."
-                        throw IllegalStateException(message)
+        val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
+            val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@postAndStream
+            when (json.nonNullString("type")) {
+                "message_start" -> {
+                    val usage = json.optJSONObject("message")?.optJSONObject("usage")
+                    if (usage != null) inputTokens = usage.optLong("input_tokens", 0L)
+                }
+                "content_block_delta" -> {
+                    val text = json.optJSONObject("delta")?.nonNullString("text").orEmpty()
+                    if (text.isNotEmpty()) {
+                        builder.append(text)
+                        onDelta(text)
                     }
                 }
+                "message_delta" -> {
+                    val usage = json.optJSONObject("usage")
+                    if (usage != null) outputTokens = usage.optLong("output_tokens", outputTokens)
+                }
+                "error" -> {
+                    val message = json.optJSONObject("error")?.nonNullString("message")
+                        ?.ifBlank { "Anthropic reported an error." }
+                        ?: "Anthropic reported an error."
+                    throw IllegalStateException(message)
+                }
             }
-        } catch (error: Exception) {
-            return ProviderReply.Failure("Anthropic stream failed: ${error.message ?: "connection lost"}")
-        } finally {
-            connection.disconnect()
         }
 
-        if (outcome.httpCode !in 200..299) {
-            return ProviderReply.Failure(
-                HttpSse.friendlyHttpError(outcome.httpCode, outcome.errorBody),
-                retryable = outcome.httpCode != 401 && outcome.httpCode != 403,
-            )
-        }
+        result.toFailureOrNull("Could not reach Anthropic", "Anthropic stream failed")?.let { return it }
         val text = builder.toString()
         if (text.isBlank()) return ProviderReply.Failure("Anthropic returned an empty response.")
 
@@ -118,14 +102,5 @@ class AnthropicProvider(
                 output = if (outputTokens > 0) outputTokens else HttpSse.estimateTokens(text),
             ),
         )
-    }
-
-    private fun parseDataUri(dataUri: String): Pair<String, String>? {
-        if (!dataUri.startsWith("data:")) return null
-        val comma = dataUri.indexOf(',')
-        if (comma <= 5) return null
-        val meta = dataUri.substring(5, comma)
-        val mime = meta.substringBefore(';').ifBlank { "image/jpeg" }
-        return mime to dataUri.substring(comma + 1)
     }
 }

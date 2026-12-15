@@ -42,6 +42,9 @@ class ChatRepository(private val db: ReetDatabase) {
 
     fun updateMessageContent(id: Long, content: String) = db.updateMessageContent(id, content)
 
+    fun updateMessageResult(id: Long, content: String, modelLabel: String, isError: Boolean) =
+        db.updateMessageResult(id, content, modelLabel, isError)
+
     fun setFeedback(id: Long, feedback: Int) = db.setMessageFeedback(id, feedback)
 
     fun deleteMessage(id: Long) = db.deleteMessage(id)
