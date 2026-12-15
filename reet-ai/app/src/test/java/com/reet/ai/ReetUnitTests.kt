@@ -16,6 +16,7 @@ import com.reet.ai.core.Project
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
 import com.reet.ai.data.ChatRepository
+import com.reet.ai.data.ProviderRepository
 import com.reet.ai.util.FileIngest
 import com.reet.ai.util.TimeUtils
 import org.junit.Assert.assertEquals
@@ -116,6 +117,17 @@ class ReetUnitTests {
 
         val anthropic = ProviderConfig("anthropic", ProviderType.ANTHROPIC, "Anthropic", "https://example.com", "claude-sonnet-4-5")
         assertTrue(ProviderFactory.create(anthropic, "key", ProxyConfig()) is AnthropicProvider)
+
+        val groq = ProviderConfig("groq", ProviderType.GROQ, "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile")
+        val groqTransport = ProviderFactory.create(groq, "gsk-test", ProxyConfig())
+        assertTrue(groqTransport is OpenAiCompatibleProvider)
+        assertEquals("Groq", groqTransport?.label)
+
+        val groqModels = ModelCatalog.modelsFor(groq)
+        assertTrue(groqModels.any { it.id == "llama-3.3-70b-versatile" })
+        assertTrue(groqModels.any { it.id == "openai/gpt-oss-120b" })
+        assertTrue(groqModels.first { it.id == "meta-llama/llama-4-scout-17b-16e-instruct" }.supportsImages)
+        assertTrue(ProviderRepository.defaults().any { it.id == "groq" && it.type == ProviderType.GROQ })
 
         val proxied = ProviderFactory.create(
             gemini,

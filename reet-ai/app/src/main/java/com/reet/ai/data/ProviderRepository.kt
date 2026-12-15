@@ -16,8 +16,8 @@ class ProviderRepository(
 ) {
 
     fun ensureDefaults() {
-        if (db.listProviders().isNotEmpty()) return
-        defaults().forEach { db.upsertProvider(it) }
+        val existingIds = db.listProviders().mapTo(mutableSetOf()) { it.id }
+        defaults().filterNot { it.id in existingIds }.forEach { db.upsertProvider(it) }
     }
 
     fun list(): List<ProviderConfig> {
@@ -54,6 +54,8 @@ class ProviderRepository(
 
     fun setTranscriptionKey(key: String) = secrets.put(SecretsStore.KEY_TRANSCRIPTION, key)
 
+    fun groqKey(): String = secrets.get(SecretsStore.KEY_GROQ)
+
     fun proxyToken(): String = secrets.get(SecretsStore.KEY_PROXY)
 
     fun setProxyToken(token: String) = secrets.put(SecretsStore.KEY_PROXY, token)
@@ -65,6 +67,7 @@ class ProviderRepository(
         "openai" -> SecretsStore.KEY_OPENAI
         "gemini" -> SecretsStore.KEY_GEMINI
         "anthropic" -> SecretsStore.KEY_ANTHROPIC
+        "groq" -> SecretsStore.KEY_GROQ
         // Each custom endpoint gets its own key slot.
         else -> "provider_key_$providerId"
     }
@@ -91,6 +94,13 @@ class ProviderRepository(
                 label = "Anthropic",
                 baseUrl = "https://api.anthropic.com/v1",
                 model = "claude-sonnet-4-5",
+            ),
+            ProviderConfig(
+                id = "groq",
+                type = ProviderType.GROQ,
+                label = "Groq",
+                baseUrl = "https://api.groq.com/openai/v1",
+                model = "llama-3.3-70b-versatile",
             ),
         )
     }

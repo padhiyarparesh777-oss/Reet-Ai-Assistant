@@ -54,7 +54,8 @@ Open **Sidebar → Settings → AI providers** (or the setup banner on the empty
 | OpenAI | API key. Base URL defaults to `https://api.openai.com/v1`. |
 | Google Gemini | API key. Base URL defaults to `https://generativelanguage.googleapis.com/v1beta`. |
 | Anthropic | API key. Base URL defaults to `https://api.anthropic.com/v1`. |
-| OpenAI-compatible | Base URL of the service + optional key (Groq, OpenRouter, Together, llama.cpp server, vLLM, LM Studio…). |
+| Groq | API key (`gsk_...`). Base URL defaults to `https://api.groq.com/openai/v1` (Llama 3.3 70B, Llama 3.1 8B, GPT-OSS 120B/20B, Llama 4 Scout vision, Qwen 3 32B). |
+| OpenAI-compatible | Base URL of the service + optional key (OpenRouter, Together, llama.cpp server, vLLM, LM Studio…). |
 | Custom endpoint | Any OpenAI-compatible base URL + optional key. |
 
 Every provider row also accepts a free-text **Model id**, so new or self-hosted models work without an app update.
@@ -83,7 +84,7 @@ Then in the app: **Settings → AI providers → Backend proxy**, enter the publ
 `client_token` you set in `providers.json`.
 
 - The app sends `X-Reet-Provider`, `X-Reet-Provider-Id` and, when configured, `X-Reet-Client-Token`.
-- Default provider ids are `openai`, `gemini` and `anthropic`; keep those ids in `providers.json` or use the type fallback.
+- Default provider ids are `openai`, `gemini`, `anthropic` and `groq`; keep those ids in `providers.json` or use the type fallback.
 - The proxy supports OpenAI passthrough, Gemini SSE translation and Anthropic SSE translation, non-stream requests, per-IP rate limiting and `/health`.
 - Terminate TLS at Caddy/nginx/Cloudflare in production and **always set a client token**.
 - Run the proxy tests:

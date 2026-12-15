@@ -30,6 +30,8 @@ class AudioTranscriber(private val providers: ProviderRepository) {
     fun isConfigured(settings: AppSettings): Boolean = when (settings.transcriptionProvider) {
         TranscriptionProviderType.NONE -> false
         TranscriptionProviderType.OPENAI -> providers.transcriptionKey().isNotBlank()
+        TranscriptionProviderType.GROQ ->
+            providers.transcriptionKey().isNotBlank() || providers.groqKey().isNotBlank()
         TranscriptionProviderType.CUSTOM -> settings.transcriptionEndpoint.isNotBlank()
     }
 
@@ -45,6 +47,8 @@ class AudioTranscriber(private val providers: ProviderRepository) {
             )
             TranscriptionProviderType.OPENAI ->
                 settings.transcriptionEndpoint.trim().ifBlank { DEFAULT_OPENAI_ENDPOINT }
+            TranscriptionProviderType.GROQ ->
+                settings.transcriptionEndpoint.trim().ifBlank { DEFAULT_GROQ_ENDPOINT }
             TranscriptionProviderType.CUSTOM -> settings.transcriptionEndpoint.trim()
         }
         if (endpoint.isBlank()) {
@@ -52,10 +56,15 @@ class AudioTranscriber(private val providers: ProviderRepository) {
                 "Custom transcription endpoint is empty. Set it in Settings → Voice.",
             )
         }
-        val key = providers.transcriptionKey()
-        if (provider == TranscriptionProviderType.OPENAI && key.isBlank()) {
+        val key = when (provider) {
+            TranscriptionProviderType.GROQ -> providers.transcriptionKey().ifBlank { providers.groqKey() }
+            else -> providers.transcriptionKey()
+        }
+        if ((provider == TranscriptionProviderType.OPENAI || provider == TranscriptionProviderType.GROQ) &&
+            key.isBlank()
+        ) {
             return@withContext TranscriptionOutcome.NotConfigured(
-                "OpenAI transcription key missing. Add it in Settings → Voice.",
+                "${provider.label} key missing. Add it in Settings → Voice.",
             )
         }
 
@@ -65,7 +74,8 @@ class AudioTranscriber(private val providers: ProviderRepository) {
             return@withContext TranscriptionOutcome.Failure("Audio file exceeds the 25 MB upload limit.")
         }
 
-        val model = settings.transcriptionModel.trim().ifBlank { DEFAULT_MODEL }
+        val defaultModel = if (provider == TranscriptionProviderType.GROQ) DEFAULT_GROQ_MODEL else DEFAULT_MODEL
+        val model = settings.transcriptionModel.trim().ifBlank { defaultModel }
         val boundary = "----ReetBoundary${UUID.randomUUID().toString().replace("-", "")}"
         val payload = buildMultipartBody(
             boundary = boundary,
@@ -148,7 +158,9 @@ class AudioTranscriber(private val providers: ProviderRepository) {
 
     companion object {
         private const val DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
+        private const val DEFAULT_GROQ_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
         private const val DEFAULT_MODEL = "whisper-1"
+        private const val DEFAULT_GROQ_MODEL = "whisper-large-v3-turbo"
         private const val MAX_AUDIO_BYTES = 25 * 1024 * 1024
 
         internal fun sanitizeHeaderValue(value: String): String =

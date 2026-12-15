@@ -30,6 +30,7 @@ object ProviderFactory {
 
         return when (config.type) {
             ProviderType.OPENAI,
+            ProviderType.GROQ,
             ProviderType.OPENAI_COMPATIBLE,
             -> OpenAiCompatibleProvider(config.baseUrl, apiKey, label = config.label)
 

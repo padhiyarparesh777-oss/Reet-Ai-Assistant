@@ -175,6 +175,12 @@ def make_config(upstream_port: int, *, token: str = "", rate_limit: int = 60) ->
                     "base_url": f"http://127.0.0.1:{upstream_port}/anthropic",
                     "api_key": "ant-test",
                 },
+                "groq-main": {
+                    "type": "groq",
+                    "base_url": f"http://127.0.0.1:{upstream_port}/v1",
+                    "api_key": "gsk-test",
+                    "default_model": "llama-3.3-70b-versatile",
+                },
             },
         }
     )
@@ -324,7 +330,7 @@ class ProxyHttpTests(unittest.TestCase):
             payload = json.loads(response.read())
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["service"], "reet-ai-proxy")
-        self.assertEqual(len(payload["providers"]), 3)
+        self.assertEqual(len(payload["providers"]), 4)
 
     def test_unknown_route(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -349,6 +355,19 @@ class ProxyHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(text)
         self.assertEqual(payload["choices"][0]["message"]["content"], "Non-stream hello")
+
+    def test_groq_stream_passthrough(self) -> None:
+        body = {
+            "model": "llama-3.3-70b-versatile",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+        status, text = self.proxy.post(body, provider="GROQ")
+        self.assertEqual(status, 200)
+        self.assertIn("Hello ", text)
+        sent = FakeUpstreamHandler.received[-1]
+        self.assertEqual(sent["body"]["model"], "llama-3.3-70b-versatile")
+        self.assertEqual(sent["headers"].get("authorization"), "Bearer gsk-test")
 
     def test_gemini_stream_is_translated(self) -> None:
         body = {

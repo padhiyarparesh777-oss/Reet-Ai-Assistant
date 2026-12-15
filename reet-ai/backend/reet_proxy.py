@@ -55,7 +55,7 @@ from typing import Any, Iterable
 MAX_BODY_BYTES = 2 * 1024 * 1024
 DEFAULT_TIMEOUT = 180
 
-OPENAI_TYPES = {"openai", "openai_compatible", "custom"}
+OPENAI_TYPES = {"openai", "groq", "openai_compatible", "custom"}
 GEMINI_TYPES = {"gemini", "google"}
 ANTHROPIC_TYPES = {"anthropic", "claude"}
 

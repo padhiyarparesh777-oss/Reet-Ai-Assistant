@@ -539,6 +539,7 @@ private fun ProviderEditorDialog(
                             when (provider.config.type) {
                                 ProviderType.GEMINI -> "https://generativelanguage.googleapis.com/v1beta"
                                 ProviderType.ANTHROPIC -> "https://api.anthropic.com/v1"
+                                ProviderType.GROQ -> "https://api.groq.com/openai/v1"
                                 else -> "https://api.openai.com/v1"
                             },
                         )
@@ -551,7 +552,16 @@ private fun ProviderEditorDialog(
                     value = model,
                     onValueChange = { model = it },
                     label = { Text("Model id") },
-                    placeholder = { Text("e.g. gpt-4o-mini") },
+                    placeholder = {
+                        Text(
+                            when (provider.config.type) {
+                                ProviderType.GROQ -> "e.g. llama-3.3-70b-versatile"
+                                ProviderType.GEMINI -> "e.g. gemini-2.5-flash"
+                                ProviderType.ANTHROPIC -> "e.g. claude-sonnet-4-5"
+                                else -> "e.g. gpt-4o-mini"
+                            },
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -1084,7 +1094,25 @@ private fun VoiceSettingsPage(
                     value = settings.transcriptionProvider.label,
                     options = TranscriptionProviderType.entries.map { it.name to it.label },
                     onSelect = { name ->
-                        onUpdate { it.copy(transcriptionProvider = TranscriptionProviderType.valueOf(name)) }
+                        val picked = TranscriptionProviderType.valueOf(name)
+                        onUpdate {
+                            val nextModel = when (picked) {
+                                TranscriptionProviderType.GROQ ->
+                                    if (it.transcriptionModel.isBlank() || it.transcriptionModel == "whisper-1") {
+                                        "whisper-large-v3-turbo"
+                                    } else {
+                                        it.transcriptionModel
+                                    }
+                                TranscriptionProviderType.OPENAI ->
+                                    if (it.transcriptionModel.isBlank() || it.transcriptionModel == "whisper-large-v3-turbo") {
+                                        "whisper-1"
+                                    } else {
+                                        it.transcriptionModel
+                                    }
+                                else -> it.transcriptionModel
+                            }
+                            it.copy(transcriptionProvider = picked, transcriptionModel = nextModel)
+                        }
                     },
                 )
                 OutlinedTextField(
@@ -1095,10 +1123,10 @@ private fun VoiceSettingsPage(
                     label = { Text("Transcription endpoint") },
                     placeholder = {
                         Text(
-                            if (settings.transcriptionProvider == TranscriptionProviderType.OPENAI) {
-                                "https://api.openai.com/v1/audio/transcriptions"
-                            } else {
-                                "https://your-endpoint.example/v1/audio/transcriptions"
+                            when (settings.transcriptionProvider) {
+                                TranscriptionProviderType.OPENAI -> "https://api.openai.com/v1/audio/transcriptions"
+                                TranscriptionProviderType.GROQ -> "https://api.groq.com/openai/v1/audio/transcriptions"
+                                else -> "https://your-endpoint.example/v1/audio/transcriptions"
                             },
                         )
                     },
@@ -1114,7 +1142,15 @@ private fun VoiceSettingsPage(
                         onUpdate { it.copy(transcriptionModel = value) }
                     },
                     label = { Text("Model id") },
-                    placeholder = { Text("whisper-1") },
+                    placeholder = {
+                        Text(
+                            if (settings.transcriptionProvider == TranscriptionProviderType.GROQ) {
+                                "whisper-large-v3-turbo"
+                            } else {
+                                "whisper-1"
+                            },
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1126,7 +1162,14 @@ private fun VoiceSettingsPage(
                     onValueChange = { transcriptionKey = it },
                     label = { Text("Transcription API key") },
                     placeholder = {
-                        Text(if (transcriptionMasked.isBlank()) "Not set" else "Saved: $transcriptionMasked")
+                        Text(
+                            when {
+                                transcriptionMasked.isNotBlank() -> "Saved: $transcriptionMasked"
+                                settings.transcriptionProvider == TranscriptionProviderType.GROQ ->
+                                    "Optional (falls back to saved Groq key)"
+                                else -> "Not set"
+                            },
+                        )
                     },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),

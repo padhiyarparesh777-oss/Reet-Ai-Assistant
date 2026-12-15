@@ -42,6 +42,15 @@ object ModelCatalog {
         Entry("claude-opus-4-1", "Claude Opus 4.1", "Deepest reasoning", true),
     )
 
+    private val groq = listOf(
+        Entry("llama-3.3-70b-versatile", "Llama 3.3 70B", "Fast flagship open-weights generalist", false),
+        Entry("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Ultra-fast, low latency everyday chat", false),
+        Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", false),
+        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Fast open-weights reasoning", false),
+        Entry("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout", "Fast multimodal vision + text", true),
+        Entry("qwen/qwen3-32b", "Qwen 3 32B", "Strong multilingual & coding", false),
+    )
+
     private val compatible = listOf(
         Entry("qwen/qwen3-32b", "Qwen3 32B", "Open-weights, strong multilingual", false),
         Entry("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B", "Open-weights generalist", false),
@@ -53,6 +62,7 @@ object ModelCatalog {
         ProviderType.OPENAI -> openAi
         ProviderType.GEMINI -> gemini
         ProviderType.ANTHROPIC -> anthropic
+        ProviderType.GROQ -> groq
         ProviderType.OPENAI_COMPATIBLE -> compatible
         ProviderType.CUSTOM -> emptyList()
     }

@@ -90,6 +90,7 @@ class SecretsStore(context: Context) {
         const val KEY_OPENAI = "openai_api_key"
         const val KEY_GEMINI = "gemini_api_key"
         const val KEY_ANTHROPIC = "anthropic_api_key"
+        const val KEY_GROQ = "groq_api_key"
         const val KEY_CUSTOM = "custom_api_key"
         const val KEY_SEARCH = "search_api_key"
         const val KEY_IMAGE = "image_api_key"

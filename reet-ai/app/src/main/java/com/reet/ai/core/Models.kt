@@ -93,6 +93,7 @@ enum class ProviderType(val label: String) {
     OPENAI("OpenAI"),
     GEMINI("Google Gemini"),
     ANTHROPIC("Anthropic"),
+    GROQ("Groq"),
     OPENAI_COMPATIBLE("OpenAI-compatible"),
     CUSTOM("Custom endpoint"),
 }
@@ -173,6 +174,7 @@ data class SearchResult(
 enum class TranscriptionProviderType(val label: String) {
     NONE("Not configured"),
     OPENAI("OpenAI Whisper"),
+    GROQ("Groq Whisper"),
     CUSTOM("Custom endpoint"),
 }
 
