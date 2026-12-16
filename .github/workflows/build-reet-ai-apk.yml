@@ -45,13 +45,13 @@ jobs:
             echo "$REET_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/reet-ai-signing.jks"
             echo "REET_KEYSTORE_PATH=$RUNNER_TEMP/reet-ai-signing.jks" >> "$GITHUB_ENV"
           fi
+          echo "REET_VERSION_CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))" >> "$GITHUB_ENV"
 
       - name: Run unit tests & build debug APK
         env:
           REET_KEYSTORE_PASS: ${{ secrets.REET_KEYSTORE_PASS }}
           REET_KEY_ALIAS: ${{ secrets.REET_KEY_ALIAS }}
           REET_KEY_PASS: ${{ secrets.REET_KEY_PASS }}
-          REET_VERSION_CODE: ${{ 10 + github.run_number }}
           REET_VERSION_NAME: 1.0.${{ github.run_number }}
           REET_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY }}
           REET_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY }}
