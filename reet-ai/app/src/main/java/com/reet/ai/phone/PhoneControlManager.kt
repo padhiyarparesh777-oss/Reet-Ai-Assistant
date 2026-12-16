@@ -2,6 +2,7 @@ package com.reet.ai.phone
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.NotificationManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -178,6 +179,11 @@ object PhoneControlManager {
                     description = args["description"].orEmpty(),
                 )
                 "dial_number" -> openDialer(context, args["phone"].orEmpty())
+                "call_number" -> callNumber(context, args["phone"].orEmpty())
+                "set_dnd" -> setDoNotDisturb(
+                    context = context,
+                    enabled = args["enabled"]?.equals("false", ignoreCase = true) != true,
+                )
                 "compose_sms" -> composeSms(context, args["phone"].orEmpty(), args["message"].orEmpty())
                 "open_whatsapp" -> openWhatsAppChat(context, args["phone"].orEmpty(), args["message"].orEmpty())
                 "find_contact" -> findContact(context, args["name"].orEmpty())
@@ -419,7 +425,8 @@ object PhoneControlManager {
         val action = when {
             key.contains("wifi") || key.contains("wi-fi") -> Settings.Panel.ACTION_WIFI
             key.contains("internet") || key.contains("network") || key.contains("data") -> Settings.Panel.ACTION_INTERNET_CONNECTIVITY
-            key.contains("volume") || key.contains("sound") || key.contains("dnd") -> Settings.Panel.ACTION_VOLUME
+            key.contains("volume") || key.contains("sound") -> Settings.Panel.ACTION_VOLUME
+            key.contains("dnd") || key.contains("disturb") -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
             key.contains("bluetooth") -> Settings.ACTION_BLUETOOTH_SETTINGS
             key.contains("display") || key.contains("bright") -> Settings.ACTION_DISPLAY_SETTINGS
             key.contains("battery") -> Settings.ACTION_BATTERY_SAVER_SETTINGS
@@ -491,6 +498,31 @@ object PhoneControlManager {
         if (clean.isBlank()) return "Specify a phone number to dial."
         startSafeActivity(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
         return "Opened dialer for $clean."
+    }
+
+    fun callNumber(context: Context, phoneNumber: String): String {
+        val clean = phoneNumber.replace(Regex("""[^0-9+*#]"""), "")
+        if (clean.isBlank()) return "Specify a phone number to call."
+        return if (PermissionHub.hasPermission(context, Manifest.permission.CALL_PHONE)) {
+            startSafeActivity(context, Intent(Intent.ACTION_CALL, Uri.parse("tel:$clean")))
+            "Calling $clean directly."
+        } else {
+            startSafeActivity(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
+            "Opened dialer for $clean (grant Phone Call permission for direct call)."
+        }
+    }
+
+    fun setDoNotDisturb(context: Context, enabled: Boolean): String {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.isNotificationPolicyAccessGranted) {
+            runCatching { startSafeActivity(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+            return "Do Not Disturb permission is required. Please enable access for Reet AI."
+        }
+        nm.setInterruptionFilter(
+            if (enabled) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            else NotificationManager.INTERRUPTION_FILTER_ALL,
+        )
+        return if (enabled) "Do Not Disturb turned ON." else "Do Not Disturb turned OFF."
     }
 
     fun composeSms(context: Context, phoneNumber: String, message: String): String {

@@ -47,7 +47,15 @@ class SettingsRepository(context: Context) {
         customInstructions = this[Keys.CUSTOM_INSTRUCTIONS].orEmpty(),
         responseStyle = this[Keys.RESPONSE_STYLE].toEnum(ResponseStyle.BALANCED),
         language = this[Keys.LANGUAGE] ?: "auto",
-        themeMode = this[Keys.THEME_MODE].toEnum(ThemeMode.SYSTEM),
+        themeMode = run {
+            val migrated = this[Keys.BLACK_DEFAULT_MIGRATED] ?: false
+            val stored = this[Keys.THEME_MODE]
+            if (!migrated && stored != ThemeMode.LIGHT.name) {
+                ThemeMode.DARK
+            } else {
+                stored.toEnum(ThemeMode.DARK)
+            }
+        },
         accent = this[Keys.ACCENT].toEnum(AccentColor.BLUE),
         fontScale = (this[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.3f),
         animations = this[Keys.ANIMATIONS] ?: true,
@@ -81,6 +89,7 @@ class SettingsRepository(context: Context) {
         allowAiPhoneActions = this[Keys.ALLOW_AI_ACTIONS] ?: true,
         multiStepAgent = this[Keys.MULTI_STEP_AGENT] ?: true,
         phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
+        floatingPetEnabled = this[Keys.FLOATING_PET] ?: false,
         reetPersonaEnabled = this[Keys.REET_PERSONA] ?: true,
         autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
         reetBackstorySeeded = this[Keys.REET_BACKSTORY_SEEDED] ?: false,
@@ -100,6 +109,7 @@ class SettingsRepository(context: Context) {
         this[Keys.RESPONSE_STYLE] = settings.responseStyle.name
         this[Keys.LANGUAGE] = settings.language
         this[Keys.THEME_MODE] = settings.themeMode.name
+        this[Keys.BLACK_DEFAULT_MIGRATED] = true
         this[Keys.ACCENT] = settings.accent.name
         this[Keys.FONT_SCALE] = settings.fontScale
         this[Keys.ANIMATIONS] = settings.animations
@@ -133,6 +143,7 @@ class SettingsRepository(context: Context) {
         this[Keys.ALLOW_AI_ACTIONS] = settings.allowAiPhoneActions
         this[Keys.MULTI_STEP_AGENT] = settings.multiStepAgent
         this[Keys.PHONE_AGENT_STEPS] = settings.phoneAgentMaxSteps.coerceIn(1, 12)
+        this[Keys.FLOATING_PET] = settings.floatingPetEnabled
         this[Keys.REET_PERSONA] = settings.reetPersonaEnabled
         this[Keys.AUTO_SAVE_MEMORIES] = settings.autoSaveMemories
         this[Keys.REET_BACKSTORY_SEEDED] = settings.reetBackstorySeeded
@@ -155,6 +166,7 @@ class SettingsRepository(context: Context) {
         val RESPONSE_STYLE = stringPreferencesKey("response_style")
         val LANGUAGE = stringPreferencesKey("language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val BLACK_DEFAULT_MIGRATED = booleanPreferencesKey("black_default_migrated")
         val ACCENT = stringPreferencesKey("accent")
         val FONT_SCALE = floatPreferencesKey("font_scale")
         val ANIMATIONS = booleanPreferencesKey("animations")
@@ -188,6 +200,7 @@ class SettingsRepository(context: Context) {
         val ALLOW_AI_ACTIONS = booleanPreferencesKey("allow_ai_phone_actions")
         val MULTI_STEP_AGENT = booleanPreferencesKey("multi_step_agent")
         val PHONE_AGENT_STEPS = intPreferencesKey("phone_agent_max_steps")
+        val FLOATING_PET = booleanPreferencesKey("floating_pet_enabled")
         val REET_PERSONA = booleanPreferencesKey("reet_persona_enabled")
         val AUTO_SAVE_MEMORIES = booleanPreferencesKey("auto_save_memories")
         val REET_BACKSTORY_SEEDED = booleanPreferencesKey("reet_backstory_seeded")

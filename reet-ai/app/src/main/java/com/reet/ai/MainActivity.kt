@@ -3,13 +3,22 @@ package com.reet.ai
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +55,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.reet.ai.core.AppSettings
+import com.reet.ai.phone.ReetFloatingPetService
 import com.reet.ai.phone.ReetQuickTileService
 import com.reet.ai.ui.chat.ChatScreen
 import com.reet.ai.ui.components.ReetLogo
@@ -113,11 +123,22 @@ private fun ReetAIApp(voiceTriggerSeq: Int = 0) {
         if (settings.biometricLock) locked = true
     }
 
+    LaunchedEffect(settings.floatingPetEnabled) {
+        if (settings.floatingPetEnabled && Settings.canDrawOverlays(context)) {
+            ReetFloatingPetService.start(context)
+        } else if (!settings.floatingPetEnabled) {
+            ReetFloatingPetService.stop(context)
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, settings.biometricLock) {
+    DisposableEffect(lifecycleOwner, settings.biometricLock, settings.floatingPetEnabled) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && settings.biometricLock) {
                 locked = true
+            }
+            if (event == Lifecycle.Event.ON_RESUME && settings.floatingPetEnabled && Settings.canDrawOverlays(context)) {
+                ReetFloatingPetService.start(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -208,9 +229,27 @@ private fun ReetAIApp(voiceTriggerSeq: Int = 0) {
                 )
             } else {
                 BackHandler(enabled = screen != Screen.CHAT) { screen = Screen.CHAT }
-                Crossfade(
+                AnimatedContent(
                     targetState = screen,
-                    animationSpec = tween(durationMillis = if (settings.animations) 200 else 0),
+                    transitionSpec = {
+                        if (!settings.animations) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else if (targetState != Screen.CHAT && initialState == Screen.CHAT) {
+                            (fadeIn(tween(260)) +
+                                slideInHorizontally(tween(260)) { it / 5 } +
+                                scaleIn(initialScale = 0.96f, animationSpec = tween(260))) togetherWith
+                                (fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { -it / 8 })
+                        } else if (targetState == Screen.CHAT && initialState != Screen.CHAT) {
+                            (fadeIn(tween(260)) +
+                                slideInHorizontally(tween(260)) { -it / 5 } +
+                                scaleIn(initialScale = 0.97f, animationSpec = tween(260))) togetherWith
+                                (fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { it / 5 })
+                        } else {
+                            (fadeIn(tween(220)) +
+                                scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
+                                fadeOut(tween(180))
+                        }
+                    },
                     label = "screen",
                 ) { target ->
                     when (target) {

@@ -6,6 +6,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,7 +67,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import com.reet.ai.ui.theme.LocalAnimationsEnabled
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -291,13 +301,41 @@ fun ChatComposer(
             }
         }
 
+        val animationsEnabled = LocalAnimationsEnabled.current
+        val infinite = rememberInfiniteTransition(label = "micPulse")
+        val rawPulse by infinite.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.13f,
+            animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse),
+            label = "micScale",
+        )
+        val micScale = if (isListening && animationsEnabled) rawPulse else 1f
+        val micContainerColor by animateColorAsState(
+            targetValue = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+            animationSpec = tween(durationMillis = if (animationsEnabled) 220 else 0),
+            label = "micBg",
+        )
+        val canSend = draft.isNotBlank() || attachments.isNotEmpty()
+        val sendScale by animateFloatAsState(
+            targetValue = if (canSend) 1f else 0.92f,
+            animationSpec = tween(durationMillis = if (animationsEnabled) 180 else 0),
+            label = "sendScale",
+        )
+
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = if (isListening) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline,
+            ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(start = 5.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)) {
+            Column(
+                modifier = Modifier
+                    .then(if (animationsEnabled) Modifier.animateContentSize(tween(180)) else Modifier)
+                    .padding(start = 5.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (draft.isBlank()) {
                         Text(
@@ -352,13 +390,14 @@ fun ChatComposer(
                         }
                         FilledIconButton(
                             onClick = onToggleMic,
-                            modifier = Modifier.size(38.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (isListening) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.secondaryContainer
+                            modifier = Modifier
+                                .size(38.dp)
+                                .graphicsLayer {
+                                    scaleX = micScale
+                                    scaleY = micScale
                                 },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = micContainerColor,
                                 contentColor = if (isListening) {
                                     MaterialTheme.colorScheme.onPrimary
                                 } else {
@@ -375,8 +414,13 @@ fun ChatComposer(
                         Spacer(Modifier.width(6.dp))
                         FilledIconButton(
                             onClick = onSend,
-                            enabled = draft.isNotBlank() || attachments.isNotEmpty(),
-                            modifier = Modifier.size(38.dp),
+                            enabled = canSend,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .graphicsLayer {
+                                    scaleX = sendScale
+                                    scaleY = sendScale
+                                },
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,

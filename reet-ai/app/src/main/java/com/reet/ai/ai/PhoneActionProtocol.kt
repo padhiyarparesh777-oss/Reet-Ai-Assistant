@@ -14,7 +14,14 @@ data class PhoneActionCall(
  */
 object PhoneActionProtocol {
 
-    private val ACTION_TAG_PREFIX = "[[REET_ACTION:"
+    private val ACTION_HEADER_REGEX = Regex(
+        """\[\[?\s*REET[\s_]*ACTION\s*:\s*""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TRAILING_CONTROL_PREFIX_REGEX = Regex(
+        """\[\[?\s*REET(?:[\s_]*(?:MEMORY|ACTION)\b[^\n]*)?$""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun extractActionTags(rawText: String): Pair<String, List<PhoneActionCall>> {
         val actions = mutableListOf<PhoneActionCall>()
@@ -22,20 +29,44 @@ object PhoneActionProtocol {
         var cursor = 0
 
         while (cursor < rawText.length) {
-            val start = rawText.indexOf(ACTION_TAG_PREFIX, cursor, ignoreCase = true)
-            if (start < 0) {
+            val match = ACTION_HEADER_REGEX.find(rawText, cursor)
+            if (match == null) {
                 visible.append(rawText.substring(cursor))
                 break
             }
-            visible.append(rawText.substring(cursor, start))
-            val end = rawText.indexOf("]]", start + ACTION_TAG_PREFIX.length)
-            if (end < 0) {
-                visible.append(rawText.substring(start))
-                break
+            visible.append(rawText.substring(cursor, match.range.first))
+            var idx = match.range.last + 1
+            while (idx < rawText.length && rawText[idx].isWhitespace()) idx++
+
+            if (idx < rawText.length && rawText[idx] == '{') {
+                val braceEnd = findMatchingBrace(rawText, idx)
+                if (braceEnd < 0) {
+                    visible.append(rawText.substring(match.range.first))
+                    break
+                }
+                val payload = rawText.substring(idx, braceEnd + 1).trim()
+                parseActionJson(payload)?.let { actions.add(it) }
+                var next = braceEnd + 1
+                while (next < rawText.length && rawText[next].isWhitespace()) next++
+                if (next < rawText.length && rawText[next] == ']') next++
+                if (next < rawText.length && rawText[next] == ']') next++
+                cursor = next
+            } else {
+                val dblEnd = rawText.indexOf("]]", idx)
+                val sglEnd = rawText.indexOf(']', idx)
+                val end = when {
+                    dblEnd >= 0 && (sglEnd < 0 || dblEnd <= sglEnd) -> dblEnd
+                    sglEnd >= 0 -> sglEnd
+                    else -> -1
+                }
+                if (end < 0) {
+                    visible.append(rawText.substring(match.range.first))
+                    break
+                }
+                val payload = rawText.substring(idx, end).trim()
+                parseActionJson(payload)?.let { actions.add(it) }
+                cursor = end + if (rawText.startsWith("]]", end)) 2 else 1
             }
-            val payload = rawText.substring(start + ACTION_TAG_PREFIX.length, end).trim()
-            parseActionJson(payload)?.let { actions.add(it) }
-            cursor = end + 2
         }
 
         val cleaned = visible.toString()
@@ -50,12 +81,11 @@ object PhoneActionProtocol {
         return connectors.any { lower.contains(it) }
     }
 
-    /** Strips completed AND incomplete trailing `[[REET_...` tags during streaming UI updates. */
+    /** Strips completed AND incomplete trailing `[[REET_...` / `[REET MEMORY]` tags during UI rendering. */
     fun stripControlTagsForDisplay(rawText: String): String {
         val noActions = extractActionTags(rawText).first
         val noMemories = MemoryEngine.extractAiMemoryTags(noActions).first
-        val trailingIdx = noMemories.lastIndexOf("[[REET_")
-        val clipped = if (trailingIdx >= 0) noMemories.substring(0, trailingIdx) else noMemories
+        val clipped = TRAILING_CONTROL_PREFIX_REGEX.replace(noMemories, "")
         return clipped.replace(Regex("""\n{3,}"""), "\n\n").trimEnd()
     }
 
@@ -143,9 +173,13 @@ object PhoneActionProtocol {
         if (text.length < 3 || text.length > 220) return null
         val lower = text.lowercase(Locale.ROOT)
 
-        // Never intercept questions about Reet or personal chat questions.
+        // Never intercept questions about Reet / Reetu / Reetly or personal chat questions.
+        val isAboutReet = lower.contains("reet") || lower.contains("reetu") || lower.contains("reetly")
         if (
-            (lower.contains("reet") && (lower.contains("?") || lower.contains("batao") || lower.contains("puch") || lower.contains("kaun") || lower.contains("dob") || lower.contains("mummy") || lower.contains("vadodara") || lower.contains("pyar")))
+            isAboutReet &&
+            (lower.contains("?") || lower.contains("batao") || lower.contains("puch") || lower.contains("kaun") ||
+                lower.contains("dob") || lower.contains("mummy") || lower.contains("vadodara") ||
+                lower.contains("pyar") || lower.contains("love") || lower.contains("birthday"))
         ) {
             return null
         }
@@ -272,6 +306,12 @@ object PhoneActionProtocol {
         }
         if (lower in setOf("mute volume", "volume mute", "phone mute karo")) {
             return PhoneActionCall("set_volume", mapOf("action" to "mute"))
+        }
+        if (lower in setOf("dnd on", "do not disturb on", "dnd chalu karo", "dnd active karo", "silent mode on")) {
+            return PhoneActionCall("set_dnd", mapOf("enabled" to "true"))
+        }
+        if (lower in setOf("dnd off", "do not disturb off", "dnd band karo", "silent mode off")) {
+            return PhoneActionCall("set_dnd", mapOf("enabled" to "false"))
         }
         if (lower in setOf("next song", "next track", "agla gaana", "skip song")) {
             return PhoneActionCall("media_control", mapOf("command" to "next"))

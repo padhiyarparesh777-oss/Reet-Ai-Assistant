@@ -282,9 +282,15 @@ class ReetUnitTests {
         assertEquals("Good morning", typeSend?.args?.get("text"))
         assertEquals("true", typeSend?.args?.get("submit"))
 
-        // Conversational questions about Reet must NEVER be hijacked as device commands.
+        // Conversational questions about Reet / Reetu / Reetly must NEVER be hijacked as device commands.
         assertNull(PhoneActionProtocol.matchDirectCommand("Reet ka birthday kab hai?"))
         assertNull(PhoneActionProtocol.matchDirectCommand("Reet kaha rehti hai batao"))
+        assertNull(PhoneActionProtocol.matchDirectCommand("Reetu mujhe kitna pyar karti hai?"))
+        assertNull(PhoneActionProtocol.matchDirectCommand("Reetly kaha rehti hai batao"))
+
+        val dndCmd = PhoneActionProtocol.matchDirectCommand("dnd on")
+        assertEquals("set_dnd", dndCmd?.tool)
+        assertEquals("true", dndCmd?.args?.get("enabled"))
 
         val rawReply = "Haan jaan, abhi play kar rahi hoon! " +
             "[[REET_ACTION: {\"tool\": \"play_youtube\", \"args\": {\"query\": \"Raataan Lambiyan\", \"auto\": true}}]]" +
@@ -297,9 +303,19 @@ class ReetUnitTests {
         assertEquals("play_youtube", actions[0].tool)
         assertEquals("Raataan Lambiyan", actions[0].args["query"])
 
+        // Ensure single-bracket, bare [REET MEMORY], and partial tags never leak into visible chat.
+        val noisyReply = "Main yahi hoon jaan! [REET_ACTION: {\"tool\": \"device_status\"}]\n" +
+            "[REET MEMORY: User called her Reetu]\n[REET MEMORY]"
+        assertEquals("Main yahi hoon jaan!", PhoneActionProtocol.stripControlTagsForDisplay(noisyReply))
+        assertEquals(1, PhoneActionProtocol.extractActionTags(noisyReply).second.size)
+
         assertEquals(
             "Opening now...",
             PhoneActionProtocol.stripControlTagsForDisplay("Opening now...\n[[REET_ACTION: {\"tool\":"),
+        )
+        assertEquals(
+            "Hello jaan",
+            PhoneActionProtocol.stripControlTagsForDisplay("Hello jaan\n[REET MEMORY: "),
         )
     }
 
@@ -312,9 +328,12 @@ class ReetUnitTests {
         assertTrue(factsText.contains("16/08/2008"))
         assertTrue(factsText.contains("3 times"))
         assertTrue(factsText.contains("6 years"))
+        assertTrue(factsText.contains("Reetu") && factsText.contains("Reetly"))
 
-        val extracted = MemoryEngine.extractMemories("Yaad rakhna Reet ko cold coffee bahut pasand hai")
+        val extracted = MemoryEngine.extractMemories("Yaad rakhna Reetu ko cold coffee bahut pasand hai")
         assertTrue(extracted.any { it.first.contains("cold coffee") })
+        val reetlyExtracted = MemoryEngine.extractMemories("Reetly ko panipuri pasand hai")
+        assertTrue(reetlyExtracted.any { it.second == "reet" })
         assertTrue(MemoryEngine.extractMemories("Reet ka birthday kab hai?").isEmpty())
 
         val items = listOf(

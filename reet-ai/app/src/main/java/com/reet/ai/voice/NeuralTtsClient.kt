@@ -1,5 +1,6 @@
 package com.reet.ai.voice
 
+import com.reet.ai.ai.PhoneActionProtocol
 import com.reet.ai.core.AppSettings
 import com.reet.ai.core.TtsProviderType
 import kotlinx.coroutines.CancellationException
@@ -45,7 +46,7 @@ object NeuralTtsUtils {
 
     /** Cleans markdown, action logs, and memory footers so TTS reads spoken words naturally. */
     fun prepareSpeechText(rawText: String, maxChars: Int = 750): String {
-        val withoutFooters = rawText
+        val withoutFooters = PhoneActionProtocol.stripControlTagsForDisplay(rawText)
             .substringBefore("**Phone Actions**")
             .substringBefore("**Sources**")
             .replace(Regex("""_Saved to memory:[^\n]*_"""), "")

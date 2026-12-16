@@ -2,5 +2,5 @@
 <resources>
     <color name="ic_launcher_background">#2563EB</color>
     <color name="brand_blue">#2563EB</color>
-    <color name="window_background">#FFFFFF</color>
+    <color name="window_background">#000000</color>
 </resources>

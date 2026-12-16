@@ -738,21 +738,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val resolvedResult = finalResult
+            val cleanedReplyText = PhoneActionProtocol.stripControlTagsForDisplay(latestVisibleText)
             val assembledBody = buildString {
                 if (resolvedResult?.ok == true) {
                     val withSources = if (resolvedResult.sources.isNotEmpty()) {
-                        appendSources(latestVisibleText, resolvedResult.sources)
+                        appendSources(cleanedReplyText, resolvedResult.sources)
                     } else {
-                        latestVisibleText
+                        cleanedReplyText
                     }
                     append(withSources)
                     if (allActionOutcomes.isNotEmpty()) {
                         if (isNotBlank()) append("\n\n")
                         append(formatActionFooter(allActionOutcomes))
-                    }
-                    if (savedMemoryFacts.isNotEmpty()) {
-                        if (isNotBlank()) append("\n\n")
-                        append("_Saved to memory: ${savedMemoryFacts.joinToString("; ")}_")
                     }
                 } else {
                     append(resolvedResult?.error?.ifBlank { null } ?: "Something went wrong.")

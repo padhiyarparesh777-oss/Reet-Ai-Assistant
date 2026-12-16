@@ -173,8 +173,9 @@ Without a configured provider the Create image screen is read-only and says so.
 ### Settings
 - **Special Features** — Phone Control & Direct Auto-Execute (open/close apps, YouTube direct autoplay, screen touch/scroll/UI reading via `ReetAccessibilityService`, keyboard/Gboard text injection & send, flashlight/volume/brightness/settings panels), Permissions Hub (Accessibility, Device Admin screen lock via `ReetDeviceAdminReceiver`, overlay, write settings, notification listener, battery exemption, runtime permissions), API & Engine quick hub, and Reet Companion Persona + Permanent Cloud Memory (SQLite + Firebase Realtime DB / Firestore REST + Backend `/v1/memories` sync).
 - **Personalization** — display name, avatar, custom instructions, response style, reply language.
-- **Appearance** — system/light/dark, six accent colours, font scale, animations.
-- **Voice** — language, speed, auto-play, test the device TTS engine.
+- **Appearance** — pitch-black AMOLED dark theme (`#000000`) by default (with system/light options), six accent colours, font scale, screen & message animations.
+- **Floating Pet & Special Features** — draggable animated Reet · Reetu · Reetly overlay companion (`ReetFloatingPetService`), background/battery unrestricted controls, DND/calls/all device permissions hub, and silent Reet companion memory.
+- **Voice** — Free Edge Neural Hindi+English female voices (`SwaraNeural` / `NeerjaExpressiveNeural`), ElevenLabs Multilingual v2, inline chat mic button, speed, auto-play, and Voice Mode.
 - **Data controls** — local usage counters, export all chats, clear local chat/library/usage data.
 - **Security** — biometric app lock, privacy notes.
 - **Notifications** — optional reply-ready notification when the app is in the background (runtime permission handled).

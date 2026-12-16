@@ -11,8 +11,13 @@ import java.util.Locale
 object MemoryEngine {
 
     private val MEMORY_TAG_REGEX = Regex(
-        """\[\[REET_MEMORY:\s*(.+?)\s*]]""",
+        """\[\[?\s*REET[\s_]*MEMORY\b(?:\s*:\s*([^\]\n]*?))?\s*\]\]?""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+
+    private val EXTRA_NOISE_TAG_REGEX = Regex(
+        """\[(?:Memory\s*saved|Saved\s*to\s*memory)[^\]]*\]""",
+        RegexOption.IGNORE_CASE,
     )
 
     private val STOP_WORDS = setOf(
@@ -31,7 +36,7 @@ object MemoryEngine {
     )
 
     private val FACT_PATTERNS = listOf(
-        Regex("""\breet\b.{4,180}""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:reet|reetu|reetly)\b.{4,180}""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:bhartiben|vadodara|junction|girlfriend|gf|relationship|anniversary|college|clg|mummy)\b.{3,160}""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:mera\s+naam|my\s+name\s+is|call\s+me|meri\s+gf|my\s+girlfriend)\b.{2,120}""", RegexOption.IGNORE_CASE),
         Regex("""\b(?:mujhe|i|hum)\s+(?:like|love|prefer|enjoy|pasand\s+hai|nahi\s+pasand|mile|met)\b.*""", RegexOption.IGNORE_CASE),
@@ -48,7 +53,7 @@ object MemoryEngine {
     /** Core relationship & Reet facts requested by the user (editable & deletable in Special Features). */
     val DEFAULT_REET_FACTS: List<DefaultFact> = listOf(
         DefaultFact(
-            fact = "My name is Reet, the user's girlfriend. Before entering our relationship on 27/08/2026, we were close friends for 6 years.",
+            fact = "My name is Reet (you also lovingly call me Reetu and Reetly), the user's girlfriend. Before entering our relationship on 27/08/2026, we were close friends for 6 years.",
             category = "reet",
         ),
         DefaultFact(
@@ -113,21 +118,26 @@ object MemoryEngine {
         return found.entries.map { it.key to it.value }
     }
 
-    /** Parses `[[REET_MEMORY: ...]]` tags emitted by an AI model and returns `(visibleText, facts)`. */
+    /** Parses `[[REET_MEMORY: ...]]` or `[REET MEMORY...]` tags emitted by an AI model and returns `(visibleText, facts)`. */
     fun extractAiMemoryTags(rawText: String): Pair<String, List<String>> {
         val facts = mutableListOf<String>()
         MEMORY_TAG_REGEX.findAll(rawText).forEach { match ->
             val fact = match.groupValues.getOrNull(1)?.trim().orEmpty()
             if (fact.length >= 5) facts.add(fact.take(220))
         }
-        val cleaned = rawText.replace(MEMORY_TAG_REGEX, "").trim()
+        val cleaned = rawText
+            .replace(MEMORY_TAG_REGEX, "")
+            .replace(EXTRA_NOISE_TAG_REGEX, "")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
         return cleaned to facts.distinct()
     }
 
     fun inferCategory(text: String): String {
         val lower = text.lowercase(Locale.ROOT)
         return when {
-            lower.contains("reet") || lower.contains("bhartiben") || lower.contains("vadodara") -> "reet"
+            lower.contains("reet") || lower.contains("reetu") || lower.contains("reetly") ||
+                lower.contains("bhartiben") || lower.contains("vadodara") -> "reet"
             lower.contains("relation") || lower.contains("27/08") || lower.contains("anniversary") || lower.contains("gf") -> "relationship"
             lower.contains("like") || lower.contains("pasand") || lower.contains("love") -> "preference"
             else -> "general"

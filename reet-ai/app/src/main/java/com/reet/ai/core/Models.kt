@@ -216,7 +216,7 @@ data class AppSettings(
     val customInstructions: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val language: String = "auto",
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val accent: AccentColor = AccentColor.BLUE,
     val fontScale: Float = 1.0f,
     val animations: Boolean = true,
@@ -251,6 +251,7 @@ data class AppSettings(
     val allowAiPhoneActions: Boolean = true,
     val multiStepAgent: Boolean = true,
     val phoneAgentMaxSteps: Int = 6,
+    val floatingPetEnabled: Boolean = false,
     // Special Features: Reet Companion Persona & Permanent Cloud Memory
     val reetPersonaEnabled: Boolean = true,
     val autoSaveMemories: Boolean = true,

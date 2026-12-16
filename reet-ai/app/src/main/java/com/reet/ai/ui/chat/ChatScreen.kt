@@ -9,6 +9,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,7 +82,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.ai.ai.ModelCatalog
+import androidx.compose.ui.graphics.graphicsLayer
 import com.reet.ai.core.Conversation
+import com.reet.ai.ui.theme.LocalAnimationsEnabled
 import com.reet.ai.core.ModelSpec
 import com.reet.ai.core.Project
 import com.reet.ai.core.Role
@@ -398,17 +405,19 @@ fun ChatScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         items(state.messages, key = { it.id }) { message ->
-                            MessageRow(
-                                message = message,
-                                isStreaming = state.isStreaming && message.id == state.streamingMessageId,
-                                speaking = state.speaking,
-                                onEdit = { target, text -> viewModel.editUserMessage(target, text) },
-                                onDelete = { viewModel.deleteMessage(it) },
-                                onRegenerate = { viewModel.regenerate(it.id) },
-                                onFeedback = { target, value -> viewModel.setFeedback(target, value) },
-                                onSpeak = { viewModel.speakMessage(it) },
-                                onStopSpeaking = { viewModel.stopSpeaking() },
-                            )
+                            Box(modifier = Modifier.animateItem()) {
+                                MessageRow(
+                                    message = message,
+                                    isStreaming = state.isStreaming && message.id == state.streamingMessageId,
+                                    speaking = state.speaking,
+                                    onEdit = { target, text -> viewModel.editUserMessage(target, text) },
+                                    onDelete = { viewModel.deleteMessage(it) },
+                                    onRegenerate = { viewModel.regenerate(it.id) },
+                                    onFeedback = { target, value -> viewModel.setFeedback(target, value) },
+                                    onSpeak = { viewModel.speakMessage(it) },
+                                    onStopSpeaking = { viewModel.stopSpeaking() },
+                                )
+                            }
                         }
                         item { Spacer(Modifier.height(100.dp)) }
                     }
@@ -613,9 +622,21 @@ private fun EmptyChat(
             Spacer(Modifier.height(28.dp))
         }
         item {
+            val animationsEnabled = LocalAnimationsEnabled.current
+            val pulse by rememberInfiniteTransition(label = "logoFloat").animateFloat(
+                initialValue = 1f,
+                targetValue = 1.06f,
+                animationSpec = infiniteRepeatable(tween(1900), RepeatMode.Reverse),
+                label = "logoScale",
+            )
             Box(
                 modifier = Modifier
                     .size(64.dp)
+                    .graphicsLayer {
+                        val s = if (animationsEnabled) pulse else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.primary),
                 contentAlignment = Alignment.Center,

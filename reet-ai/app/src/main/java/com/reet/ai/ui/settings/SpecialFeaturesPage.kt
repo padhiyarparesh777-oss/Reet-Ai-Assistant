@@ -3,8 +3,15 @@ package com.reet.ai.ui.settings
 import android.Manifest
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,6 +47,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -70,6 +78,7 @@ import com.reet.ai.core.MemoryItem
 import com.reet.ai.phone.PermissionHub
 import com.reet.ai.phone.PermissionSnapshot
 import com.reet.ai.phone.ReetDeviceAdminReceiver
+import com.reet.ai.phone.ReetFloatingPetService
 import com.reet.ai.ui.components.BannerBar
 import com.reet.ai.ui.components.PreferenceRow
 import com.reet.ai.ui.components.SectionHeader
@@ -154,52 +163,70 @@ internal fun SpecialFeaturesPage(
         }
         Spacer(Modifier.height(8.dp))
 
-        when (activeTab) {
-            SpecialTab.PHONE -> PhoneControlTab(
-                settings = state.settings,
-                onUpdate = viewModel::updateSettings,
-                onRunTest = viewModel::runQuickPhoneTest,
-            )
+        AnimatedContent(
+            targetState = activeTab,
+            transitionSpec = {
+                (fadeIn(tween(220)) + slideInHorizontally(tween(220)) {
+                    if (targetState.ordinal >= initialState.ordinal) it / 8 else -it / 8
+                }) togetherWith fadeOut(tween(140))
+            },
+            label = "specialTab",
+        ) { tab ->
+            when (tab) {
+                SpecialTab.PHONE -> PhoneControlTab(
+                    context = context,
+                    settings = state.settings,
+                    onUpdate = viewModel::updateSettings,
+                    onRunTest = viewModel::runQuickPhoneTest,
+                    onNotify = viewModel::notify,
+                )
 
-            SpecialTab.PERMISSIONS -> PermissionsTab(
-                context = context,
-                perms = perms,
-                onRequestAdmin = {
-                    adminLauncher.launch(ReetDeviceAdminReceiver.requestActivationIntent(context))
-                },
-                onDeactivateAdmin = {
-                    ReetDeviceAdminReceiver.deactivate(context)
-                    perms = PermissionHub.snapshot(context)
-                    viewModel.notify("Device Admin deactivated.")
-                },
-                onRequestRuntimePerms = {
-                    val list = buildList {
-                        add(Manifest.permission.RECORD_AUDIO)
-                        add(Manifest.permission.CAMERA)
-                        add(Manifest.permission.READ_CONTACTS)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            add(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    }.toTypedArray()
-                    runtimePermLauncher.launch(list)
-                },
-                onRefresh = { perms = PermissionHub.snapshot(context) },
-            )
+                SpecialTab.PERMISSIONS -> PermissionsTab(
+                    context = context,
+                    perms = perms,
+                    onRequestAdmin = {
+                        adminLauncher.launch(ReetDeviceAdminReceiver.requestActivationIntent(context))
+                    },
+                    onDeactivateAdmin = {
+                        ReetDeviceAdminReceiver.deactivate(context)
+                        perms = PermissionHub.snapshot(context)
+                        viewModel.notify("Device Admin deactivated.")
+                    },
+                    onRequestRuntimePerms = {
+                        val list = buildList {
+                            add(Manifest.permission.RECORD_AUDIO)
+                            add(Manifest.permission.CAMERA)
+                            add(Manifest.permission.READ_CONTACTS)
+                            add(Manifest.permission.CALL_PHONE)
+                            add(Manifest.permission.BLUETOOTH_CONNECT)
+                            add(Manifest.permission.ACCESS_FINE_LOCATION)
+                            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                                add(Manifest.permission.READ_MEDIA_IMAGES)
+                                add(Manifest.permission.READ_MEDIA_AUDIO)
+                            }
+                        }.toTypedArray()
+                        runtimePermLauncher.launch(list)
+                    },
+                    onRefresh = { perms = PermissionHub.snapshot(context) },
+                )
 
-            SpecialTab.API -> ApiAndEngineTab(
-                state = state,
-                viewModel = viewModel,
-                onUpdate = viewModel::updateSettings,
-                onEditProvider = onEditProvider,
-                onOpenProviders = onOpenProviders,
-                onOpenWebImage = onOpenWebImage,
-                onOpenVoice = onOpenVoice,
-            )
+                SpecialTab.API -> ApiAndEngineTab(
+                    state = state,
+                    viewModel = viewModel,
+                    onUpdate = viewModel::updateSettings,
+                    onEditProvider = onEditProvider,
+                    onOpenProviders = onOpenProviders,
+                    onOpenWebImage = onOpenWebImage,
+                    onOpenVoice = onOpenVoice,
+                )
 
-            SpecialTab.REET_CLOUD -> ReetPersonaAndCloudTab(
-                state = state,
-                viewModel = viewModel,
-            )
+                SpecialTab.REET_CLOUD -> ReetPersonaAndCloudTab(
+                    state = state,
+                    viewModel = viewModel,
+                )
+            }
         }
         Spacer(Modifier.height(30.dp))
     }
@@ -238,7 +265,8 @@ private fun HeroOverviewCard(
             ) {
                 StatusPill(text = if (settings.phoneControlEnabled) "Phone Control ON" else "Phone Control OFF")
                 StatusPill(text = if (perms.accessibilityOn) "Accessibility ON" else "Accessibility OFF")
-                StatusPill(text = if (perms.deviceAdminOn) "Device Admin ON" else "Device Admin OFF")
+                StatusPill(text = if (perms.deviceAdminOn) "Admin ON" else "Admin OFF")
+                StatusPill(text = "${perms.grantedCount}/${perms.totalCount} perms")
                 StatusPill(text = "$memoryCount memories")
             }
         }
@@ -247,10 +275,35 @@ private fun HeroOverviewCard(
 
 @Composable
 private fun PhoneControlTab(
+    context: Context,
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onRunTest: (PhoneActionCall) -> Unit,
+    onNotify: (String) -> Unit,
 ) {
+    SectionHeader("Floating pet & overlay")
+    SettingsCard {
+        ToggleRow(
+            title = "Floating Reet Pet (Overlay)",
+            subtitle = "Animated Reet · Reetu · Reetly companion stays over any app for instant Voice & Chat",
+            checked = settings.floatingPetEnabled,
+            onCheckedChange = { enabled ->
+                if (enabled && !Settings.canDrawOverlays(context)) {
+                    onNotify("Grant Display over other apps first to show the floating pet.")
+                    PermissionHub.openOverlaySettings(context)
+                } else {
+                    onUpdate { it.copy(floatingPetEnabled = enabled) }
+                    ReetFloatingPetService.sync(context, enabled)
+                    onNotify(
+                        if (enabled) "Floating Reet · Reetu · Reetly pet is now active over apps!"
+                        else "Floating Reet pet hidden.",
+                    )
+                }
+            },
+            icon = Icons.Outlined.Favorite,
+        )
+    }
+
     SectionHeader("Hands-free AI control")
     SettingsCard {
         ToggleRow(
@@ -342,7 +395,7 @@ private fun PhoneControlTab(
                 "• \"[App] open karo\" / \"[App] close karo\" → Launch or close apps\n" +
                 "• \"Screen touch karo\" / \"[Text] pe touch karo\" / \"Scroll down\"\n" +
                 "• \"Type [message] and send\" → Types into active box (Gboard) & hits Send\n" +
-                "• \"Phone lock karo\" / \"Flashlight on\" / \"Volume 80%\" / \"Brightness 50%\"",
+                "• \"DND on\" / \"Phone lock karo\" / \"Flashlight on\" / \"Volume 80%\"",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(14.dp),
@@ -359,6 +412,35 @@ private fun PermissionsTab(
     onRequestRuntimePerms: () -> Unit,
     onRefresh: () -> Unit,
 ) {
+    SectionHeader("Permission overview")
+    SettingsCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "${perms.grantedCount} of ${perms.totalCount} permissions active",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            LinearProgressIndicator(
+                progress = { perms.grantedCount.toFloat() / perms.totalCount.coerceAtLeast(1) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { PermissionHub.openBatteryOptimizationSettings(context) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (perms.batteryUnrestricted) "Battery Unrestricted ✓" else "Allow Battery BG")
+                }
+                OutlinedButton(
+                    onClick = onRequestRuntimePerms,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Grant Runtime")
+                }
+            }
+        }
+    }
+
     SectionHeader("Core automation permissions")
     SettingsCard {
         PermissionRow(
@@ -387,31 +469,55 @@ private fun PermissionsTab(
         )
     }
 
-    SectionHeader("System & overlay access")
+    SectionHeader("Background, battery & system access")
     SettingsCard {
         PermissionRow(
-            title = "Modify system settings",
-            subtitle = "Allows direct screen brightness changes without opening Display settings",
-            granted = perms.writeSettingsGranted,
-            icon = Icons.Outlined.Security,
-            actionLabel = if (perms.writeSettingsGranted) "Allowed" else "Allow",
-            onAction = { PermissionHub.openWriteSettings(context) },
+            title = "Battery unrestricted (Background)",
+            subtitle = "Prevents Android from killing Floating Pet, Voice & Accessibility in background",
+            granted = perms.batteryUnrestricted,
+            icon = Icons.Outlined.Lock,
+            actionLabel = if (perms.batteryUnrestricted) "Allowed" else "Allow",
+            onAction = { PermissionHub.openBatteryOptimizationSettings(context) },
         )
         PermissionRow(
-            title = "Display over other apps",
-            subtitle = "Overlay permission for assistant triggers across other apps",
+            title = "Display over other apps (Floating Pet)",
+            subtitle = "Allows Reet · Reetu · Reetly pet overlay to appear above all apps",
             granted = perms.overlayGranted,
             icon = Icons.Outlined.PhoneAndroid,
             actionLabel = if (perms.overlayGranted) "Allowed" else "Allow",
             onAction = { PermissionHub.openOverlaySettings(context) },
         )
         PermissionRow(
-            title = "Battery unrestricted",
-            subtitle = "Keeps Accessibility & sync reliable without Android killing background tasks",
-            granted = perms.batteryUnrestricted,
-            icon = Icons.Outlined.Lock,
-            actionLabel = if (perms.batteryUnrestricted) "Allowed" else "Allow",
-            onAction = { PermissionHub.openBatteryOptimizationSettings(context) },
+            title = "Modify system settings",
+            subtitle = "Direct screen brightness changes without opening Display settings",
+            granted = perms.writeSettingsGranted,
+            icon = Icons.Outlined.Security,
+            actionLabel = if (perms.writeSettingsGranted) "Allowed" else "Allow",
+            onAction = { PermissionHub.openWriteSettings(context) },
+        )
+        PermissionRow(
+            title = "Do Not Disturb policy",
+            subtitle = "Allows turning DND silent mode ON or OFF by command",
+            granted = perms.dndAccessGranted,
+            icon = Icons.Outlined.Notifications,
+            actionLabel = if (perms.dndAccessGranted) "Allowed" else "Allow",
+            onAction = { PermissionHub.openDndSettings(context) },
+        )
+        PermissionRow(
+            title = "App usage stats",
+            subtitle = "Lets Reet detect foreground apps cleanly for smarter automation",
+            granted = perms.usageStatsGranted,
+            icon = Icons.Outlined.Psychology,
+            actionLabel = if (perms.usageStatsGranted) "Allowed" else "Allow",
+            onAction = { PermissionHub.openUsageAccessSettings(context) },
+        )
+        PermissionRow(
+            title = "All files access",
+            subtitle = "Full storage access for exporting PDFs, notes & attachments",
+            granted = perms.allFilesGranted,
+            icon = Icons.Outlined.AutoAwesome,
+            actionLabel = if (perms.allFilesGranted) "Allowed" else "Allow",
+            onAction = { PermissionHub.openAllFilesSettings(context) },
         )
         PreferenceRow(
             title = "Notification listener settings",
@@ -425,10 +531,18 @@ private fun PermissionsTab(
     SectionHeader("Runtime device permissions")
     SettingsCard {
         PermissionRow(
-            title = "Microphone (Voice)",
-            subtitle = "Voice mode speech recognition",
+            title = "Microphone (Voice & Mic button)",
+            subtitle = "Voice mode and inline chat mic speech recognition",
             granted = perms.micGranted,
             icon = Icons.Outlined.RecordVoiceOver,
+            actionLabel = "Grant",
+            onAction = onRequestRuntimePerms,
+        )
+        PermissionRow(
+            title = "Notifications & background service",
+            subtitle = "Required for Floating Pet foreground notification & alerts",
+            granted = perms.notificationsGranted,
+            icon = Icons.Outlined.Notifications,
             actionLabel = "Grant",
             onAction = onRequestRuntimePerms,
         )
@@ -445,6 +559,38 @@ private fun PermissionsTab(
             subtitle = "Find contacts when you ask Reet to message or call someone",
             granted = perms.contactsGranted,
             icon = Icons.Outlined.PhoneAndroid,
+            actionLabel = "Grant",
+            onAction = onRequestRuntimePerms,
+        )
+        PermissionRow(
+            title = "Direct phone calls",
+            subtitle = "Place direct calls without stopping at the dialer screen",
+            granted = perms.callPhoneGranted,
+            icon = Icons.Outlined.PhoneAndroid,
+            actionLabel = "Grant",
+            onAction = onRequestRuntimePerms,
+        )
+        PermissionRow(
+            title = "Bluetooth & audio accessories",
+            subtitle = "Manage headset & Bluetooth audio routing cleanly",
+            granted = perms.bluetoothGranted,
+            icon = Icons.Outlined.Language,
+            actionLabel = "Grant",
+            onAction = onRequestRuntimePerms,
+        )
+        PermissionRow(
+            title = "Media (Images & Audio files)",
+            subtitle = "Read images and audio files cleanly when attaching or indexing",
+            granted = perms.mediaGranted,
+            icon = Icons.Outlined.AutoAwesome,
+            actionLabel = "Grant",
+            onAction = onRequestRuntimePerms,
+        )
+        PermissionRow(
+            title = "Location access",
+            subtitle = "Context for location-aware routines and automation",
+            granted = perms.locationGranted,
+            icon = Icons.Outlined.Language,
             actionLabel = "Grant",
             onAction = onRequestRuntimePerms,
         )
@@ -738,18 +884,18 @@ private fun ReetPersonaAndCloudTab(
         )
     }
 
-    SectionHeader("Reet persona & auto-learning")
+    SectionHeader("Reet · Reetu · Reetly companion & auto-learning")
     SettingsCard {
         ToggleRow(
-            title = "Reet girlfriend companion mode",
-            subtitle = "AI answers as Reet warmly and faithfully using all saved relationship memories",
+            title = "Reet · Reetu · Reetly girlfriend mode",
+            subtitle = "AI answers affectionately as Reet / Reetu / Reetly using all permanent relationship memories",
             checked = settings.reetPersonaEnabled,
             onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(reetPersonaEnabled = enabled) } },
             icon = Icons.Outlined.Favorite,
         )
         ToggleRow(
-            title = "Auto-save daily updates",
-            subtitle = "Remember new things you tell Reet every day in permanent memory",
+            title = "Auto-save daily updates (silently)",
+            subtitle = "Saves updates about Reet / Reetu / Reetly silently without showing [REET MEMORY] in replies",
             checked = settings.autoSaveMemories,
             onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(autoSaveMemories = enabled) } },
             icon = Icons.Outlined.AutoAwesome,

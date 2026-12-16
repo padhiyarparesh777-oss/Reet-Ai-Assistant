@@ -43,14 +43,14 @@ private val SurfaceLight = Color(0xFFFFFFFF)
 private val BackgroundLight = Color(0xFFF7F8FA)
 private val OutlineLight = Color(0xFFE2E8F0)
 
-private val NightBg = Color(0xFF0B1220)
-private val NightSurface = Color(0xFF111A2B)
-private val NightSurfaceHigh = Color(0xFF1B2740)
-private val OutlineDark = Color(0xFF26334D)
+private val NightBg = Color(0xFF000000)
+private val NightSurface = Color(0xFF0B0E14)
+private val NightSurfaceHigh = Color(0xFF141A24)
+private val OutlineDark = Color(0xFF232B3A)
 
 @Composable
 fun ReetTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    themeMode: ThemeMode = ThemeMode.DARK,
     accent: AccentColor = AccentColor.BLUE,
     fontScale: Float = 1.0f,
     animations: Boolean = true,
@@ -78,9 +78,9 @@ fun ReetTheme(
             onSurfaceVariant = Color(0xFF94A3B8),
             surfaceContainer = NightSurface,
             surfaceContainerHigh = NightSurfaceHigh,
-            surfaceContainerHighest = Color(0xFF223050),
+            surfaceContainerHighest = Color(0xFF1B2230),
             outline = OutlineDark,
-            outlineVariant = Color(0xFF1E2A42),
+            outlineVariant = Color(0xFF171D28),
             error = Color(0xFFF87171),
             onError = Color(0xFF450A0A),
         )
@@ -170,7 +170,7 @@ val LocalAnimationsEnabled = androidx.compose.runtime.staticCompositionLocalOf {
 val InlineCodeStyle = TextStyle(
     fontFamily = FontFamily.Monospace,
     fontSize = 14.sp,
-    background = Color(0xFFEEF2F7),
+    background = Color(0x2864748B),
 )
 
 val MonospaceBlockStyle = TextStyle(

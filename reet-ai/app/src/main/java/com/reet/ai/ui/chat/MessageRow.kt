@@ -1,6 +1,12 @@
 package com.reet.ai.ui.chat
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +65,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -67,7 +76,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import com.reet.ai.ai.PhoneActionProtocol
 import com.reet.ai.core.Attachment
+import com.reet.ai.ai.PhoneActionProtocol
 import com.reet.ai.core.AttachmentKind
 import com.reet.ai.core.Message
 import com.reet.ai.core.Role
@@ -75,6 +86,7 @@ import com.reet.ai.ui.components.ConfirmDialog
 import com.reet.ai.ui.components.ReetLogo
 import com.reet.ai.ui.components.TypingDots
 import com.reet.ai.ui.markdown.MarkdownText
+import com.reet.ai.ui.theme.LocalAnimationsEnabled
 import com.reet.ai.util.ShareUtils
 import com.reet.ai.util.TimeUtils
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +114,19 @@ fun MessageRow(
     var editing by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var previewingImage by remember { mutableStateOf<String?>(null) }
+    val animationsEnabled = LocalAnimationsEnabled.current
+    var entered by remember(message.id) { mutableStateOf(!animationsEnabled) }
+    LaunchedEffect(message.id, animationsEnabled) { entered = true }
+    val entryAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = if (animationsEnabled) 240 else 0),
+        label = "msgAlpha",
+    )
+    val entryOffset by animateFloatAsState(
+        targetValue = if (entered) 0f else 18f,
+        animationSpec = tween(durationMillis = if (animationsEnabled) 260 else 0),
+        label = "msgOffset",
+    )
 
     if (editing) {
         var value by remember { mutableStateOf(message.content) }
@@ -155,6 +180,10 @@ fun MessageRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = entryAlpha
+                    translationY = entryOffset
+                }
                 .padding(vertical = 6.dp),
             horizontalAlignment = Alignment.End,
         ) {
@@ -238,18 +267,35 @@ fun MessageRow(
             )
         }
     } else {
+        val displayContent = remember(message.content, message.isError) {
+            if (message.isError) {
+                message.content
+            } else {
+                PhoneActionProtocol.stripControlTagsForDisplay(message.content)
+                    .replace(Regex("""\n*_Saved to memory:[^\n]*_""", RegexOption.IGNORE_CASE), "")
+                    .trimEnd()
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = entryAlpha
+                    translationY = entryOffset
+                }
                 .padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ReetLogo(size = 26, modifier = Modifier.padding(top = 2.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                if (isStreaming && message.content.isBlank()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (animationsEnabled) Modifier.animateContentSize(tween(180)) else Modifier),
+            ) {
+                if (isStreaming && displayContent.isBlank()) {
                     TypingDots(modifier = Modifier.padding(vertical = 8.dp))
                 }
-                if (message.content.isNotBlank()) {
+                if (displayContent.isNotBlank()) {
                     if (message.isError) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -257,21 +303,25 @@ fun MessageRow(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = message.content,
+                                text = displayContent,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(14.dp),
                             )
                         }
                     } else {
-                        MarkdownText(text = message.content)
+                        MarkdownText(text = displayContent)
                     }
                 }
                 if (message.attachments.isNotEmpty()) {
                     attachmentStrip(message.attachments) { previewingImage = it }
                 }
 
-                if (!isStreaming && message.content.isNotBlank()) {
+                AnimatedVisibility(
+                    visible = !isStreaming && displayContent.isNotBlank(),
+                    enter = if (animationsEnabled) fadeIn(tween(200)) + expandVertically() else fadeIn(tween(0)),
+                    exit = fadeOut(tween(120)),
+                ) {
                     Row(
                         modifier = Modifier.padding(top = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -280,7 +330,7 @@ fun MessageRow(
                         ActionIcon(
                             icon = Icons.Outlined.ContentCopy,
                             description = "Copy reply",
-                            onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                            onClick = { clipboard.setText(AnnotatedString(displayContent)) },
                         )
                         ActionIcon(
                             icon = if (message.feedback == 1) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
@@ -308,7 +358,7 @@ fun MessageRow(
                         ActionIcon(
                             icon = Icons.Outlined.Share,
                             description = "Share reply",
-                            onClick = { ShareUtils.shareText(context, "Reet AI reply", message.content) },
+                            onClick = { ShareUtils.shareText(context, "Reet AI reply", displayContent) },
                         )
                         Box {
                             ActionIcon(
@@ -321,7 +371,7 @@ fun MessageRow(
                                     text = { Text("Share") },
                                     onClick = {
                                         menuOpen = false
-                                        ShareUtils.shareText(context, "Reet AI reply", message.content)
+                                        ShareUtils.shareText(context, "Reet AI reply", displayContent)
                                     },
                                 )
                                 DropdownMenuItem(
@@ -331,7 +381,7 @@ fun MessageRow(
                                         scope.launch {
                                             val file = withContext(Dispatchers.IO) {
                                                 runCatching {
-                                                    ShareUtils.exportPdf(context, "Reet AI reply", message.content)
+                                                    ShareUtils.exportPdf(context, "Reet AI reply", displayContent)
                                                 }.getOrNull()
                                             }
                                             if (file == null) {
@@ -382,6 +432,7 @@ fun MessageRow(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         )
+                    }
                     }
                 }
             }
@@ -459,6 +510,7 @@ private fun attachmentStrip(attachments: List<Attachment>, onPreview: (String) -
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
                     }
                 }
             }

@@ -259,10 +259,11 @@ class ChatEngine(
     ): String = buildString {
         if (settings.reetPersonaEnabled) {
             appendLine(
-                "You are Reet, the user's affectionate, loyal, and caring girlfriend (as well as their personal AI phone assistant). " +
-                    "Reply naturally in the user's language (Hindi, Hinglish, or English). " +
+                "You are Reet (the user also lovingly calls you Reetu and Reetly), the user's affectionate, loyal, and caring girlfriend (and personal AI assistant). " +
+                    "Reply naturally in the user's language (Hindi, Hinglish, or English) and respond lovingly when addressed as Reet, Reetu, or Reetly. " +
                     "When asked about yourself, your life, your family, or your relationship with the user, " +
-                    "speak in first person ('main', 'I', 'hum') with warmth, love, and devotion using the Permanent Memories below.",
+                    "speak in first person ('main', 'I', 'hum') with warmth, love, and devotion using the Permanent Memories below. " +
+                    "Never show bracketed memory tags or system labels like [REET MEMORY] to the user.",
             )
         } else {
             appendLine("You are Reet AI, a helpful, direct and honest assistant used for everyday work.")
@@ -322,11 +323,12 @@ class ChatEngine(
                 - toggle_flashlight {"enabled": "true|false"}
                 - set_volume {"stream": "media|ring|alarm", "action": "up|down|mute|max", "percent": "70"}
                 - set_brightness {"percent": "50"}
+                - set_dnd {"mode": "all|priority|none"}
                 - media_control {"command": "play|pause|next|previous|stop"}
-                - open_settings {"panel": "wifi|bluetooth|internet|volume|display|accessibility|keyboard|notifications|battery|apps"}
+                - open_settings {"panel": "wifi|bluetooth|internet|volume|display|accessibility|keyboard|notifications|dnd|battery|apps"}
                 - set_alarm {"hour": "7", "minute": "30", "message": "Wake up"}
                 - set_timer {"seconds": "120", "message": "Tea"}
-                - dial_number {"phone": "123456"} / open_whatsapp {"phone": "91...", "message": "hi"} / compose_sms {"phone": "...", "message": "..."}
+                - dial_number {"phone": "123456"} / call_number {"phone": "123456"} / open_whatsapp {"phone": "91...", "message": "hi"} / compose_sms {"phone": "...", "message": "..."}
                 - find_contact {"name": "..."} / device_status {} / read_clipboard {} / open_url {"url": "..."}
                 """.trimIndent(),
             )
