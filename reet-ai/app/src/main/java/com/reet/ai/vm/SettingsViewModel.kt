@@ -15,6 +15,8 @@ import com.reet.ai.core.AppSettings
 import com.reet.ai.core.MemoryItem
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
+import com.reet.ai.core.TranscriptionProviderType
+import com.reet.ai.core.TtsProviderType
 import com.reet.ai.core.UsageSummary
 import com.reet.ai.phone.PhoneControlManager
 import com.reet.ai.util.ShareUtils
@@ -180,8 +182,61 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun searchKeyMasked(): String = app.providerRepository.searchKey().let(::mask)
     fun imageKeyMasked(): String = app.providerRepository.imageKey().let(::mask)
     fun transcriptionKeyMasked(): String = app.providerRepository.transcriptionKey().let(::mask)
+    fun groqKeyMasked(): String = app.providerRepository.groqKey().let(::mask)
     fun elevenLabsKeyMasked(): String = app.providerRepository.elevenLabsKey().let(::mask)
     fun proxyTokenMasked(): String = app.providerRepository.proxyToken().let(::mask)
+
+    fun savePresetKeys(
+        groqKey: String,
+        elevenLabsKey: String,
+        activateElevenLabsVoice: Boolean = true,
+    ) {
+        val cleanGroq = groqKey.trim()
+        val cleanEleven = elevenLabsKey.trim()
+        if (cleanGroq.isEmpty() && cleanEleven.isEmpty()) {
+            notify("Paste a Groq key and/or ElevenLabs key first.")
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                app.providerRepository.ensureDefaults()
+                if (cleanGroq.isNotEmpty()) {
+                    val groqConfig = app.providerRepository.all().firstOrNull { it.id == "groq" }
+                    if (groqConfig != null) {
+                        app.providerRepository.setApiKey(groqConfig, cleanGroq)
+                    } else {
+                        app.secretsStore.put(com.reet.ai.security.SecretsStore.KEY_GROQ, cleanGroq)
+                    }
+                }
+                if (cleanEleven.isNotEmpty()) {
+                    app.providerRepository.setElevenLabsKey(cleanEleven)
+                }
+            }
+            if (cleanGroq.isNotEmpty() || (cleanEleven.isNotEmpty() && activateElevenLabsVoice)) {
+                updateSettings { current ->
+                    current.copy(
+                        transcriptionProvider = if (cleanGroq.isNotEmpty() && current.transcriptionProvider == TranscriptionProviderType.NONE) {
+                            TranscriptionProviderType.GROQ
+                        } else {
+                            current.transcriptionProvider
+                        },
+                        transcriptionModel = if (cleanGroq.isNotEmpty() && current.transcriptionProvider == TranscriptionProviderType.NONE) {
+                            "whisper-large-v3-turbo"
+                        } else {
+                            current.transcriptionModel
+                        },
+                        ttsProvider = if (cleanEleven.isNotEmpty() && activateElevenLabsVoice) {
+                            TtsProviderType.ELEVENLABS
+                        } else {
+                            current.ttsProvider
+                        },
+                    )
+                }
+            }
+            load()
+            notify("Preset API keys encrypted in Android Keystore.")
+        }
+    }
 
     fun testVoice(tts: com.reet.ai.voice.TtsPlayer, sampleText: String) {
         tts.speak(sampleText, _state.value.settings, app.providerRepository.elevenLabsKey())

@@ -36,12 +36,17 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-### GitHub Actions
+### GitHub Actions & Consistent APK Signing
 
-`.github/workflows/build-reet-ai-apk.yml` builds the debug APK on pushes to `reet-ai-build`
-and on manual runs, then uploads it as the `Reet-AI-Compose-APK` artifact.
+`.github/workflows/build-reet-ai-apk.yml` builds the APK on pushes to `reet-ai-build` and on manual runs,
+then uploads it as the `Reet-AI-Compose-APK` artifact and updates the `reet-ai-apk` release.
 
-No API keys are compiled into the APK. Keys are entered in the app and stored with AES-GCM in the Android Keystore.
+When `REET_KEYSTORE_BASE64`, `REET_KEYSTORE_PASS`, `REET_KEY_ALIAS`, and `REET_KEY_PASS` are configured in
+GitHub Repository Secrets, CI signs every build with the same persistent signing keystore and increments
+`versionCode` automatically so APK updates install cleanly over previous builds without uninstalling.
+
+No personal API keys are committed to the repository. In **Settings → Special Features → API & Engine**, you can save
+your Groq and ElevenLabs keys once inside the hardware-backed Android Keystore (preserving them across updates).
 
 ---
 

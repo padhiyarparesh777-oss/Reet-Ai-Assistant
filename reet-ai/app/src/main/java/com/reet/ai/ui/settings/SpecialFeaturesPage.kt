@@ -188,6 +188,7 @@ internal fun SpecialFeaturesPage(
 
             SpecialTab.API -> ApiAndEngineTab(
                 state = state,
+                viewModel = viewModel,
                 onUpdate = viewModel::updateSettings,
                 onEditProvider = onEditProvider,
                 onOpenProviders = onOpenProviders,
@@ -505,6 +506,7 @@ private fun PermissionRow(
 @Composable
 private fun ApiAndEngineTab(
     state: SettingsUiState,
+    viewModel: SettingsViewModel,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onEditProvider: (String) -> Unit,
     onOpenProviders: () -> Unit,
@@ -517,6 +519,64 @@ private fun ApiAndEngineTab(
     val fallbackLabel = enabledModels.firstOrNull { it.key == settings.fallbackModelKey }
         ?.let { "${it.label} · ${it.providerLabel}" }
         ?: "None"
+
+    var groqInput by remember { mutableStateOf("") }
+    var elevenInput by remember { mutableStateOf("") }
+    val groqMasked = remember(state.loaded, state.message) { viewModel.groqKeyMasked() }
+    val elevenMasked = remember(state.loaded, state.message) { viewModel.elevenLabsKeyMasked() }
+
+    SectionHeader("Quick preset API keys (Groq + ElevenLabs)")
+    SettingsCard {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Enter your Groq and ElevenLabs keys once. They are encrypted with AES-GCM in Android Keystore " +
+                    "and preserved across signed APK updates.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = groqInput,
+                onValueChange = { groqInput = it },
+                label = { Text("Groq API key (Chat + Whisper)") },
+                placeholder = { Text(if (groqMasked.isNotBlank()) "Saved: $groqMasked" else "gsk_...") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = elevenInput,
+                onValueChange = { elevenInput = it },
+                label = { Text("ElevenLabs API key (Hindi+English voice)") },
+                placeholder = { Text(if (elevenMasked.isNotBlank()) "Saved: $elevenMasked" else "Paste xi-api-key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        viewModel.savePresetKeys(
+                            groqKey = groqInput,
+                            elevenLabsKey = elevenInput,
+                            activateElevenLabsVoice = true,
+                        )
+                        groqInput = ""
+                        elevenInput = ""
+                    },
+                    enabled = groqInput.isNotBlank() || elevenInput.isNotBlank(),
+                ) {
+                    Text("Save Preset Keys")
+                }
+                if (groqMasked.isNotBlank()) StatusPill("Groq ✓")
+                if (elevenMasked.isNotBlank()) StatusPill("ElevenLabs ✓")
+            }
+        }
+    }
 
     SectionHeader("Model selection & fallback")
     SettingsCard {

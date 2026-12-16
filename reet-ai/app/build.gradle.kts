@@ -4,6 +4,19 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val reetKeystorePath = System.getenv("REET_KEYSTORE_PATH").orEmpty()
+val reetKeystorePass = System.getenv("REET_KEYSTORE_PASS").orEmpty()
+val reetKeyAlias = System.getenv("REET_KEY_ALIAS").orEmpty()
+val reetKeyPass = System.getenv("REET_KEY_PASS").orEmpty()
+val hasReetSigning = reetKeystorePath.isNotBlank() &&
+    file(reetKeystorePath).exists() &&
+    reetKeystorePass.isNotBlank() &&
+    reetKeyAlias.isNotBlank() &&
+    reetKeyPass.isNotBlank()
+
+fun gradleEscape(raw: String): String =
+    "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "com.reet.ai"
     compileSdk = 36
@@ -12,19 +25,40 @@ android {
         applicationId = "com.reet.ai"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = System.getenv("REET_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        versionName = System.getenv("REET_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+
+        // Empty in public CI builds unless explicitly supplied in a private/local environment.
+        buildConfigField("String", "PRESET_GROQ_KEY", gradleEscape(System.getenv("REET_PRESET_GROQ_KEY").orEmpty()))
+        buildConfigField("String", "PRESET_ELEVENLABS_KEY", gradleEscape(System.getenv("REET_PRESET_ELEVENLABS_KEY").orEmpty()))
+    }
+
+    signingConfigs {
+        if (hasReetSigning) {
+            create("reet") {
+                storeFile = file(reetKeystorePath)
+                storePassword = reetKeystorePass
+                keyAlias = reetKeyAlias
+                keyPassword = reetKeyPass
+            }
+        }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
+            if (hasReetSigning) {
+                signingConfig = signingConfigs.getByName("reet")
+            }
         }
         release {
             isMinifyEnabled = false
+            if (hasReetSigning) {
+                signingConfig = signingConfigs.getByName("reet")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

@@ -1,5 +1,6 @@
 package com.reet.ai.data
 
+import com.reet.ai.BuildConfig
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
 import com.reet.ai.security.SecretsStore
@@ -18,6 +19,12 @@ class ProviderRepository(
     fun ensureDefaults() {
         val existingIds = db.listProviders().mapTo(mutableSetOf()) { it.id }
         defaults().filterNot { it.id in existingIds }.forEach { db.upsertProvider(it) }
+        if (BuildConfig.PRESET_GROQ_KEY.isNotBlank() && !secrets.has(SecretsStore.KEY_GROQ)) {
+            secrets.put(SecretsStore.KEY_GROQ, BuildConfig.PRESET_GROQ_KEY)
+        }
+        if (BuildConfig.PRESET_ELEVENLABS_KEY.isNotBlank() && !secrets.has(SecretsStore.KEY_ELEVENLABS)) {
+            secrets.put(SecretsStore.KEY_ELEVENLABS, BuildConfig.PRESET_ELEVENLABS_KEY)
+        }
     }
 
     fun list(): List<ProviderConfig> {
