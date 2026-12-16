@@ -1,9 +1,11 @@
 package com.reet.ai.data
 
 import com.reet.ai.BuildConfig
+import com.reet.ai.ai.ModelCatalog
 import com.reet.ai.core.ProviderConfig
 import com.reet.ai.core.ProviderType
 import com.reet.ai.security.SecretsStore
+import java.security.MessageDigest
 
 /**
  * Provider configuration + encrypted credential storage.
@@ -19,11 +21,38 @@ class ProviderRepository(
     fun ensureDefaults() {
         val existingIds = db.listProviders().mapTo(mutableSetOf()) { it.id }
         defaults().filterNot { it.id in existingIds }.forEach { db.upsertProvider(it) }
-        if (BuildConfig.PRESET_GROQ_KEY.isNotBlank() && !secrets.has(SecretsStore.KEY_GROQ)) {
-            secrets.put(SecretsStore.KEY_GROQ, BuildConfig.PRESET_GROQ_KEY)
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_GROQ,
+            hashName = SecretsStore.KEY_PRESET_GROQ_HASH,
+            presetValue = BuildConfig.PRESET_GROQ_KEY,
+        ) {
+            val groq = db.listProviders().firstOrNull { it.id == ModelCatalog.DEFAULT_GROQ_PROVIDER_ID }
+            if (groq != null && (!groq.enabled || groq.model != ModelCatalog.DEFAULT_GROQ_MODEL_ID)) {
+                db.upsertProvider(groq.copy(enabled = true, model = ModelCatalog.DEFAULT_GROQ_MODEL_ID))
+            }
         }
-        if (BuildConfig.PRESET_ELEVENLABS_KEY.isNotBlank() && !secrets.has(SecretsStore.KEY_ELEVENLABS)) {
-            secrets.put(SecretsStore.KEY_ELEVENLABS, BuildConfig.PRESET_ELEVENLABS_KEY)
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_ELEVENLABS,
+            hashName = SecretsStore.KEY_PRESET_ELEVENLABS_HASH,
+            presetValue = BuildConfig.PRESET_ELEVENLABS_KEY,
+        )
+    }
+
+    private fun applyPresetSecret(
+        secretName: String,
+        hashName: String,
+        presetValue: String,
+        onApplied: () -> Unit = {},
+    ) {
+        if (presetValue.isBlank()) return
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(presetValue.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val prevHash = secrets.get(hashName)
+        if (!secrets.has(secretName) || prevHash != digest) {
+            secrets.put(secretName, presetValue)
+            secrets.put(hashName, digest)
+            onApplied()
         }
     }
 
@@ -114,11 +143,11 @@ class ProviderRepository(
                 model = "claude-sonnet-4-5",
             ),
             ProviderConfig(
-                id = "groq",
+                id = ModelCatalog.DEFAULT_GROQ_PROVIDER_ID,
                 type = ProviderType.GROQ,
                 label = "Groq",
                 baseUrl = "https://api.groq.com/openai/v1",
-                model = "llama-3.3-70b-versatile",
+                model = ModelCatalog.DEFAULT_GROQ_MODEL_ID,
             ),
         )
     }

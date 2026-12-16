@@ -14,6 +14,7 @@ import com.reet.ai.ai.ProviderFactory
 import com.reet.ai.ai.ProxyConfig
 import com.reet.ai.ai.parseDataUri
 import com.reet.ai.cloud.FirebaseConfigParser
+import com.reet.ai.core.AppSettings
 import com.reet.ai.core.AttachmentKind
 import com.reet.ai.core.Conversation
 import com.reet.ai.core.DateBucket
@@ -134,8 +135,13 @@ class ReetUnitTests {
         val groqModels = ModelCatalog.modelsFor(groq)
         assertTrue(groqModels.any { it.id == "llama-3.3-70b-versatile" })
         assertTrue(groqModels.any { it.id == "openai/gpt-oss-120b" })
+        assertEquals("openai/gpt-oss-20b", groqModels.first().id)
+        assertEquals("groq::openai/gpt-oss-20b", ModelCatalog.DEFAULT_GROQ_MODEL_KEY)
+        assertEquals(ModelCatalog.DEFAULT_GROQ_MODEL_KEY, AppSettings().activeModelKey)
+        val defaultModels = ProviderRepository.defaults().flatMap { ModelCatalog.modelsFor(it) }
+        assertEquals("GPT-OSS 20B", ModelCatalog.resolveActive(defaultModels, AppSettings().activeModelKey)?.label)
         assertTrue(groqModels.first { it.id == "meta-llama/llama-4-scout-17b-16e-instruct" }.supportsImages)
-        assertTrue(ProviderRepository.defaults().any { it.id == "groq" && it.type == ProviderType.GROQ })
+        assertTrue(ProviderRepository.defaults().any { it.id == "groq" && it.type == ProviderType.GROQ && it.model == "openai/gpt-oss-20b" })
 
         val proxied = ProviderFactory.create(
             gemini,

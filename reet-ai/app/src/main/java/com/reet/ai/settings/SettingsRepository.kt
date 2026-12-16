@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.reet.ai.ai.ModelCatalog
 import com.reet.ai.core.AccentColor
 import com.reet.ai.core.AppSettings
 import com.reet.ai.core.ImageProviderType
@@ -79,7 +80,15 @@ class SettingsRepository(context: Context) {
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
-        activeModelKey = this[Keys.ACTIVE_MODEL].orEmpty(),
+        activeModelKey = run {
+            val migrated = this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] ?: false
+            val stored = this[Keys.ACTIVE_MODEL].orEmpty()
+            if (!migrated) {
+                ModelCatalog.DEFAULT_GROQ_MODEL_KEY
+            } else {
+                stored.ifBlank { ModelCatalog.DEFAULT_GROQ_MODEL_KEY }
+            }
+        },
         fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
         phoneControlEnabled = this[Keys.PHONE_CONTROL] ?: true,
@@ -134,6 +143,7 @@ class SettingsRepository(context: Context) {
         this[Keys.PROXY_ENABLED] = settings.proxyEnabled
         this[Keys.PROXY_URL] = settings.proxyUrl
         this[Keys.ACTIVE_MODEL] = settings.activeModelKey
+        this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] = true
         this[Keys.FALLBACK_MODEL] = settings.fallbackModelKey
         this[Keys.ONBOARDING_DONE] = settings.onboardingDone
         this[Keys.PHONE_CONTROL] = settings.phoneControlEnabled
@@ -191,6 +201,7 @@ class SettingsRepository(context: Context) {
         val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
         val PROXY_URL = stringPreferencesKey("proxy_url")
         val ACTIVE_MODEL = stringPreferencesKey("active_model")
+        val GROQ_OSS_20B_DEFAULT_MIGRATED = booleanPreferencesKey("groq_oss_20b_default_migrated")
         val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val PHONE_CONTROL = booleanPreferencesKey("phone_control_enabled")

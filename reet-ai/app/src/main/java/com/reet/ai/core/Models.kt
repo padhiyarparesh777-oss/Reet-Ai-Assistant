@@ -240,7 +240,7 @@ data class AppSettings(
     val speakInlineVoiceReplies: Boolean = true,
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",
-    val activeModelKey: String = "",
+    val activeModelKey: String = "groq::openai/gpt-oss-20b",
     val fallbackModelKey: String = "",
     val onboardingDone: Boolean = false,
     // Special Features: Phone Control & Automation

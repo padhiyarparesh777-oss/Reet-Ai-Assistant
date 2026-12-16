@@ -12,6 +12,10 @@ import com.reet.ai.core.ProviderType
  */
 object ModelCatalog {
 
+    const val DEFAULT_GROQ_PROVIDER_ID = "groq"
+    const val DEFAULT_GROQ_MODEL_ID = "openai/gpt-oss-20b"
+    const val DEFAULT_GROQ_MODEL_KEY = "$DEFAULT_GROQ_PROVIDER_ID::$DEFAULT_GROQ_MODEL_ID"
+
     data class Entry(
         val id: String,
         val label: String,
@@ -43,10 +47,10 @@ object ModelCatalog {
     )
 
     private val groq = listOf(
+        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Default · Fast open-weights reasoning", false),
+        Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", false),
         Entry("llama-3.3-70b-versatile", "Llama 3.3 70B", "Fast flagship open-weights generalist", false),
         Entry("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Ultra-fast, low latency everyday chat", false),
-        Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", false),
-        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Fast open-weights reasoning", false),
         Entry("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout", "Fast multimodal vision + text", true),
         Entry("qwen/qwen3-32b", "Qwen 3 32B", "Strong multilingual & coding", false),
     )

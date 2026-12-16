@@ -58,7 +58,7 @@ data class ChatUiState(
     val streamingMessageId: Long? = null,
     val speaking: Boolean = false,
     val models: List<ModelSpec> = emptyList(),
-    val activeModelKey: String = "",
+    val activeModelKey: String = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
     val webSearchOn: Boolean = false,
     val transcriptionConfigured: Boolean = false,
     val transcribingAudio: Boolean = false,
@@ -91,6 +91,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             app.ensureReetMemoriesSeeded()
+            withContext(Dispatchers.IO) { app.providerRepository.ensureDefaults() }
             settings = app.settingsRepository.current()
             val transcriptionReady = withContext(Dispatchers.IO) {
                 app.audioTranscriber.isConfigured(settings)

@@ -72,7 +72,13 @@ jobs:
         if: github.ref == 'refs/heads/reet-ai-build'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY != '' }}
+          HAS_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY != '' }}
         run: |
+          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_PRESET_ELEVENLABS_KEY" = "true" ]; then
+            echo "Skipping public GitHub Release upload because private preset API key(s) are baked into the APK. Use the private Workflow Artifact (Reet-AI-Compose-APK) instead."
+            exit 0
+          fi
           cd reet-ai
           if gh release view reet-ai-apk >/dev/null 2>&1; then
             gh release upload reet-ai-apk app/build/outputs/apk/debug/app-debug.apk --clobber
