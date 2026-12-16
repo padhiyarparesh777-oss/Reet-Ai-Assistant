@@ -78,7 +78,6 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.reet.ai.ai.PhoneActionProtocol
 import com.reet.ai.core.Attachment
-import com.reet.ai.ai.PhoneActionProtocol
 import com.reet.ai.core.AttachmentKind
 import com.reet.ai.core.Message
 import com.reet.ai.core.Role
@@ -433,7 +432,6 @@ fun MessageRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         )
                     }
-                    }
                 }
             }
         }
@@ -510,7 +508,6 @@ private fun attachmentStrip(attachments: List<Attachment>, onPreview: (String) -
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
                     }
                 }
             }
