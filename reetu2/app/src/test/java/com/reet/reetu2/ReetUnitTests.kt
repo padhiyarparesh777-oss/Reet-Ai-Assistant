@@ -327,28 +327,21 @@ class ReetUnitTests {
 
     @Test
     fun memoryEngineDefaultsAndFirebaseConfigParserWork() {
-        val factsText = MemoryEngine.DEFAULT_REET_FACTS.joinToString("\n") { it.fact }
-        assertTrue(factsText.contains("27/08/2026"))
-        assertTrue(factsText.contains("Bhartiben"))
-        assertTrue(factsText.contains("Vadodara"))
-        assertTrue(factsText.contains("16/08/2008"))
-        assertTrue(factsText.contains("3 times"))
-        assertTrue(factsText.contains("6 years"))
-        assertTrue(factsText.contains("Reetu") && factsText.contains("Reetly"))
+        assertTrue(MemoryEngine.DEFAULT_REET_FACTS.isEmpty())
 
-        val extracted = MemoryEngine.extractMemories("Yaad rakhna Reetu ko cold coffee bahut pasand hai")
+        val extracted = MemoryEngine.extractMemories("Yaad rakhna mujhe cold coffee bahut pasand hai")
         assertTrue(extracted.any { it.first.contains("cold coffee") })
-        val reetlyExtracted = MemoryEngine.extractMemories("Reetly ko panipuri pasand hai")
-        assertTrue(reetlyExtracted.any { it.second == "reet" })
+        assertTrue(MemoryEngine.extractMemories("Reetly ko panipuri pasand hai").isEmpty())
+        assertTrue(MemoryEngine.extractMemories("Meri girlfriend ko coffee pasand hai").isEmpty())
         assertTrue(MemoryEngine.extractMemories("Reet ka birthday kab hai?").isEmpty())
 
         val items = listOf(
             MemoryItem(id = 1L, docId = "m1", fact = "Likes coffee", category = "preference", keywords = "coffee"),
-            MemoryItem(id = 2L, docId = "m2", fact = "Reet lives in Vadodara", category = "reet", keywords = "reet vadodara"),
+            MemoryItem(id = 2L, docId = "m2", fact = "Office starts at 10 AM", category = "routine", keywords = "office 10"),
         )
         val retrieved = MemoryEngine.retrieveRelevant("coffee", items, limit = 5)
         assertEquals(2, retrieved.size)
-        assertEquals("m2", retrieved.first().docId)
+        assertEquals("m1", retrieved.first().docId)
 
         val parsed = FirebaseConfigParser.parseJson(
             """
