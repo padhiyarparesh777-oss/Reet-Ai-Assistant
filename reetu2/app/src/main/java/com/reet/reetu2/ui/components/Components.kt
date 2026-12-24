@@ -9,31 +9,32 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,45 +46,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
 import kotlinx.coroutines.delay
 
-/** Original Reetu2.0 mark: rounded gradient tile with a white R monogram. */
+enum class StatusTone { NEUTRAL, ACCENT, SUCCESS, WARNING, DANGER }
+
 @Composable
 fun ReetLogo(modifier: Modifier = Modifier, size: Int = 30) {
-    val palette = MaterialTheme.colorScheme
-    Box(
-        modifier = modifier
-            .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.3).dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(palette.primary, palette.primary.copy(alpha = 0.72f)),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "R",
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size * 0.58).sp,
-        )
-    }
+    ReetuMark(modifier = modifier, size = size.dp)
 }
 
 @Composable
 fun BrandTitle(modifier: Modifier = Modifier) {
+    val type = LocalReetuTypography.current
     Text(
-        text = "Reetu2.0",
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurface,
+        text = "Reetu",
+        style = type.body.copy(fontWeight = FontWeight.Medium),
+        color = ReetuColors.textPrimary,
         modifier = modifier,
     )
 }
@@ -95,48 +84,89 @@ fun Avatar(name: String, size: Int = 34, modifier: Modifier = Modifier) {
             .take(2).joinToString("") { it.first().uppercase() }
             .ifBlank { "U" }
     }
-    Box(
-        modifier = modifier
-            .size(size.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-        contentAlignment = Alignment.Center,
+    Surface(
+        modifier = modifier.size(size.dp),
+        shape = CircleShape,
+        color = ReetuColors.surface2,
+        border = BorderStroke(1.dp, ReetuColors.hairline),
     ) {
-        Text(
-            text = initials,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = (size * 0.38).sp,
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = initials,
+                color = ReetuColors.accent,
+                fontWeight = FontWeight.Medium,
+                fontSize = (size * 0.36).sp,
+            )
+        }
     }
 }
 
-/** Small pill used for labels, status and metadata. */
 @Composable
 fun StatusPill(
     text: String,
     modifier: Modifier = Modifier,
-    container: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    content: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    tone: StatusTone = StatusTone.NEUTRAL,
+    showDot: Boolean = false,
+    container: Color? = null,
+    content: Color? = null,
 ) {
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(container)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+    val type = LocalReetuTypography.current
+    val resolvedContainer = container ?: when (tone) {
+        StatusTone.NEUTRAL -> ReetuColors.surface2
+        StatusTone.ACCENT -> ReetuColors.accentSoft
+        StatusTone.SUCCESS -> ReetuColors.success.copy(alpha = 0.12f)
+        StatusTone.WARNING -> ReetuColors.warning.copy(alpha = 0.12f)
+        StatusTone.DANGER -> ReetuColors.danger.copy(alpha = 0.12f)
+    }
+    val resolvedContent = content ?: when (tone) {
+        StatusTone.NEUTRAL -> ReetuColors.textSecondary
+        StatusTone.ACCENT -> ReetuColors.accent
+        StatusTone.SUCCESS -> ReetuColors.success
+        StatusTone.WARNING -> ReetuColors.warning
+        StatusTone.DANGER -> ReetuColors.danger
+    }
+    val border = when (tone) {
+        StatusTone.NEUTRAL -> ReetuColors.hairline
+        else -> resolvedContent.copy(alpha = 0.28f)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(ReetuRadius.pill),
+        color = resolvedContainer,
+        border = BorderStroke(1.dp, border),
     ) {
-        Text(text = text, style = MaterialTheme.typography.labelSmall, color = content, maxLines = 1)
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(resolvedContent),
+                )
+            }
+            Text(
+                text = text,
+                style = type.meta,
+                color = resolvedContent,
+                maxLines = 1,
+            )
+        }
     }
 }
 
 @Composable
 fun SectionHeader(text: String, modifier: Modifier = Modifier) {
+    val type = LocalReetuTypography.current
     Text(
         text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        letterSpacing = 0.8.sp,
-        modifier = modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        style = type.section,
+        color = ReetuColors.textSecondary,
+        modifier = modifier.padding(horizontal = ReetuSpacing.xxs, vertical = ReetuSpacing.xs),
     )
 }
 
@@ -145,47 +175,18 @@ fun PreferenceRow(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    icon: ImageVector? = null,
     trailing: @Composable (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = onClick != null) { onClick?.invoke() }
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(21.dp),
-            )
-            Spacer(Modifier.width(14.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-        }
-        if (trailing != null) {
-            Spacer(Modifier.width(10.dp))
-            trailing()
-        }
-    }
+    SettingRow(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        trailing = trailing,
+        onClick = onClick,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -194,29 +195,20 @@ fun ToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    icon: ImageVector? = null,
 ) {
-    PreferenceRow(
+    SettingToggleRow(
         title = title,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
         subtitle = subtitle,
         icon = icon,
-        onClick = { onCheckedChange(!checked) },
-        trailing = {
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
-        },
     )
 }
 
 @Composable
 fun SettingsCard(content: @Composable () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(vertical = 4.dp)) { content() }
-    }
+    SettingsGroup { content() }
 }
 
 @Composable
@@ -225,31 +217,11 @@ fun SimpleTopBar(
     onBack: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "Back",
-                )
-            }
-        } else {
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) { actions() }
-    }
+    TopBar(
+        title = title,
+        onBack = onBack,
+        actions = { actions() },
+    )
 }
 
 @Composable
@@ -257,65 +229,70 @@ fun EmptyState(
     title: String,
     message: String,
     modifier: Modifier = Modifier,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    icon: ImageVector? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
+    val type = LocalReetuTypography.current
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(32.dp),
+            .padding(ReetuSpacing.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(40.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(28.dp),
+                tint = ReetuColors.textMuted,
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(ReetuSpacing.md))
         }
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = type.body.copy(fontWeight = FontWeight.Medium),
+            color = ReetuColors.textPrimary,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(6.dp))
         Text(
             text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = type.bodySmall,
+            color = ReetuColors.textSecondary,
             textAlign = TextAlign.Center,
         )
         if (action != null) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(ReetuSpacing.md))
             action()
         }
     }
 }
 
-/** Three-dot typing indicator shown while the first token is pending. */
 @Composable
 fun TypingDots(modifier: Modifier = Modifier) {
+    val animations = LocalAnimationsEnabled.current
     val transition = rememberInfiniteTransition(label = "typing")
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         repeat(3) { index ->
-            val alpha by transition.animateFloat(
-                initialValue = 0.25f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(520, delayMillis = index * 140, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "dot$index",
-            )
+            val alpha = if (animations) {
+                val animated by transition.animateFloat(
+                    initialValue = 0.28f,
+                    targetValue = 0.95f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(520, delayMillis = index * 140, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "dot$index",
+                )
+                animated
+            } else {
+                0.7f
+            }
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)),
+                    .background(ReetuColors.accent.copy(alpha = alpha)),
             )
         }
     }
@@ -330,15 +307,27 @@ fun RenameDialog(
     onConfirm: (String) -> Unit,
 ) {
     var value by remember { mutableStateOf(initial) }
+    val type = LocalReetuTypography.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        containerColor = ReetuColors.surface1,
+        titleContentColor = ReetuColors.textPrimary,
+        textContentColor = ReetuColors.textSecondary,
+        title = { Text(title, style = type.title) },
         text = {
             OutlinedTextField(
                 value = value,
                 onValueChange = { value = it },
                 label = { Text(label) },
                 singleLine = true,
+                shape = RoundedCornerShape(ReetuRadius.sm),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = ReetuColors.accent,
+                    unfocusedBorderColor = ReetuColors.hairline,
+                    focusedTextColor = ReetuColors.textPrimary,
+                    unfocusedTextColor = ReetuColors.textPrimary,
+                    cursorColor = ReetuColors.accent,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         },
@@ -350,9 +339,13 @@ fun RenameDialog(
                         onDismiss()
                     }
                 },
-            ) { Text("Save") }
+            ) { Text("Save", color = ReetuColors.accent) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = ReetuColors.textSecondary)
+            }
+        },
     )
 }
 
@@ -365,53 +358,104 @@ fun ConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(message) },
-        confirmButton = {
-            TextButton(onClick = {
-                onConfirm()
-                onDismiss()
-            }) {
-                Text(
-                    confirmLabel,
-                    color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ConfirmSheet(
+        title = title,
+        detail = message,
+        confirmLabel = confirmLabel,
+        destructive = destructive,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
     )
 }
 
-/** One-line status banner with optional dismiss. */
 @Composable
-fun BannerBar(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+fun InlineBanner(
+    message: String,
+    modifier: Modifier = Modifier,
+    tone: StatusTone = StatusTone.ACCENT,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+    autoDismissMs: Long? = if (tone == StatusTone.SUCCESS) 4000L else null,
+) {
+    val type = LocalReetuTypography.current
+    if (autoDismissMs != null && onDismiss != null) {
+        LaunchedEffect(message) {
+            delay(autoDismissMs)
+            onDismiss()
+        }
+    }
+    val railColor = when (tone) {
+        StatusTone.NEUTRAL -> ReetuColors.textMuted
+        StatusTone.ACCENT -> ReetuColors.accent
+        StatusTone.SUCCESS -> ReetuColors.success
+        StatusTone.WARNING -> ReetuColors.warning
+        StatusTone.DANGER -> ReetuColors.danger
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        shape = RoundedCornerShape(14.dp),
+        color = ReetuColors.surface2,
+        border = BorderStroke(1.dp, ReetuColors.hairline),
+        shape = RoundedCornerShape(ReetuRadius.md),
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(railColor),
+            )
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.weight(1f),
+                style = type.bodySmall,
+                color = ReetuColors.textPrimary,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = ReetuSpacing.sm, vertical = 10.dp),
             )
-            IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Dismiss",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(16.dp),
-                )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                ) {
+                    Text(actionLabel, style = type.label, color = railColor)
+                }
+            }
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Dismiss",
+                        tint = ReetuColors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+fun BannerBar(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val isError = message.contains("fail", ignoreCase = true) ||
+        message.contains("error", ignoreCase = true) ||
+        message.contains("needed", ignoreCase = true) ||
+        message.contains("not ", ignoreCase = true)
+    InlineBanner(
+        message = message,
+        tone = if (isError) StatusTone.WARNING else StatusTone.ACCENT,
+        onDismiss = onDismiss,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -420,13 +464,12 @@ fun SaveTick(visible: Boolean, modifier: Modifier = Modifier) {
         Icon(
             imageVector = Icons.Outlined.Check,
             contentDescription = "Saved",
-            tint = MaterialTheme.colorScheme.primary,
+            tint = ReetuColors.success,
             modifier = Modifier.size(18.dp),
         )
     }
 }
 
-/** Fades content in with a small delay, used by the empty state. */
 @Composable
 fun DelayedAppear(content: @Composable () -> Unit) {
     var visible by remember { mutableStateOf(false) }

@@ -1,124 +1,183 @@
 package com.reet.reetu2.ui.theme
 
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
+import android.provider.Settings
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.reet.reetu2.core.AccentColor
 import com.reet.reetu2.core.ThemeMode
 
-/** Accent palettes. Each accent keeps the same contrast behaviour in light/dark. */
-data class AccentPalette(
-    val primary: Color,
-    val primaryDark: Color,
-    val container: Color,
-    val containerDark: Color,
+@Immutable
+data class ReetuTypographyTokens(
+    val display: TextStyle,
+    val title: TextStyle,
+    val section: TextStyle,
+    val body: TextStyle,
+    val bodySmall: TextStyle,
+    val label: TextStyle,
+    val meta: TextStyle,
+    val mono: TextStyle,
+    val hudState: TextStyle,
 )
 
-fun AccentColor.palette(): AccentPalette = when (this) {
-    AccentColor.BLUE -> AccentPalette(Color(0xFF2563EB), Color(0xFF3B82F6), Color(0xFFDBEAFE), Color(0xFF1E3A8A))
-    AccentColor.INDIGO -> AccentPalette(Color(0xFF4F46E5), Color(0xFF6366F1), Color(0xFFE0E7FF), Color(0xFF312E81))
-    AccentColor.TEAL -> AccentPalette(Color(0xFF0D9488), Color(0xFF14B8A6), Color(0xFFCCFBF1), Color(0xFF134E4A))
-    AccentColor.VIOLET -> AccentPalette(Color(0xFF7C3AED), Color(0xFF8B5CF6), Color(0xFFEDE9FE), Color(0xFF4C1D95))
-    AccentColor.ROSE -> AccentPalette(Color(0xFFE11D48), Color(0xFFF43F5E), Color(0xFFFFE4E6), Color(0xFF881337))
-    AccentColor.AMBER -> AccentPalette(Color(0xFFB45309), Color(0xFFF59E0B), Color(0xFFFEF3C7), Color(0xFF78350F))
+private fun buildReetuTypography(scale: Float): ReetuTypographyTokens {
+    val s = scale.coerceIn(0.85f, 1.3f)
+    return ReetuTypographyTokens(
+        display = TextStyle(
+            fontSize = (30f * s).sp,
+            lineHeight = (38f * s).sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = (-0.4f).sp,
+            color = ReetuColors.textPrimary,
+        ),
+        title = TextStyle(
+            fontSize = (22f * s).sp,
+            lineHeight = (30f * s).sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = (-0.2f).sp,
+            color = ReetuColors.textPrimary,
+        ),
+        section = TextStyle(
+            fontSize = (12f * s).sp,
+            lineHeight = (16f * s).sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.0.sp,
+            color = ReetuColors.textSecondary,
+        ),
+        body = TextStyle(
+            fontSize = (16f * s).sp,
+            lineHeight = (25f * s).sp,
+            fontWeight = FontWeight.Normal,
+            letterSpacing = 0.sp,
+            color = ReetuColors.textPrimary,
+        ),
+        bodySmall = TextStyle(
+            fontSize = (14f * s).sp,
+            lineHeight = (22f * s).sp,
+            fontWeight = FontWeight.Normal,
+            letterSpacing = 0.sp,
+            color = ReetuColors.textSecondary,
+        ),
+        label = TextStyle(
+            fontSize = (13f * s).sp,
+            lineHeight = (18f * s).sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.sp,
+            color = ReetuColors.textPrimary,
+        ),
+        meta = TextStyle(
+            fontSize = (12f * s).sp,
+            lineHeight = (16f * s).sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+            color = ReetuColors.textSecondary,
+        ),
+        mono = TextStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = (13f * s).sp,
+            lineHeight = (20f * s).sp,
+            fontWeight = FontWeight.Normal,
+            fontFeatureSettings = "tnum",
+            color = ReetuColors.textPrimary,
+        ),
+        hudState = TextStyle(
+            fontSize = (13f * s).sp,
+            lineHeight = (18f * s).sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 2.4.sp,
+            color = ReetuColors.textSecondary,
+        ),
+    )
 }
 
-private val Ink = Color(0xFF0F172A)
-private val InkSoft = Color(0xFF475569)
-private val SurfaceLight = Color(0xFFFFFFFF)
-private val BackgroundLight = Color(0xFFF7F8FA)
-private val OutlineLight = Color(0xFFE2E8F0)
-
-private val NightBg = Color(0xFF000000)
-private val NightSurface = Color(0xFF0B0E14)
-private val NightSurfaceHigh = Color(0xFF141A24)
-private val OutlineDark = Color(0xFF232B3A)
+private val ReetuColorScheme = darkColorScheme(
+    primary = ReetuColors.accent,
+    onPrimary = ReetuColors.accentInk,
+    primaryContainer = ReetuColors.accentSoft,
+    onPrimaryContainer = ReetuColors.accent,
+    secondary = ReetuColors.textSecondary,
+    onSecondary = ReetuColors.bg,
+    secondaryContainer = ReetuColors.surface2,
+    onSecondaryContainer = ReetuColors.textPrimary,
+    tertiary = ReetuColors.accent,
+    onTertiary = ReetuColors.accentInk,
+    background = ReetuColors.bg,
+    onBackground = ReetuColors.textPrimary,
+    surface = ReetuColors.surface1,
+    onSurface = ReetuColors.textPrimary,
+    surfaceVariant = ReetuColors.surface2,
+    onSurfaceVariant = ReetuColors.textSecondary,
+    surfaceContainerLowest = ReetuColors.bg,
+    surfaceContainerLow = ReetuColors.surface1,
+    surfaceContainer = ReetuColors.surface1,
+    surfaceContainerHigh = ReetuColors.surface2,
+    surfaceContainerHighest = ReetuColors.surface3,
+    outline = ReetuColors.hairline,
+    outlineVariant = ReetuColors.hairline,
+    error = ReetuColors.danger,
+    onError = Color(0xFF2B0707),
+    errorContainer = ReetuColors.danger.copy(alpha = 0.14f),
+    onErrorContainer = ReetuColors.danger,
+    scrim = ReetuColors.scrim,
+)
 
 @Composable
-fun ReetTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
-    accent: AccentColor = AccentColor.BLUE,
+fun ReetuTheme(
     fontScale: Float = 1.0f,
     animations: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+    val context = LocalContext.current
+    val systemAnimatorScale = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            )
+        }.getOrDefault(1f)
     }
-    val palette = accent.palette()
-
-    val colorScheme = if (dark) {
-        darkColorScheme(
-            primary = palette.primaryDark,
-            onPrimary = Color.White,
-            primaryContainer = palette.containerDark,
-            onPrimaryContainer = Color(0xFFDBEAFE),
-            secondary = Color(0xFF94A3B8),
-            background = NightBg,
-            onBackground = Color(0xFFE2E8F0),
-            surface = NightSurface,
-            onSurface = Color(0xFFE2E8F0),
-            surfaceVariant = NightSurfaceHigh,
-            onSurfaceVariant = Color(0xFF94A3B8),
-            surfaceContainer = NightSurface,
-            surfaceContainerHigh = NightSurfaceHigh,
-            surfaceContainerHighest = Color(0xFF1B2230),
-            outline = OutlineDark,
-            outlineVariant = Color(0xFF171D28),
-            error = Color(0xFFF87171),
-            onError = Color(0xFF450A0A),
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.primary,
-            onPrimary = Color.White,
-            primaryContainer = palette.container,
-            onPrimaryContainer = palette.containerDark,
-            secondary = InkSoft,
-            background = BackgroundLight,
-            onBackground = Ink,
-            surface = SurfaceLight,
-            onSurface = Ink,
-            surfaceVariant = Color(0xFFF1F5F9),
-            onSurfaceVariant = InkSoft,
-            surfaceContainer = Color(0xFFF8FAFC),
-            surfaceContainerHigh = Color(0xFFF1F5F9),
-            surfaceContainerHighest = Color(0xFFE2E8F0),
-            outline = OutlineLight,
-            outlineVariant = Color(0xFFEDF1F6),
-            error = Color(0xFFDC2626),
-            onError = Color.White,
-        )
-    }
+    val effectiveAnimations = animations && systemAnimatorScale > 0f
+    val tokens = remember(fontScale) { buildReetuTypography(fontScale) }
 
     val base = Typography()
-    val scaled = fontScale.coerceIn(0.85f, 1.3f)
-    val typography = Typography(
-        displaySmall = base.displaySmall.copy(fontWeight = FontWeight.SemiBold),
-        headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
-        headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-        titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-        titleMedium = base.titleMedium.copy(fontWeight = FontWeight.Medium),
-        bodyLarge = base.bodyLarge.copy(fontSize = (17 * scaled).sp, lineHeight = (26 * scaled).sp),
-        bodyMedium = base.bodyMedium.copy(fontSize = (15 * scaled).sp, lineHeight = (23 * scaled).sp),
-        bodySmall = base.bodySmall.copy(fontSize = (13 * scaled).sp, lineHeight = (19 * scaled).sp),
-        labelLarge = base.labelLarge.copy(fontWeight = FontWeight.Medium),
+    val materialTypography = Typography(
+        displaySmall = tokens.display,
+        headlineMedium = tokens.display,
+        headlineSmall = tokens.title,
+        titleLarge = tokens.title,
+        titleMedium = tokens.title.copy(
+            fontSize = (18f * fontScale.coerceIn(0.85f, 1.3f)).sp,
+            lineHeight = (24f * fontScale.coerceIn(0.85f, 1.3f)).sp,
+        ),
+        titleSmall = tokens.body.copy(fontWeight = FontWeight.Medium),
+        bodyLarge = tokens.body,
+        bodyMedium = tokens.bodySmall,
+        bodySmall = tokens.meta,
+        labelLarge = tokens.label,
+        labelMedium = tokens.meta,
+        labelSmall = tokens.section,
+        displayLarge = base.displayLarge.copy(color = ReetuColors.textPrimary),
+        displayMedium = base.displayMedium.copy(color = ReetuColors.textPrimary),
+        headlineLarge = base.headlineLarge.copy(color = ReetuColors.textPrimary),
     )
 
     val view = LocalView.current
@@ -126,55 +185,62 @@ fun ReetTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !dark
-                isAppearanceLightNavigationBars = !dark
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
             }
         }
     }
 
     MaterialTheme(
-        colorScheme = colorScheme,
-        typography = typography,
-        shapes = androidx.compose.material3.Shapes(
-            extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-            small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-            medium = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-            large = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
-            extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+        colorScheme = ReetuColorScheme,
+        typography = materialTypography,
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(ReetuRadius.sm),
+            small = RoundedCornerShape(ReetuRadius.sm),
+            medium = RoundedCornerShape(ReetuRadius.md),
+            large = RoundedCornerShape(ReetuRadius.lg),
+            extraLarge = RoundedCornerShape(ReetuRadius.xl),
         ),
     ) {
-        CompositionLocalProviderAnimations(animations, colorScheme.onBackground) {
-            content()
-        }
+        CompositionLocalProvider(
+            LocalAnimationsEnabled provides effectiveAnimations,
+            LocalReetuTypography provides tokens,
+            LocalContentColor provides ReetuColors.textPrimary,
+            content = content,
+        )
     }
 }
 
+/** Compat wrapper preserving existing call sites while enforcing Reetu2.0 AMOLED theme. */
 @Composable
-private fun CompositionLocalProviderAnimations(
-    enable: Boolean,
-    contentColor: Color,
+fun ReetTheme(
+    @Suppress("UNUSED_PARAMETER") themeMode: ThemeMode = ThemeMode.DARK,
+    @Suppress("UNUSED_PARAMETER") accent: AccentColor = AccentColor.BLUE,
+    fontScale: Float = 1.0f,
+    animations: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    // Exposed through a local so screens can skip transitions when requested,
-    // and ensure root containers without a Surface inherit theme foreground contrast.
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalAnimationsEnabled provides enable,
-        LocalContentColor provides contentColor,
+    ReetuTheme(
+        fontScale = fontScale,
+        animations = animations,
         content = content,
     )
 }
 
-val LocalAnimationsEnabled = androidx.compose.runtime.staticCompositionLocalOf { true }
+val LocalAnimationsEnabled = staticCompositionLocalOf { true }
+val LocalReetuTypography = staticCompositionLocalOf { buildReetuTypography(1.0f) }
 
-// Shared text styles used by markdown and chat rows.
 val InlineCodeStyle = TextStyle(
     fontFamily = FontFamily.Monospace,
-    fontSize = 14.sp,
-    background = Color(0x2864748B),
+    fontSize = 13.sp,
+    background = ReetuColors.surface2,
+    color = ReetuColors.textPrimary,
 )
 
 val MonospaceBlockStyle = TextStyle(
     fontFamily = FontFamily.Monospace,
     fontSize = 13.sp,
-    lineHeight = 19.sp,
+    lineHeight = 20.sp,
+    fontFeatureSettings = "tnum",
+    color = ReetuColors.textPrimary,
 )

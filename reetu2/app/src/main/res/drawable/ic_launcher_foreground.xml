@@ -4,11 +4,21 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Original Reetu2.0 mark: a rounded speech bubble with an R-shaped spark. -->
+    <!-- Minimal Reetu2.0 concentric orb mark: icy-cyan rings and center core on AMOLED black. -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M34,30 h40 a10,10 0 0 1 10,10 v22 a10,10 0 0 1 -10,10 h-18 l-12,10 v-10 h-10 a10,10 0 0 1 -10,-10 v-22 a10,10 0 0 1 10,-10 z" />
+        android:fillColor="#0B1016"
+        android:pathData="M54,26 A28,28 0 1,0 54,82 A28,28 0 1,0 54,26 Z" />
     <path
-        android:fillColor="#2563EB"
-        android:pathData="M46,42 h11 a8,8 0 0 1 0,16 h-4 l9,12 h-7 l-9,-12 v-5 h6 a3,3 0 0 0 0,-6 h-6 z" />
+        android:strokeColor="#6EE7F2"
+        android:strokeWidth="4.2"
+        android:fillColor="#00000000"
+        android:pathData="M54,26 A28,28 0 1,0 54,82 A28,28 0 1,0 54,26 Z" />
+    <path
+        android:strokeColor="#556EE7F2"
+        android:strokeWidth="2.2"
+        android:fillColor="#00000000"
+        android:pathData="M54,37 A17,17 0 1,0 54,71 A17,17 0 1,0 54,37 Z" />
+    <path
+        android:fillColor="#6EE7F2"
+        android:pathData="M54,47 A7,7 0 1,0 54,61 A7,7 0 1,0 54,47 Z" />
 </vector>

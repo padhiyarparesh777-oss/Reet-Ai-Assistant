@@ -1,5 +1,6 @@
 package com.reet.reetu2.ui.markdown
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -18,12 +19,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +42,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -41,17 +51,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material3.IconButton
-import androidx.compose.runtime.LaunchedEffect
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
 import kotlinx.coroutines.delay
-
-// ---------------------------------------------------------------------------
-// Block model + parser
-// ---------------------------------------------------------------------------
 
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -94,7 +97,7 @@ object MarkdownParser {
 
                 trimmed.startsWith("$$") -> {
                     val builder = StringBuilder()
-                    var rest = trimmed.removePrefix("$$")
+                    val rest = trimmed.removePrefix("$$")
                     if (rest.trimEnd().endsWith("$$") && rest.length > 1) {
                         builder.append(rest.removeSuffix("$$").trim())
                         index += 1
@@ -226,10 +229,6 @@ object MarkdownParser {
         trimmed.replaceFirst(Regex("^\\d{1,3}[.)]\\s+"), "")
 }
 
-// ---------------------------------------------------------------------------
-// Renderer
-// ---------------------------------------------------------------------------
-
 @Composable
 fun MarkdownText(
     text: String,
@@ -246,31 +245,37 @@ fun MarkdownText(
 
 @Composable
 private fun MarkdownBlockView(block: MdBlock, onLinkClick: ((String) -> Unit)?) {
+    val type = LocalReetuTypography.current
     when (block) {
         is MdBlock.Heading -> {
             val style = when (block.level) {
-                1 -> MaterialTheme.typography.headlineSmall
-                2 -> MaterialTheme.typography.titleLarge
-                3 -> MaterialTheme.typography.titleMedium
-                else -> MaterialTheme.typography.titleSmall
+                1 -> type.title
+                2 -> type.title.copy(fontSize = 19.sp, lineHeight = 26.sp)
+                3 -> type.body.copy(fontWeight = FontWeight.SemiBold)
+                else -> type.bodySmall.copy(fontWeight = FontWeight.SemiBold, color = ReetuColors.textPrimary)
             }
             InlineMarkdown(
                 text = block.text,
-                style = style.copy(fontWeight = FontWeight.SemiBold),
+                style = style.copy(fontWeight = FontWeight.Medium),
                 onLinkClick = onLinkClick,
             )
         }
 
         is MdBlock.Paragraph ->
-            InlineMarkdown(text = block.text, style = MaterialTheme.typography.bodyLarge, onLinkClick = onLinkClick)
+            InlineMarkdown(text = block.text, style = type.body, onLinkClick = onLinkClick)
 
         is MdBlock.BulletList -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             block.items.forEach { item ->
                 Row {
-                    Text("•", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.width(18.dp))
+                    Text(
+                        "•",
+                        style = type.body,
+                        color = ReetuColors.textSecondary,
+                        modifier = Modifier.width(18.dp),
+                    )
                     InlineMarkdown(
                         text = item,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = type.body,
                         modifier = Modifier.weight(1f),
                         onLinkClick = onLinkClick,
                     )
@@ -283,13 +288,14 @@ private fun MarkdownBlockView(block: MdBlock, onLinkClick: ((String) -> Unit)?) 
                 Row {
                     Text(
                         "${number + 1}.",
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = type.body,
+                        color = ReetuColors.textSecondary,
                         modifier = Modifier.width(24.dp),
                         fontWeight = FontWeight.Medium,
                     )
                     InlineMarkdown(
                         text = item,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = type.body,
                         modifier = Modifier.weight(1f),
                         onLinkClick = onLinkClick,
                     )
@@ -304,20 +310,17 @@ private fun MarkdownBlockView(block: MdBlock, onLinkClick: ((String) -> Unit)?) 
         is MdBlock.Quote -> Row(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
-                    .width(3.dp)
+                    .width(2.dp)
                     .padding(vertical = 2.dp)
-                    .background(MaterialTheme.colorScheme.primary)
+                    .background(ReetuColors.accent.copy(alpha = 0.7f))
                     .align(Alignment.CenterVertically),
             ) {
-                Spacer(Modifier.size(3.dp, 1.dp))
+                Spacer(Modifier.size(2.dp, 16.dp))
             }
             Spacer(Modifier.width(10.dp))
             InlineMarkdown(
                 text = block.text,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontStyle = FontStyle.Italic,
-                ),
+                style = type.bodySmall.copy(color = ReetuColors.textSecondary),
                 modifier = Modifier.weight(1f),
                 onLinkClick = onLinkClick,
             )
@@ -325,29 +328,28 @@ private fun MarkdownBlockView(block: MdBlock, onLinkClick: ((String) -> Unit)?) 
 
         is MdBlock.Math -> MathCard(block.expression)
 
-        MdBlock.Rule -> Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp)
-                .height(1.dp)
-                .background(MaterialTheme.colorScheme.outline),
+        MdBlock.Rule -> HorizontalDivider(
+            modifier = Modifier.padding(vertical = 6.dp),
+            thickness = 1.dp,
+            color = ReetuColors.hairline,
         )
     }
 }
 
 @Composable
 private fun MathCard(expression: String) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp))
-            .padding(14.dp),
+    val type = LocalReetuTypography.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ReetuColors.surface1,
+        border = BorderStroke(1.dp, ReetuColors.hairline),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
             text = expression,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 15.sp,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = type.mono,
+            color = ReetuColors.textPrimary,
+            modifier = Modifier.padding(14.dp),
         )
     }
 }
@@ -355,21 +357,23 @@ private fun MathCard(expression: String) {
 @Composable
 private fun DataTable(block: MdBlock.Table) {
     val scroll = rememberScrollState()
+    val type = LocalReetuTypography.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            .border(1.dp, ReetuColors.hairline, RoundedCornerShape(12.dp))
+            .background(ReetuColors.surface1, RoundedCornerShape(12.dp))
             .horizontalScroll(scroll),
     ) {
         Row(
             modifier = Modifier
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .background(ReetuColors.surface2)
                 .padding(vertical = 10.dp),
         ) {
             block.header.forEach { cell ->
                 InlineMarkdown(
                     text = cell,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = type.label,
                     modifier = Modifier
                         .width(140.dp)
                         .padding(horizontal = 10.dp),
@@ -381,14 +385,14 @@ private fun DataTable(block: MdBlock.Table) {
                 modifier = Modifier
                     .background(
                         if (rowIndex % 2 == 0) Color.Transparent
-                        else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f),
+                        else ReetuColors.surface2.copy(alpha = 0.45f),
                     )
                     .padding(vertical = 8.dp),
             ) {
                 row.forEach { cell ->
                     InlineMarkdown(
                         text = cell,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = type.bodySmall.copy(color = ReetuColors.textPrimary),
                         modifier = Modifier
                             .width(140.dp)
                             .padding(horizontal = 10.dp),
@@ -399,19 +403,15 @@ private fun DataTable(block: MdBlock.Table) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Inline formatting
-// ---------------------------------------------------------------------------
-
 @Composable
 fun InlineMarkdown(
     text: String,
-    style: androidx.compose.ui.text.TextStyle,
+    style: TextStyle,
     modifier: Modifier = Modifier,
     onLinkClick: ((String) -> Unit)? = null,
 ) {
-    val linkColor = MaterialTheme.colorScheme.primary
-    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val linkColor = ReetuColors.accent
+    val codeBg = ReetuColors.surface2
     val annotated = remember(text, style, linkColor, codeBg) {
         inlineAnnotated(text, linkColor, codeBg)
     }
@@ -457,7 +457,7 @@ private fun AnnotatedString.Builder.appendInlineInto(
                 val marker = rest.substring(0, 2)
                 val end = rest.indexOf(marker, 2)
                 if (end > 2) {
-                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                    pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
                     appendInlineInto(rest.substring(2, end), linkColor, codeBg)
                     pop()
                     i += end + 2
@@ -486,8 +486,9 @@ private fun AnnotatedString.Builder.appendInlineInto(
                     pushStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             background = codeBg,
+                            color = ReetuColors.textPrimary,
                         ),
                     )
                     append(rest.substring(1, end))
@@ -506,7 +507,7 @@ private fun AnnotatedString.Builder.appendInlineInto(
                     val urlEnd = rest.indexOf(')', urlStart + 2)
                     if (urlEnd > 0) {
                         val alt = rest.substring(2, labelEnd)
-                        pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = MaterialThemeColorFallback.tertiary))
+                        pushStyle(SpanStyle(color = linkColor))
                         append("[image: ${alt.ifBlank { "attachment" }}]")
                         pop()
                         i += urlEnd + 1
@@ -584,18 +585,10 @@ private fun AnnotatedString.Builder.appendInlineInto(
     }
 }
 
-/** Used only for image placeholder styling; resolved from theme at composition time elsewhere. */
-private object MaterialThemeColorFallback {
-    val tertiary = Color(0xFF7C3AED)
-}
-
-// ---------------------------------------------------------------------------
-// Code blocks
-// ---------------------------------------------------------------------------
-
 @Composable
 private fun CodeBlock(language: String, code: String) {
     val clipboard = LocalClipboardManager.current
+    val type = LocalReetuTypography.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -605,50 +598,49 @@ private fun CodeBlock(language: String, code: String) {
     }
     val highlighted = remember(code, language) { highlight(code, language) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF0D1526), RoundedCornerShape(14.dp)),
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ReetuColors.surface1,
+        border = BorderStroke(1.dp, ReetuColors.hairline),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF13203A), RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = language.ifBlank { "code" }.lowercase(),
-                color = Color(0xFF93A4C3),
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = {
-                clipboard.setText(AnnotatedString(code))
-                copied = true
-            }) {
-                Icon(
-                    imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                    contentDescription = if (copied) "Copied" else "Copy code",
-                    tint = Color(0xFF93A4C3),
-                    modifier = Modifier.size(18.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ReetuColors.surface2)
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = language.ifBlank { "code" }.lowercase(),
+                    color = ReetuColors.textSecondary,
+                    style = type.meta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = {
+                    clipboard.setText(AnnotatedString(code))
+                    copied = true
+                }) {
+                    Icon(
+                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = if (copied) "Copied" else "Copy code",
+                        tint = if (copied) ReetuColors.success else ReetuColors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                Text(
+                    text = highlighted,
+                    style = type.mono,
+                    modifier = Modifier.padding(14.dp),
+                    softWrap = false,
                 )
             }
-        }
-        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            Text(
-                text = highlighted,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                ),
-                color = Color(0xFFDCE6F5),
-                modifier = Modifier.padding(14.dp),
-                softWrap = false,
-            )
         }
     }
 }
@@ -696,11 +688,11 @@ private val keywords = mapOf(
 private fun highlight(code: String, language: String): AnnotatedString {
     val lang = language.lowercase().substringBefore(' ').ifBlank { "text" }
     val keywordSet = keywords[lang]?.map { it.lowercase() }?.toSet().orEmpty()
-    val default = Color(0xFFDCE6F5)
-    val keywordColor = Color(0xFF93C5FD)
-    val stringColor = Color(0xFF86EFAC)
-    val commentColor = Color(0xFF64748B)
-    val numberColor = Color(0xFFFCA5A5)
+    val default = ReetuColors.textPrimary
+    val keywordColor = ReetuColors.accent
+    val stringColor = ReetuColors.success
+    val commentColor = ReetuColors.textMuted
+    val numberColor = ReetuColors.warning
 
     return buildAnnotatedString {
         var i = 0

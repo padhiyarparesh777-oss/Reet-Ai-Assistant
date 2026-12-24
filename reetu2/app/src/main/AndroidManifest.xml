@@ -99,8 +99,8 @@
         <service
             android:name=".phone.ReetQuickTileService"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
-            android:label="Reetu2.0 Voice"
+            android:icon="@drawable/ic_stat_reet"
+            android:label="Reetu"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -114,7 +114,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Interactive floating Reetu2.0 companion pet overlay over apps for quick voice and chat access." />
+                android:value="Floating Reetu voice orb overlay over apps for quick voice and assistant access." />
         </service>
 
         <receiver

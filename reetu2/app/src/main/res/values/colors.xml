@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#2563EB</color>
-    <color name="brand_blue">#2563EB</color>
-    <color name="window_background">#000000</color>
+    <color name="ic_launcher_background">#05070A</color>
+    <color name="brand_cyan">#6EE7F2</color>
+    <color name="window_background">#05070A</color>
 </resources>
