@@ -199,7 +199,7 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
             if (femaleCandidate != null) engine.voice = femaleCandidate
         }
         engine.setSpeechRate(speed.coerceIn(0.6f, 1.6f))
-        val id = "reet_${utteranceSeq.incrementAndGet()}"
+        val id = "reetu_${utteranceSeq.incrementAndGet()}"
         val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
         if (res == TextToSpeech.ERROR) {
             onSpeakingChanged?.invoke(false)

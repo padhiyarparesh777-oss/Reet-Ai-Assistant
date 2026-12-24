@@ -1,23 +1,39 @@
 package com.reet.reetu2.phone
 
+import android.Manifest
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.content.ContextCompat
 import com.reet.reetu2.MainActivity
+import com.reet.reetu2.ui.hud.OrbState
+import com.reet.reetu2.ui.hud.ReetuOrbStateBus
 
 /**
- * Android Quick Settings tile letting the user open Reetu2.0 Voice Mode
+ * Android Quick Settings tile letting the user open Reetu's Voice HUD
  * from the notification shade over any app.
  */
 class ReetQuickTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        val micGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        val currentOrb = ReetuOrbStateBus.state.value
         qsTile?.apply {
-            state = Tile.STATE_INACTIVE
-            label = "Reetu2.0 Voice"
+            state = if (currentOrb != OrbState.IDLE) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            label = "Reetu"
+            subtitle = when {
+                !micGranted -> "Mic needed"
+                currentOrb == OrbState.LISTENING -> "Listening"
+                currentOrb == OrbState.SPEAKING -> "Speaking"
+                else -> "Tap to talk"
+            }
             updateTile()
         }
     }

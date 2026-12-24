@@ -54,7 +54,7 @@ object NeuralTtsUtils {
             .replace(Regex("```[\\s\\S]*?```"), " ")
             .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), " ")
             .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
-            .replace(Regex("[*_`#>|~✓⚠]"), "")
+            .replace(Regex("[*_`#>|~✓⚠✕●]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
         if (clean.length <= maxChars) return clean
@@ -176,7 +176,7 @@ internal object NeuralTtsClient {
             readTimeout = 15_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("User-Agent", "ReetAI/1.0")
+            setRequestProperty("User-Agent", "Reetu2.0/2.0")
         }
         val cancelPost = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { postConn.disconnect() } }
         val eventId = try {
@@ -197,7 +197,7 @@ internal object NeuralTtsClient {
             connectTimeout = 10_000
             readTimeout = 20_000
             setRequestProperty("Accept", "text/event-stream")
-            setRequestProperty("User-Agent", "ReetAI/1.0")
+            setRequestProperty("User-Agent", "Reetu2.0/2.0")
         }
         val cancelSse = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { sseConn.disconnect() } }
         val sseBody = try {
@@ -217,7 +217,7 @@ internal object NeuralTtsClient {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 15_000
-            setRequestProperty("User-Agent", "ReetAI/1.0")
+            setRequestProperty("User-Agent", "Reetu2.0/2.0")
         }
         val cancelDl = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { dlConn.disconnect() } }
         try {
@@ -235,7 +235,7 @@ internal object NeuralTtsClient {
 
     private fun writeTempMp3(cacheDir: File, bytes: ByteArray): File {
         val dir = File(cacheDir, "tts").apply { mkdirs() }
-        val out = File(dir, "reet_voice_${System.currentTimeMillis()}.mp3")
+        val out = File(dir, "reetu_voice_${System.currentTimeMillis()}.mp3")
         out.writeBytes(bytes)
         return out
     }

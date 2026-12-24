@@ -10,14 +10,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -31,7 +25,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -39,34 +32,36 @@ import androidx.core.content.ContextCompat
 import com.reet.reetu2.MainActivity
 import com.reet.reetu2.R
 import com.reet.reetu2.ReetApp
+import com.reet.reetu2.ui.hud.OrbState
+import com.reet.reetu2.ui.hud.ReetuOrbStateBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
- * Interactive floating Reet / Reetu / Reetly companion overlay that runs over all apps
- * inside a foreground service so the user can launch Voice or Chat in one tap.
+ * Floating Reetu orb overlay running inside a foreground service over other apps.
+ * Tap starts voice listening; long-press opens a compact 3-item menu (Talk / Open Reetu / Hide).
  */
 class ReetFloatingPetService : Service() {
 
     private var windowManager: WindowManager? = null
     private var rootLayout: LinearLayout? = null
     private var menuCard: LinearLayout? = null
-    private var avatarView: FloatingPetAvatarView? = null
+    private var orbView: ReetuOrbOverlayView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var snapAnimator: ValueAnimator? = null
     private var foregroundStarted = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val nicknameCycle = listOf("Reet", "Reetu", "Reetly")
-    private var nicknameIdx = 0
-
+    private var longPressTriggered = false
+    private val longPressRunnable = Runnable {
+        longPressTriggered = true
+        setMenuExpanded(true)
+    }
     private val autoCollapseMenu = Runnable {
         setMenuExpanded(false)
     }
@@ -74,10 +69,10 @@ class ReetFloatingPetService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForegroundNotification()
+        ensureForegroundNotification(ReetuOrbStateBus.state.value)
         when (intent?.action) {
             ACTION_STOP -> {
-                serviceScope.launch {
+                serviceScope.launch(Dispatchers.IO) {
                     runCatching {
                         val repo = (application as ReetApp).settingsRepository
                         val cur = repo.current()
@@ -87,84 +82,65 @@ class ReetFloatingPetService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_STOP_ACTIVE -> {
+                ReetuOrbStateBus.requestStop()
+                return START_STICKY
+            }
             else -> {
                 if (!Settings.canDrawOverlays(this)) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 if (rootLayout == null) {
-                    attachFloatingPetOverlay()
+                    attachOrbOverlay()
+                    observeOrbState()
                 }
             }
         }
         return START_STICKY
     }
 
+    private fun observeOrbState() {
+        serviceScope.launch {
+            ReetuOrbStateBus.state.collect { state ->
+                orbView?.setOrbState(state)
+                if (foregroundStarted) {
+                    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    manager.notify(NOTIFICATION_ID, buildNotification(state))
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
+        mainHandler.removeCallbacks(longPressRunnable)
         mainHandler.removeCallbacks(autoCollapseMenu)
         snapAnimator?.cancel()
-        avatarView?.stopAnimations()
+        orbView?.stopAnimations()
         rootLayout?.let { view ->
             runCatching { windowManager?.removeViewImmediate(view) }
         }
         rootLayout = null
         menuCard = null
-        avatarView = null
+        orbView = null
         layoutParams = null
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private fun ensureForegroundNotification() {
+    private fun ensureForegroundNotification(state: OrbState) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Reet Floating Pet",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Keeps Reet • Reetu • Reetly floating companion active over other apps"
-                setShowBadge(false)
-            }
-            manager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Reetu Voice Orb",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Keeps the floating Reetu voice orb available over other apps"
+            setShowBadge(false)
         }
+        manager.createNotificationChannel(channel)
 
-        val openIntent = PendingIntent.getActivity(
-            this,
-            501,
-            Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val voiceIntent = PendingIntent.getActivity(
-            this,
-            502,
-            Intent(this, MainActivity::class.java).apply {
-                putExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, true)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopIntent = PendingIntent.getService(
-            this,
-            503,
-            Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Reet · Reetu · Reetly active")
-            .setContentText("Floating pet ready in background. Tap icon to talk.")
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(openIntent)
-            .addAction(0, "Talk", voiceIntent)
-            .addAction(0, "Hide", stopIntent)
-            .build()
-
+        val notification = buildNotification(state)
         if (!foregroundStarted) {
             foregroundStarted = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -179,8 +155,61 @@ class ReetFloatingPetService : Service() {
         }
     }
 
+    private fun buildNotification(state: OrbState): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            501,
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val talkIntent = PendingIntent.getActivity(
+            this,
+            502,
+            Intent(this, MainActivity::class.java).apply {
+                putExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopActiveIntent = PendingIntent.getService(
+            this,
+            504,
+            Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_STOP_ACTIVE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val hideIntent = PendingIntent.getService(
+            this,
+            503,
+            Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = when (state) {
+            OrbState.IDLE -> "Reetu ready"
+            OrbState.LISTENING -> "Reetu · Listening"
+            OrbState.THINKING -> "Reetu · Thinking"
+            OrbState.ACTING -> "Reetu · Acting"
+            OrbState.SPEAKING -> "Reetu · Speaking"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_reet)
+            .setContentTitle(title)
+            .setContentText("Tap orb to talk. Long-press orb for options.")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openIntent)
+            .addAction(0, "Talk", talkIntent)
+            .addAction(0, "Stop", stopActiveIntent)
+            .addAction(0, "Hide", hideIntent)
+            .build()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachFloatingPetOverlay() {
+    private fun attachOrbOverlay() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
         val density = resources.displayMetrics.density
@@ -198,7 +227,7 @@ class ReetFloatingPetService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - dp(76f)
+            x = (screenWidth - dp(72f)).coerceAtLeast(0)
             y = (screenHeight * 0.34f).toInt()
         }
         layoutParams = params
@@ -206,66 +235,51 @@ class ReetFloatingPetService : Service() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
         }
 
-        val avatar = FloatingPetAvatarView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(64f), dp(72f))
+        // 56dp orb inside 72dp touch window
+        val orb = ReetuOrbOverlayView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(72f), dp(72f))
+            setOrbState(ReetuOrbStateBus.state.value)
         }
-        avatarView = avatar
+        orbView = orb
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#EE05070D"))
-            cornerRadius = dp(18f).toFloat()
-            setStroke(dp(1.2f), Color.parseColor("#FF3B82F6"))
+            setColor(Color.parseColor("#FF0B1016"))
+            cornerRadius = dp(14f).toFloat()
+            setStroke(dp(1f), Color.parseColor("#FF1E2A36"))
         }
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg
-            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginStart = dp(8f)
+                marginStart = dp(6f)
+                marginEnd = dp(6f)
             }
         }
         menuCard = menu
 
-        val titleView = TextView(this).apply {
-            text = "Reet · Reetu · Reetly"
-            setTextColor(Color.parseColor("#FF93C5FD"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(dp(2f), 0, dp(2f), dp(4f))
-        }
-        menu.addView(titleView)
-
         menu.addView(
-            makeMenuButton(
-                label = "🎙  Talk to Reetu",
-                accentHex = "#FF2563EB",
-            ) {
+            makeMenuRow(label = "Talk", textColorHex = "#FF6EE7F2", fillHex = "#FF12303A") {
                 setMenuExpanded(false)
                 openMain(openVoice = true)
             },
         )
         menu.addView(
-            makeMenuButton(
-                label = "💬  Open Chat",
-                accentHex = "#FF1E293B",
-            ) {
+            makeMenuRow(label = "Open Reetu", textColorHex = "#FFF1F5F9", fillHex = "#FF111821") {
                 setMenuExpanded(false)
                 openMain(openVoice = false)
             },
         )
         menu.addView(
-            makeMenuButton(
-                label = "✕  Hide Pet",
-                accentHex = "#FF3F1D2B",
-            ) {
+            makeMenuRow(label = "Hide", textColorHex = "#FFF87171", fillHex = "#FF111821") {
                 setMenuExpanded(false)
-                serviceScope.launch {
+                serviceScope.launch(Dispatchers.IO) {
                     runCatching {
                         val repo = (application as ReetApp).settingsRepository
                         val cur = repo.current()
@@ -282,8 +296,9 @@ class ReetFloatingPetService : Service() {
         var startY = 0
         var moved = false
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
 
-        avatar.setOnTouchListener { _, event ->
+        orb.setOnTouchListener { _, event ->
             val lp = layoutParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -293,7 +308,10 @@ class ReetFloatingPetService : Service() {
                     startX = lp.x
                     startY = lp.y
                     moved = false
-                    avatar.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
+                    longPressTriggered = false
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    mainHandler.postDelayed(longPressRunnable, longPressTimeout)
+                    orb.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -301,23 +319,27 @@ class ReetFloatingPetService : Service() {
                     val dy = event.rawY - downRawY
                     if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         moved = true
+                        mainHandler.removeCallbacks(longPressRunnable)
                         setMenuExpanded(false)
                     }
                     if (moved) {
-                        lp.x = (startX + dx).toInt().coerceIn(0, (screenWidth - dp(66f)).coerceAtLeast(0))
+                        lp.x = (startX + dx).toInt().coerceIn(0, (screenWidth - dp(72f)).coerceAtLeast(0))
                         lp.y = (startY + dy).toInt().coerceIn(dp(24f), (screenHeight - dp(96f)).coerceAtLeast(dp(24f)))
                         runCatching { wm.updateViewLayout(container, lp) }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    avatar.animate().scaleX(1f).scaleY(1f).setDuration(130).start()
-                    if (!moved) {
-                        nicknameIdx = (nicknameIdx + 1) % nicknameCycle.size
-                        avatar.setNickname(nicknameCycle[nicknameIdx])
-                        setMenuExpanded(menu.visibility != View.VISIBLE)
-                    } else {
-                        snapToNearestEdge(container, lp, screenWidth, dp(70f))
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    orb.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    if (moved) {
+                        snapToNearestEdge(container, lp, screenWidth, dp(72f))
+                    } else if (!longPressTriggered) {
+                        if (menu.visibility == View.VISIBLE) {
+                            setMenuExpanded(false)
+                        } else {
+                            openMain(openVoice = true)
+                        }
                     }
                     true
                 }
@@ -325,34 +347,38 @@ class ReetFloatingPetService : Service() {
             }
         }
 
-        container.addView(avatar)
+        container.addView(orb)
         container.addView(menu)
         rootLayout = container
         wm.addView(container, params)
     }
 
-    private fun makeMenuButton(
+    private fun makeMenuRow(
         label: String,
-        accentHex: String,
+        textColorHex: String,
+        fillHex: String,
         onClick: () -> Unit,
     ): TextView {
         val density = resources.displayMetrics.density
         fun dp(v: Float): Int = (v * density).toInt()
         val bg = GradientDrawable().apply {
-            setColor(Color.parseColor(accentHex))
+            setColor(Color.parseColor(fillHex))
             cornerRadius = dp(10f).toFloat()
+            setStroke(dp(1f), Color.parseColor("#FF1E2A36"))
         }
         return TextView(this).apply {
             text = label
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Color.parseColor(textColorHex))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             background = bg
-            setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
+            minHeight = dp(40f)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(5f)
+                topMargin = dp(4f)
             }
             setOnClickListener { onClick() }
         }
@@ -365,25 +391,24 @@ class ReetFloatingPetService : Service() {
         val wm = windowManager ?: return
         mainHandler.removeCallbacks(autoCollapseMenu)
         if (expanded) {
-            // Re-order so menu appears on screen side facing inward.
             val screenWidth = resources.displayMetrics.widthPixels
             val onRightHalf = lp.x > screenWidth / 2
-            val avatar = avatarView
-            if (avatar != null) {
+            val orb = orbView
+            if (orb != null) {
                 container.removeAllViews()
                 if (onRightHalf) {
                     container.addView(menu)
-                    container.addView(avatar)
+                    container.addView(orb)
                 } else {
-                    container.addView(avatar)
+                    container.addView(orb)
                     container.addView(menu)
                 }
             }
             menu.visibility = View.VISIBLE
             menu.alpha = 0f
-            menu.scaleX = 0.88f
-            menu.scaleY = 0.88f
-            menu.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start()
+            menu.scaleX = 0.92f
+            menu.scaleY = 0.92f
+            menu.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).start()
             runCatching { wm.updateViewLayout(container, lp) }
             mainHandler.postDelayed(autoCollapseMenu, 5500L)
         } else if (menu.visibility == View.VISIBLE) {
@@ -396,10 +421,10 @@ class ReetFloatingPetService : Service() {
         container: LinearLayout,
         lp: WindowManager.LayoutParams,
         screenWidth: Int,
-        petWidth: Int,
+        orbWidth: Int,
     ) {
         val wm = windowManager ?: return
-        val targetX = if (lp.x + petWidth / 2 < screenWidth / 2) 0 else (screenWidth - petWidth).coerceAtLeast(0)
+        val targetX = if (lp.x + orbWidth / 2 < screenWidth / 2) 0 else (screenWidth - orbWidth).coerceAtLeast(0)
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(lp.x, targetX).apply {
             duration = 240L
@@ -420,142 +445,10 @@ class ReetFloatingPetService : Service() {
         startActivity(intent)
     }
 
-    /** Animated pitch-black floating chibi Reet companion orb with blinking eyes and aura pulse. */
-    private class FloatingPetAvatarView(context: Context) : View(context) {
-        private var label = "Reet"
-        private var phase = 0f
-        private var blinkAmount = 0f
-
-        private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FF06080E")
-        }
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-        }
-        private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FF60A5FA")
-        }
-        private val cheekPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFF43F5E")
-        }
-        private val earPath = Path()
-        private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#EE0A0E17")
-        }
-        private val badgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.parseColor("#883B82F6")
-        }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.CENTER
-            isFakeBoldText = true
-        }
-        private val badgeRect = RectF()
-        private val eyeRect = RectF()
-
-        private val floatAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
-            duration = 2800L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            addUpdateListener { anim ->
-                phase = anim.animatedValue as Float
-                val cycle = (phase / (Math.PI * 2.0)).toFloat()
-                blinkAmount = if (cycle > 0.92f) {
-                    val t = (cycle - 0.92f) / 0.08f
-                    sin(t * Math.PI).toFloat()
-                } else {
-                    0f
-                }
-                invalidate()
-            }
-            start()
-        }
-
-        fun setNickname(name: String) {
-            label = name
-            invalidate()
-        }
-
-        fun stopAnimations() {
-            floatAnimator.cancel()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val d = resources.displayMetrics.density
-            val cx = width / 2f
-            val bobY = sin(phase.toDouble()).toFloat() * 2.8f * d
-            val cy = height * 0.41f + bobY
-            val r = 20f * d
-
-            // Glowing outer aura
-            val pulse = 0.55f + 0.45f * cos(phase.toDouble()).toFloat()
-            auraPaint.color = Color.argb((75 + 55 * pulse).toInt(), 59, 130, 246)
-            canvas.drawCircle(cx, cy, r + 6f * d, auraPaint)
-
-            // Cute cat-style companion ears
-            earPath.reset()
-            earPath.moveTo(cx - r * 0.72f, cy - r * 0.35f)
-            earPath.lineTo(cx - r * 0.92f, cy - r * 1.15f)
-            earPath.lineTo(cx - r * 0.25f, cy - r * 0.85f)
-            earPath.close()
-            canvas.drawPath(earPath, bodyPaint)
-
-            earPath.reset()
-            earPath.moveTo(cx + r * 0.72f, cy - r * 0.35f)
-            earPath.lineTo(cx + r * 0.92f, cy - r * 1.15f)
-            earPath.lineTo(cx + r * 0.25f, cy - r * 0.85f)
-            earPath.close()
-            canvas.drawPath(earPath, bodyPaint)
-
-            // Pitch-black glossy orb head
-            canvas.drawCircle(cx, cy, r, bodyPaint)
-
-            // Animated gradient border ring
-            ringPaint.strokeWidth = 2.1f * d
-            ringPaint.shader = LinearGradient(
-                cx - r,
-                cy - r,
-                cx + r,
-                cy + r,
-                Color.parseColor("#FF60A5FA"),
-                Color.parseColor("#FFF43F5E"),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawCircle(cx, cy, r, ringPaint)
-
-            // Expressive blinking eyes
-            val eyeHalfH = (4.2f * d * (1f - 0.84f * blinkAmount)).coerceAtLeast(0.8f * d)
-            val eyeOffsetX = 6.6f * d
-            val eyeW = 3.1f * d
-            eyeRect.set(cx - eyeOffsetX - eyeW, cy - eyeHalfH, cx - eyeOffsetX + eyeW, cy + eyeHalfH)
-            canvas.drawRoundRect(eyeRect, 2.5f * d, 2.5f * d, eyePaint)
-            eyeRect.set(cx + eyeOffsetX - eyeW, cy - eyeHalfH, cx + eyeOffsetX + eyeW, cy + eyeHalfH)
-            canvas.drawRoundRect(eyeRect, 2.5f * d, 2.5f * d, eyePaint)
-
-            // Tiny rose blush cheeks
-            cheekPaint.alpha = 180
-            canvas.drawCircle(cx - 11.2f * d, cy + 5.2f * d, 2.2f * d, cheekPaint)
-            canvas.drawCircle(cx + 11.2f * d, cy + 5.2f * d, 2.2f * d, cheekPaint)
-
-            // Bottom nickname pill: Reet / Reetu / Reetly
-            textPaint.textSize = 9.5f * d
-            val badgeW = 46f * d
-            val badgeH = 14.5f * d
-            val top = height - badgeH - 1.5f * d
-            badgeRect.set(cx - badgeW / 2f, top, cx + badgeW / 2f, top + badgeH)
-            canvas.drawRoundRect(badgeRect, 7f * d, 7f * d, badgePaint)
-            badgeStrokePaint.strokeWidth = 0.9f * d
-            canvas.drawRoundRect(badgeRect, 7f * d, 7f * d, badgeStrokePaint)
-            canvas.drawText(label, cx, top + badgeH * 0.74f, textPaint)
-        }
-    }
-
     companion object {
         const val ACTION_START = "com.reet.reetu2.pet.START"
         const val ACTION_STOP = "com.reet.reetu2.pet.STOP"
+        const val ACTION_STOP_ACTIVE = "com.reet.reetu2.pet.STOP_ACTIVE"
         private const val CHANNEL_ID = "reet_floating_pet"
         private const val NOTIFICATION_ID = 4108
 

@@ -20,6 +20,8 @@ class SpeechInput(private val context: Context) {
     var onFinal: ((String) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
     var onListeningChanged: ((Boolean) -> Unit)? = null
+    /** Normalized microphone RMS energy in 0f..1f for HUD orb reactivity. */
+    var onRmsChanged: ((Float) -> Unit)? = null
 
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
 
@@ -38,27 +40,38 @@ class SpeechInput(private val context: Context) {
 
             override fun onBeginningOfSpeech() = Unit
 
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onRmsChanged(rmsdB: Float) {
+                // Android SpeechRecognizer typically reports rmsdB in ~[-2, 10].
+                val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                onRmsChanged?.invoke(normalized)
+            }
 
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
+                onRmsChanged?.invoke(0f)
                 onListeningChanged?.invoke(false)
             }
 
             override fun onError(error: Int) {
+                onRmsChanged?.invoke(0f)
                 onListeningChanged?.invoke(false)
                 onError?.invoke(errorMessage(error))
             }
 
             override fun onResults(results: Bundle?) {
+                onRmsChanged?.invoke(0f)
                 onListeningChanged?.invoke(false)
                 val text = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                     ?.trim()
                     .orEmpty()
-                if (text.isNotEmpty()) onFinal?.invoke(text)
+                if (text.isNotEmpty()) {
+                    onFinal?.invoke(text)
+                } else {
+                    onError?.invoke("Samajh nahi aaya, phir se bolo.")
+                }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
@@ -80,7 +93,10 @@ class SpeechInput(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
         runCatching { speech.startListening(intent) }
-            .onFailure { onError?.invoke("Could not start listening: ${it.message ?: "unknown error"}") }
+            .onFailure {
+                onListeningChanged?.invoke(false)
+                onError?.invoke("Could not start listening: ${it.message ?: "unknown error"}")
+            }
     }
 
     fun stop() {
@@ -89,6 +105,7 @@ class SpeechInput(private val context: Context) {
             recognizer?.destroy()
         }
         recognizer = null
+        onRmsChanged?.invoke(0f)
         onListeningChanged?.invoke(false)
     }
 
@@ -97,10 +114,11 @@ class SpeechInput(private val context: Context) {
     private fun errorMessage(error: Int): String = when (error) {
         SpeechRecognizer.ERROR_AUDIO -> "Microphone error."
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
-        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech service needs a network connection."
-        SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Try again."
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+            "Speech service needs a network connection."
+        SpeechRecognizer.ERROR_NO_MATCH -> "Samajh nahi aaya, phir se bolo."
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy. Try again."
-        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected."
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Koi awaaz nahi aayi."
         else -> "Speech recognition failed."
     }
 }
