@@ -617,15 +617,19 @@ object PhoneActionProtocol {
             return PhoneActionCall("press_send")
         }
 
-        // 3. YouTube & Spotify playback.
-        val youtubeMatch = Regex(
+        // 3. YouTube & Spotify playback (preserve original Latin casing from rawNoWake first).
+        val ytRegex1 = Regex(
             """^(?:youtube|yt)\s+(?:pe|par|me|mein|on)?\s*(.+?)\s*(?:song|gaana|gana|video|music)?\s*(?:play|chala|chalao|baja|bajao|lagao|start)(?:\s+(?:karo|krdo|do|direct|without\s+asking|bina\s+puche))*$""",
             RegexOption.IGNORE_CASE,
-        ).find(norm)
-            ?: Regex(
-                """^(?:play|chala|chalao|bajao)\s+(.+?)\s+(?:song|gaana|gana|video)?\s*(?:on|in|pe|par|me)\s+(?:youtube|yt)(?:\s+(?:without\s+asking|direct|karo|bina\s+puche))*$""",
-                RegexOption.IGNORE_CASE,
-            ).find(norm)
+        )
+        val ytRegex2 = Regex(
+            """^(?:play|chala|chalao|bajao)\s+(.+?)\s+(?:song|gaana|gana|video)?\s*(?:on|in|pe|par|me)\s+(?:youtube|yt)(?:\s+(?:without\s+asking|direct|karo|bina\s+puche))*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val youtubeMatch = ytRegex1.find(rawNoWake)
+            ?: ytRegex2.find(rawNoWake)
+            ?: ytRegex1.find(norm)
+            ?: ytRegex2.find(norm)
         if (youtubeMatch != null) {
             val query = youtubeMatch.groupValues[1].trim()
             if (query.isNotBlank()) {
@@ -633,14 +637,18 @@ object PhoneActionProtocol {
             }
         }
 
-        val spotifyMatch = Regex(
+        val spRegex1 = Regex(
             """^(?:spotify)\s+(?:pe|par|me|mein|on)?\s*(.+?)\s*(?:play|chala|chalao|bajao)(?:\s+karo)?$""",
             RegexOption.IGNORE_CASE,
-        ).find(norm)
-            ?: Regex(
-                """^(?:play|chala|chalao)\s+(.+?)\s+(?:on|in|pe|par)\s+spotify$""",
-                RegexOption.IGNORE_CASE,
-            ).find(norm)
+        )
+        val spRegex2 = Regex(
+            """^(?:play|chala|chalao)\s+(.+?)\s+(?:on|in|pe|par)\s+spotify$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val spotifyMatch = spRegex1.find(rawNoWake)
+            ?: spRegex2.find(rawNoWake)
+            ?: spRegex1.find(norm)
+            ?: spRegex2.find(norm)
         if (spotifyMatch != null) {
             val query = spotifyMatch.groupValues[1].trim()
             if (query.isNotBlank()) return PhoneActionCall("play_spotify", mapOf("query" to query))
@@ -763,10 +771,18 @@ object PhoneActionProtocol {
             }
         }
 
-        if (norm in setOf("dnd on", "do not disturb on", "dnd chalu karo", "dnd active karo", "do not disturb chalu karo", "silent mode on")) {
+        if (norm in setOf(
+                "dnd on", "dnd on karo", "do not disturb on", "do not disturb on karo",
+                "dnd chalu karo", "dnd active karo", "do not disturb chalu karo", "silent mode on",
+            )
+        ) {
             return PhoneActionCall("set_dnd", mapOf("enabled" to "true"))
         }
-        if (norm in setOf("dnd off", "do not disturb off", "dnd band karo", "do not disturb band karo", "silent mode off")) {
+        if (norm in setOf(
+                "dnd off", "dnd off karo", "do not disturb off", "do not disturb off karo",
+                "dnd band karo", "do not disturb band karo", "silent mode off",
+            )
+        ) {
             return PhoneActionCall("set_dnd", mapOf("enabled" to "false"))
         }
         if (norm in setOf("phone silent karo", "silent mode karo", "silent karo", "phone ko silent pe daalo")) {
@@ -830,18 +846,25 @@ object PhoneActionProtocol {
                 if (q.isNotBlank()) return PhoneActionCall("forget_fact", mapOf("query" to q))
             }
 
-        // 17. Close app vs Open app.
-        val closeMatch = Regex(
-            """^(?:close|band\s+karo|exit)\s+(.+?)(?:\s+app)?$""",
-        ).find(norm)
-            ?: Regex("""^(.+?)\s+(?:app\s+)?(?:close|band)\s+karo$""").find(norm)
+        // 17. Close app vs Open app (preserve Latin app name casing via rawNoWake first).
+        val closeRegex1 = Regex("""^(?:close|band\s+karo|exit)\s+(.+?)(?:\s+app)?$""", RegexOption.IGNORE_CASE)
+        val closeRegex2 = Regex("""^(.+?)\s+(?:app\s+)?(?:close|band)\s+karo$""", RegexOption.IGNORE_CASE)
+        val closeMatch = closeRegex1.find(rawNoWake)
+            ?: closeRegex2.find(rawNoWake)
+            ?: closeRegex1.find(norm)
+            ?: closeRegex2.find(norm)
         if (closeMatch != null) {
             val target = closeMatch.groupValues[1].trim()
-            return PhoneActionCall("close_app", mapOf("app" to target))
+            val normalizedTarget = if (target == "ये ऐप" || target == "यह ऐप") "current" else target
+            return PhoneActionCall("close_app", mapOf("app" to normalizedTarget))
         }
 
-        val openMatch = Regex("""^(?:open|launch|start)\s+([a-z0-9 ._-]{2,40})$""").find(norm)
-            ?: Regex("""^([a-z0-9 ._-]{2,40})\s+(?:open\s+karo|kholo|chalu\s+karo|chalao)$""").find(norm)
+        val openRegex1 = Regex("""^(?:open|launch|start)\s+([a-zA-Z0-9 ._-]{2,40})$""", RegexOption.IGNORE_CASE)
+        val openRegex2 = Regex("""^([a-zA-Z0-9 ._-]{2,40})\s+(?:open\s+karo|kholo|chalu\s+karo|chalao)$""", RegexOption.IGNORE_CASE)
+        val openMatch = openRegex1.find(rawNoWake)
+            ?: openRegex2.find(rawNoWake)
+            ?: openRegex1.find(norm)
+            ?: openRegex2.find(norm)
         if (openMatch != null) {
             val target = openMatch.groupValues[1].trim()
             return PhoneActionCall("open_app", mapOf("app" to target))

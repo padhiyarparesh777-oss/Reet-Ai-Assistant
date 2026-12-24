@@ -13,11 +13,11 @@ class PhoneActionProtocolTests {
     fun fastPathMatchesAtLeastFortyPositivesAcrossLanguages() {
         val positives: List<Pair<String, Pair<String, Map<String, String>>>> = listOf(
             // Apps (Hinglish, Devanagari, English)
-            "WhatsApp kholo" to ("open_app" to mapOf("app" to "whatsapp")),
+            "WhatsApp kholo" to ("open_app" to mapOf("app" to "WhatsApp")),
             "YouTube चालू करो" to ("open_app" to mapOf("app" to "youtube")),
-            "open Instagram" to ("open_app" to mapOf("app" to "instagram")),
+            "open Instagram" to ("open_app" to mapOf("app" to "Instagram")),
             "व्हाट्सएप खोलो" to ("open_app" to mapOf("app" to "whatsapp")),
-            "Instagram band karo" to ("close_app" to mapOf("app" to "instagram")),
+            "Instagram band karo" to ("close_app" to mapOf("app" to "Instagram")),
             "ये ऐप बंद करो" to ("close_app" to mapOf("app" to "current")),
             "installed apps batao" to ("list_apps" to emptyMap()),
             "kaun kaun se apps hain" to ("list_apps" to emptyMap()),
