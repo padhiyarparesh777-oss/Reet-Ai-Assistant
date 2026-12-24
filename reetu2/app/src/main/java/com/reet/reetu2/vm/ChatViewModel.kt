@@ -1096,8 +1096,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 pendingFromLoop != null -> pendingFromLoop.promptHinglish
                 resolvedResult?.ok == true -> {
                     val baseText = when {
-                        actionFailed -> lastOutcome.message
-                        allActionOutcomes.isNotEmpty() && cleanedReplyText.isBlank() -> lastOutcome.message
+                        lastOutcome != null && actionFailed -> lastOutcome.message
+                        lastOutcome != null && cleanedReplyText.isBlank() -> lastOutcome.message
                         else -> cleanedReplyText
                     }
                     if (resolvedResult.sources.isNotEmpty()) {
