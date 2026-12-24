@@ -5,12 +5,15 @@ import java.util.Locale
 data class PhoneActionCall(
     val tool: String,
     val args: Map<String, String> = emptyMap(),
+    val id: String = "",
+    val risk: String = "",
 )
 
 /**
  * Pure-Kotlin action protocol for:
- * 1) Fast direct command matching (Hindi, Hinglish, English) when hands-free auto-execute is ON.
- * 2) Parsing structured `[[REET_ACTION: {"tool":"...","args":{...}}]]` tags from any LLM reply.
+ * 1) Deterministic fast-path matching (Hindi Devanagari, Hinglish, Indian English)
+ *    with zero LLM round-trips.
+ * 2) Parsing structured `[[REET_ACTION: {"tool":"...","args":{...}}]]` tags from LLM replies.
  */
 object PhoneActionProtocol {
 
@@ -21,6 +24,224 @@ object PhoneActionProtocol {
     private val TRAILING_CONTROL_PREFIX_REGEX = Regex(
         """\[\[?\s*REET(?:[\s_]*(?:MEMORY|ACTION)\b[^\n]*)?$""",
         RegexOption.IGNORE_CASE,
+    )
+
+    private val WAKE_PREFIX_REGEX = Regex(
+        """^(?:hey\s+reetu2?\.?0?|ok\s+reetu2?\.?0?|reetu2?\.?0?|hey\s+reet|हे\s+रीतू|रीतू)[,:\s]+(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val MULTI_STEP_CONNECTOR_REGEX = Regex(
+        """\b(?:aur|and|then|fir|phir|karke)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val QUESTION_WORD_REGEX = Regex(
+        """\b(?:kya|kaise|kaisa|kaisi|kab|kaun|kahan|kaha|kyun|kyu|who|what|when|where|why|how|explain|define)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val NUMBER_WORDS: Map<String, Int> = mapOf(
+        "zero" to 0, "shunya" to 0,
+        "ek" to 1, "one" to 1,
+        "do" to 2, "two" to 2,
+        "teen" to 3, "three" to 3,
+        "char" to 4, "chaar" to 4, "four" to 4,
+        "paanch" to 5, "panch" to 5, "five" to 5,
+        "chhah" to 6, "chhe" to 6, "che" to 6, "six" to 6,
+        "saat" to 7, "sat" to 7, "seven" to 7,
+        "aath" to 8, "ath" to 8, "eight" to 8,
+        "nau" to 9, "no" to 9, "nine" to 9,
+        "das" to 10, "ten" to 10,
+        "gyarah" to 11, "eleven" to 11,
+        "barah" to 12, "twelve" to 12,
+        "pandrah" to 15, "fifteen" to 15,
+        "bees" to 20, "bis" to 20, "twenty" to 20,
+        "pachees" to 25, "pachis" to 25, "twenty five" to 25,
+        "tees" to 30, "tis" to 30, "thirty" to 30,
+        "chalis" to 40, "forty" to 40,
+        "pachas" to 50, "fifty" to 50, "aadha" to 50, "half" to 50,
+        "saath" to 60, "sixty" to 60,
+        "sattar" to 70, "seventy" to 70,
+        "assi" to 80, "eighty" to 80,
+        "nabbe" to 90, "ninety" to 90,
+        "sau" to 100, "hundred" to 100, "full" to 100,
+    )
+
+    private val DEVANAGARI_DIGITS = mapOf(
+        '०' to '0', '१' to '1', '२' to '2', '३' to '3', '४' to '4',
+        '५' to '5', '६' to '6', '७' to '7', '८' to '8', '९' to '9',
+    )
+
+    // Ordered longer phrases first so multi-word verbs match cleanly before single words.
+    private val DEVANAGARI_REPLACEMENTS: List<Pair<String, String>> = listOf(
+        "व्हाट्सऐप" to "whatsapp",
+        "व्हाट्सएप" to "whatsapp",
+        "वॉट्सएप" to "whatsapp",
+        "यूट्यूब" to "youtube",
+        "इंस्टाग्राम" to "instagram",
+        "इंस्टा" to "instagram",
+        "स्पॉटिफाई" to "spotify",
+        "कैलकुलेटर" to "calculator",
+        "स्क्रीनशॉट" to "screenshot",
+        "नोटिफिकेशन" to "notifications",
+        "डू नॉट डिस्टर्ब" to "do not disturb",
+        "ऑटो रोटेट" to "auto rotate",
+        "ऑटो-रोटेट" to "auto rotate",
+        "मोबाइल डेटा" to "mobile data",
+        "क्लिपबोर्ड" to "clipboard",
+        "फ्लैशलाइट" to "flashlight",
+        "ब्राइटनेस" to "brightness",
+        "रिमाइंडर" to "reminder",
+        "वाई-फाई" to "wifi",
+        "वाईफाई" to "wifi",
+        "ब्लूटूथ" to "bluetooth",
+        "हॉटस्पॉट" to "hotspot",
+        "एयरप्लेन" to "airplane",
+        "लोकेशन" to "location",
+        "वॉल्यूम" to "volume",
+        "आवाज़" to "volume",
+        "आवाज" to "volume",
+        "रोटेशन" to "rotation",
+        "सेटिंग्स" to "settings",
+        "सेटिंग" to "settings",
+        "कैलेंडर" to "calendar",
+        "अलार्म" to "alarm",
+        "टाइमर" to "timer",
+        "टॉर्च" to "torch",
+        "स्क्रीन" to "screen",
+        "बैटरी" to "battery",
+        "कैमरा" to "camera",
+        "गैलरी" to "gallery",
+        "क्रोम" to "chrome",
+        "साइलेंट" to "silent",
+        "वाइब्रेट" to "vibrate",
+        "नॉर्मल" to "normal",
+        "फ्लाइट" to "flight",
+        "डेटा" to "data",
+        "फ़ोन" to "phone",
+        "फोन" to "phone",
+        "मोबाइल" to "phone",
+        "डायलर" to "dialer",
+        "ये ऐप" to "current app",
+        "यह ऐप" to "current app",
+        "ऐप" to "app",
+        "नोट्स" to "notes",
+        "नोट" to "note",
+        "गाना" to "gaana",
+        "कॉल" to "call",
+        "याद दिलाना" to "yaad dilana",
+        "याद दिलाओ" to "yaad dilao",
+        "याद रखना" to "yaad rakhna",
+        "याद रखो" to "yaad rakho",
+        "बंद कर दो" to "band karo",
+        "बंद करो" to "band karo",
+        "बंद" to "band",
+        "चालू कर दो" to "chalu karo",
+        "चालू करो" to "chalu karo",
+        "चालू" to "chalu",
+        "चला दो" to "chalao",
+        "चलाओ" to "chalao",
+        "खोल दो" to "kholo",
+        "खोलिए" to "kholo",
+        "खोलो" to "kholo",
+        "जला दो" to "jalao",
+        "जलाओ" to "jalao",
+        "बढ़ा दो" to "badhao",
+        "बढ़ाओ" to "badhao",
+        "कम कर दो" to "kam karo",
+        "कम करो" to "kam karo",
+        "घटाओ" to "kam karo",
+        "फुल करो" to "full karo",
+        "म्यूट करो" to "mute karo",
+        "म्यूट" to "mute",
+        "लॉक करो" to "lock karo",
+        "लगा दो" to "lagao",
+        "लगाओ" to "lagao",
+        "सेट करो" to "set karo",
+        "पढ़िए" to "padho",
+        "पढ़ो" to "padho",
+        "रोको" to "roko",
+        "लिखो" to "likho",
+        "बनाओ" to "banao",
+        "बताओ" to "batao",
+        "दिखाओ" to "dikhao",
+        "दबाओ" to "dabao",
+        "भेजो" to "bhejo",
+        "जाओ" to "jao",
+        "करो" to "karo",
+        "लो" to "lo",
+        "स्क्रॉल" to "scroll",
+        "स्वाइप" to "swipe",
+        "टैप" to "tap",
+        "क्लिक" to "click",
+        "टच" to "touch",
+        "नीचे" to "niche",
+        "ऊपर" to "upar",
+        "पीछे" to "piche",
+        "आगे" to "aage",
+        "अगला" to "agla",
+        "पिछला" to "pichhla",
+        "सुबह" to "subah",
+        "दोपहर" to "dopahar",
+        "शाम" to "shaam",
+        "रात" to "raat",
+        "बजे" to "baje",
+        "मिनट" to "minute",
+        "सेकंड" to "second",
+        "घंटे" to "hours",
+        "घंटा" to "hour",
+        "साढ़े" to "saade",
+        "साढे" to "saade",
+        "पौने" to "paune",
+        "सवा" to "sawa",
+        "प्रतिशत" to "%",
+        "परसेंट" to "%",
+        "ऑन" to "on",
+        "ऑफ" to "off",
+        "कितनी" to "kitni",
+        "कितना" to "kitna",
+        "क्या" to "kya",
+        "कैसे" to "kaise",
+        "कब" to "kab",
+        "कौन" to "kaun",
+        "कहाँ" to "kahan",
+        "कहां" to "kahan",
+        "मेरा" to "mera",
+        "मेरी" to "meri",
+        "मुझे" to "mujhe",
+        "मैं" to "main",
+        "पे" to "pe",
+        "पर" to "par",
+        "में" to "mein",
+        "मे" to "me",
+        "को" to "ko",
+        "का" to "ka",
+        "की" to "ki",
+        "के" to "ke",
+        "से" to "se",
+        "और" to "aur",
+        "हैं" to "hain",
+        "है" to "hai",
+        "पचास" to "pachas",
+        "चालीस" to "chalis",
+        "तीस" to "tees",
+        "बीस" to "bees",
+        "पंद्रह" to "pandrah",
+        "साठ" to "saath",
+        "दस" to "das",
+        "नौ" to "nau",
+        "आठ" to "aath",
+        "सात" to "saat",
+        "छह" to "chhah",
+        "छः" to "chhah",
+        "पाँच" to "paanch",
+        "पांच" to "paanch",
+        "चार" to "char",
+        "तीन" to "teen",
+        "दो" to "do",
+        "एक" to "ek",
+        "आधा" to "aadha",
     )
 
     fun extractActionTags(rawText: String): Pair<String, List<PhoneActionCall>> {
@@ -76,8 +297,8 @@ object PhoneActionProtocol {
     }
 
     fun looksMultiStepPrompt(rawPrompt: String): Boolean {
-        val lower = rawPrompt.trim().lowercase(Locale.ROOT)
-        val connectors = listOf(" and ", " aur ", " then ", " fir ", " karke ", " ke ", " pe click", " pe touch", " aur send")
+        val lower = normalizeCommandInput(rawPrompt)
+        val connectors = listOf(" and ", " aur ", " then ", " fir ", " phir ", " karke ", " pe click", " pe touch", " aur send")
         return connectors.any { lower.contains(it) }
     }
 
@@ -90,21 +311,20 @@ object PhoneActionProtocol {
     }
 
     /**
-     * Pure-Kotlin parser for `{"tool": "...", "args": {"k": "v", ...}}` so JVM unit
-     * tests run without mocked `org.json.JSONObject`.
+     * Pure-Kotlin parser for `{"tool": "...", "args": {"k": "v", ...}, "id": "...", "risk": "..."}`
+     * so JVM unit tests run without mocked `org.json.JSONObject`. Ignores unknown keys.
      */
     internal fun parseActionJson(jsonText: String): PhoneActionCall? {
         val text = jsonText.trim()
         if (!text.startsWith("{") || !text.endsWith("}")) return null
-        val tool = Regex(""""tool"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-            .find(text)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?.let(::unescapeJson)
+        val tool = extractTopLevelStringField(text, "tool")
             ?.trim()
             ?.lowercase(Locale.ROOT)
             ?: return null
         if (tool.isEmpty()) return null
+
+        val id = extractTopLevelStringField(text, "id").orEmpty().trim()
+        val risk = extractTopLevelStringField(text, "risk").orEmpty().trim()
 
         val args = linkedMapOf<String, String>()
         val argsHeader = Regex(""""args"\s*:\s*\{""").find(text)
@@ -124,8 +344,15 @@ object PhoneActionProtocol {
                 }
             }
         }
-        return PhoneActionCall(tool = tool, args = args)
+        return PhoneActionCall(tool = tool, args = args, id = id, risk = risk)
     }
+
+    private fun extractTopLevelStringField(json: String, field: String): String? =
+        Regex(""""$field"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+            .find(json)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.let(::unescapeJson)
 
     private fun findMatchingBrace(text: String, openIdx: Int): Int {
         var depth = 0
@@ -164,35 +391,245 @@ object PhoneActionProtocol {
             .replace("\\t", "\t")
 
     /**
-     * Recognizes direct unambiguous device commands in English, Hindi, or Hinglish
-     * so simple voice/text commands act instantaneously. Conversational prompts
-     * (like asking about Reet or open-ended questions) fall through to null.
+     * Normalizes Hindi Devanagari digits/verbs, wake prefixes, whitespace, and
+     * lowercase Latin text for deterministic command matching.
+     */
+    fun normalizeCommandInput(rawInput: String): String {
+        val stripped = stripWakePrefix(rawInput.trim())
+        val digitMapped = buildString(stripped.length) {
+            for (ch in stripped) {
+                append(DEVANAGARI_DIGITS[ch] ?: ch)
+            }
+        }
+        var out = digitMapped
+        for ((src, dst) in DEVANAGARI_REPLACEMENTS) {
+            if (out.contains(src)) {
+                out = out.replace(src, " $dst ")
+            }
+        }
+        return out.lowercase(Locale.ROOT)
+            .replace(Regex("""\s+"""), " ")
+            .replace(Regex("""(\d)\s+%"""), "$1%")
+            .trim()
+    }
+
+    private fun stripWakePrefix(raw: String): String {
+        val m = WAKE_PREFIX_REGEX.find(raw.trim()) ?: return raw.trim()
+        val tail = m.groupValues[1].trim()
+        return if (tail.isNotEmpty()) tail else raw.trim()
+    }
+
+    /** Parses an integer or Hindi/English number word (`ek`, `paanch`, `aadha`, `40`, etc.). */
+    fun parseNumberWordOrInt(raw: String): Int? {
+        val clean = raw.trim().lowercase(Locale.ROOT).removeSuffix("%").trim()
+        clean.toIntOrNull()?.let { return it }
+        return NUMBER_WORDS[clean]
+    }
+
+    /**
+     * Parses alarm/reminder clock time:
+     * `7:30`, `7:30 pm`, `19:30`, `7 baje`, `7 baje 30`, `subah 6:30`,
+     * `shaam 5 baje`, `saade 7`, `paune 8`, `sawa 7`, `dedh`, `dhai`.
+     */
+    fun parseAlarmTime(raw: String): Pair<Int, Int>? {
+        val norm = normalizeCommandInput(raw)
+        val isPmHint = Regex("""\b(?:pm|shaam|sham|raat|night|evening|afternoon|dopahar)\b""").containsMatchIn(norm)
+        val isAmHint = Regex("""\b(?:am|subah|morning)\b""").containsMatchIn(norm)
+
+        fun adjustMeridiem(hour24: Int): Int {
+            var h = hour24
+            if (isPmHint && h in 1..11) h += 12
+            if (isAmHint && h == 12) h = 0
+            return h.coerceIn(0, 23)
+        }
+
+        // Special Hindi half/quarter idioms.
+        if (Regex("""\bdedh\b""").containsMatchIn(norm)) {
+            return adjustMeridiem(1) to 30
+        }
+        if (Regex("""\bdhai\b""").containsMatchIn(norm)) {
+            return adjustMeridiem(2) to 30
+        }
+        Regex("""\b(?:saade|sade)\s+([a-z0-9]+)\b""").find(norm)?.let { m ->
+            val h = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            if (h in 1..23) return adjustMeridiem(h) to 30
+        }
+        Regex("""\bpaune\s+([a-z0-9]+)\b""").find(norm)?.let { m ->
+            val targetH = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            if (targetH in 1..23) {
+                val baseH = if (targetH == 1) 12 else targetH - 1
+                val finalH = if (targetH == 1 && !isPmHint && isAmHint) 0 else adjustMeridiem(baseH)
+                return finalH to 45
+            }
+        }
+        Regex("""\bsawa\s+([a-z0-9]+)\b""").find(norm)?.let { m ->
+            val h = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            if (h in 1..23) return adjustMeridiem(h) to 15
+        }
+
+        // HH:MM [am|pm]
+        Regex("""\b(\d{1,2})\s*:\s*(\d{1,2})(?:\s*(am|pm))?\b""").find(norm)?.let { m ->
+            var h = m.groupValues[1].toIntOrNull() ?: return@let
+            val min = m.groupValues[2].toIntOrNull() ?: return@let
+            val mer = m.groupValues[3]
+            if (h !in 0..23 || min !in 0..59) return@let
+            if (mer == "pm" && h in 1..11) h += 12
+            else if (mer == "am" && h == 12) h = 0
+            else h = adjustMeridiem(h)
+            return h to min
+        }
+
+        // `7 baje 30` or `7 baje` or `at 5`
+        Regex("""\b([a-z0-9]+)\s+baje(?:\s+(\d{1,2}))?\b""").find(norm)?.let { m ->
+            val h = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val min = m.groupValues[2].toIntOrNull() ?: 0
+            if (h in 0..23 && min in 0..59) return adjustMeridiem(h) to min
+        }
+
+        Regex("""\b(?:at|for)\s+(\d{1,2})(?:\s*(am|pm))?\b""").find(norm)?.let { m ->
+            var h = m.groupValues[1].toIntOrNull() ?: return@let
+            val mer = m.groupValues[2]
+            if (h !in 0..23) return@let
+            if (mer == "pm" && h in 1..11) h += 12
+            else if (mer == "am" && h == 12) h = 0
+            else h = adjustMeridiem(h)
+            return h to 0
+        }
+
+        return null
+    }
+
+    /** Parses duration expressions like `10 minute`, `30 second`, `paanch minute`, `aadha ghanta`. */
+    fun parseDurationSeconds(raw: String): Int? {
+        val norm = normalizeCommandInput(raw)
+        if (Regex("""\b(?:aadha|half)\s+(?:hour|ghanta)\b""").containsMatchIn(norm)) return 1800
+        if (Regex("""\b(?:aadha|half)\s+(?:minute|min)\b""").containsMatchIn(norm)) return 30
+
+        Regex("""\b([a-z0-9]+)\s*(?:seconds?|secs?|sec)\b""").find(norm)?.let { m ->
+            val v = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            if (v > 0) return v
+        }
+        Regex("""\b([a-z0-9]+)\s*(?:minutes?|mins?|min)\b""").find(norm)?.let { m ->
+            val v = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            if (v > 0) return v * 60
+        }
+        Regex("""\b([a-z0-9]+)\s*(?:hours?|hrs?|hr|ghanta|ghante)\b""").find(norm)?.let { m ->
+            val v = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            if (v > 0) return v * 3600
+        }
+        return null
+    }
+
+    /**
+     * Recognizes single, unambiguous device commands across English, Hinglish, and Devanagari Hindi.
+     * Never intercepts questions (`?`, `kya/kaise/kab/kaun`), chit-chat, or multi-step chains.
      */
     fun matchDirectCommand(rawInput: String): PhoneActionCall? {
-        val text = rawInput.trim()
-        if (text.length < 3 || text.length > 220) return null
-        val lower = text.lowercase(Locale.ROOT)
+        val raw = rawInput.trim()
+        if (raw.length < 3 || raw.length > 240) return null
 
-        // Never intercept questions about Reet / Reetu / Reetly or personal chat questions.
-        val isAboutReet = lower.contains("reet") || lower.contains("reetu") || lower.contains("reetly")
-        if (
-            isAboutReet &&
-            (lower.contains("?") || lower.contains("batao") || lower.contains("puch") || lower.contains("kaun") ||
-                lower.contains("dob") || lower.contains("mummy") || lower.contains("vadodara") ||
-                lower.contains("pyar") || lower.contains("love") || lower.contains("birthday"))
+        // Never fast-path questions containing '?'.
+        if (raw.contains('?')) return null
+
+        val rawNoWake = stripWakePrefix(raw)
+        val norm = normalizeCommandInput(raw)
+        if (norm.length < 3) return null
+
+        // Never intercept questions about Reet/Reetu/Reetly or personal/conversational topics.
+        val isAboutReet = norm.contains("reet") || norm.contains("reetu") || norm.contains("reetly")
+        if (isAboutReet && (
+                QUESTION_WORD_REGEX.containsMatchIn(norm) ||
+                    norm.contains("batao") || norm.contains("puch") ||
+                    norm.contains("dob") || norm.contains("mummy") ||
+                    norm.contains("vadodara") || norm.contains("pyar") ||
+                    norm.contains("love") || norm.contains("birthday")
+                )
         ) {
             return null
         }
 
-        // 1. Direct YouTube song/video playback without asking.
-        val youtubeMatch = Regex(
-            """^(?:youtube|yt)\s+(?:pe|par|me|mein|on)?\s*(.+?)\s*(?:song|gaana|gana|video|music)?\s*(?:play|chala|chalao|chala\s*do|baja|bajao|lagao|start)(?:\s+(?:karo|krdo|do|direct|without\s+asking|bina\s+puche))*$""",
+        // 0. Exact read/status intents (including fixed Hinglish phrasings like "screen pe kya hai", "battery kitna hai").
+        when (norm) {
+            "read screen", "screen read karo", "screen pe kya hai", "screen padho" ->
+                return PhoneActionCall("read_screen")
+            "read clipboard", "clipboard read karo", "clipboard me kya hai", "clipboard mein kya hai", "clipboard dikhao" ->
+                return PhoneActionCall("read_clipboard")
+            "battery kitna hai", "battery kitni hai", "kitni charge bachi hai", "battery percentage",
+            "battery check karo", "check battery", "battery level", "battery batao",
+            -> return PhoneActionCall("get_battery")
+            "device status", "phone status", "phone status batao", "device status batao",
+            "battery status", "storage kitni bachi hai",
+            -> return PhoneActionCall("device_status")
+            "kaun kaun se apps hain", "installed apps batao", "list apps", "show installed apps", "apps batao" ->
+                return PhoneActionCall("list_apps")
+            "tum kya yaad rakhti ho", "saved memories dikhao", "list memories", "memories batao", "kya yaad hai" ->
+                return PhoneActionCall("list_memories")
+            "list notes", "mere notes dikhao", "notes dikhao", "notes batao", "saved notes" ->
+                return PhoneActionCall("list_notes")
+        }
+
+        // 1. Explicit single-tool payload commands that may contain "aur"/"and" inside their content:
+        // 1a. Remember fact
+        val rememberRegex = Regex(
+            """^(?:yaad\s+rakho|yaad\s+rakhna|yaad\s+rakh|remember\s+that|remember|याद\s+रखो|याद\s+रखना)\s*[:,-]?\s*(.+)$""",
             RegexOption.IGNORE_CASE,
-        ).find(text)
-            ?: Regex(
-                """^(?:play|chala|chalao|bajao)\s+(.+?)\s+(?:song|gaana|gana|video)?\s*(?:on|in|pe|par|me)\s+(?:youtube|yt)(?:\s+(?:without\s+asking|direct|karo|bina\s+puche))*$""",
-                RegexOption.IGNORE_CASE,
-            ).find(text)
+        )
+        rememberRegex.find(rawNoWake)?.let { m ->
+            val fact = m.groupValues[1].trim()
+            if (fact.length >= 4 && !fact.endsWith("?")) {
+                return PhoneActionCall("remember_fact", mapOf("fact" to fact))
+            }
+        }
+
+        // 1b. Save note
+        val noteRegex = Regex(
+            """^(?:note\s+banao|note\s+save\s+karo|save\s+note|नोट\s+बनाओ|नोट\s+सेव\s+करो)\s*[:,-]?\s*(.+)$""",
+            RegexOption.IGNORE_CASE,
+        )
+        noteRegex.find(rawNoWake)?.let { m ->
+            val content = m.groupValues[1].trim()
+            if (content.length >= 3) {
+                return PhoneActionCall("save_note", mapOf("content" to content))
+            }
+        }
+
+        // 1c. Type & send (kept compatible with existing test: "type Good morning and send")
+        val typeSendMatch = Regex(
+            """^(?:type|likho|write)\s+(.+?)\s+(?:and\s+send|aur\s+send\s+karo|and\s+enter)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+        if (typeSendMatch != null) {
+            val content = typeSendMatch.groupValues[1].trim()
+            if (content.isNotBlank()) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "true"))
+        }
+
+        // 2. Reject any question words or multi-step conjunctions for all remaining commands.
+        if (QUESTION_WORD_REGEX.containsMatchIn(norm)) return null
+        if (MULTI_STEP_CONNECTOR_REGEX.containsMatchIn(norm)) return null
+
+        // Type without send (after conjunction rejection so "type X and Y" isn't split strangely if unintended)
+        val typeMatch = Regex("""^(?:type|likho)\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)
+        if (typeMatch != null) {
+            val content = typeMatch.groupValues[1].trim()
+            if (content.isNotBlank()) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "false"))
+        }
+        if (norm in setOf("press send", "press enter", "send button dabao", "click send", "send dabao")) {
+            return PhoneActionCall("press_send")
+        }
+
+        // 3. YouTube & Spotify playback (preserve original Latin casing from rawNoWake first).
+        val ytRegex1 = Regex(
+            """^(?:youtube|yt)\s+(?:pe|par|me|mein|on)?\s*(.+?)\s*(?:song|gaana|gana|video|music)?\s*(?:play|chala|chalao|baja|bajao|lagao|start)(?:\s+(?:karo|krdo|do|direct|without\s+asking|bina\s+puche))*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val ytRegex2 = Regex(
+            """^(?:play|chala|chalao|bajao)\s+(.+?)\s+(?:song|gaana|gana|video)?\s*(?:on|in|pe|par|me)\s+(?:youtube|yt)(?:\s+(?:without\s+asking|direct|karo|bina\s+puche))*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val youtubeMatch = ytRegex1.find(rawNoWake)
+            ?: ytRegex2.find(rawNoWake)
+            ?: ytRegex1.find(norm)
+            ?: ytRegex2.find(norm)
         if (youtubeMatch != null) {
             val query = youtubeMatch.groupValues[1].trim()
             if (query.isNotBlank()) {
@@ -200,54 +637,58 @@ object PhoneActionProtocol {
             }
         }
 
-        // 2. Direct Spotify playback.
-        val spotifyMatch = Regex(
-            """^(?:spotify)\s+(?:pe|par|me|on)?\s*(.+?)\s*(?:play|chala|chalao|bajao)(?:\s+karo)?$""",
+        val spRegex1 = Regex(
+            """^(?:spotify)\s+(?:pe|par|me|mein|on)?\s*(.+?)\s*(?:play|chala|chalao|bajao)(?:\s+karo)?$""",
             RegexOption.IGNORE_CASE,
-        ).find(text)
-            ?: Regex(
-                """^(?:play|chala)\s+(.+?)\s+(?:on|in|pe)\s+spotify$""",
-                RegexOption.IGNORE_CASE,
-            ).find(text)
+        )
+        val spRegex2 = Regex(
+            """^(?:play|chala|chalao)\s+(.+?)\s+(?:on|in|pe|par)\s+spotify$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val spotifyMatch = spRegex1.find(rawNoWake)
+            ?: spRegex2.find(rawNoWake)
+            ?: spRegex1.find(norm)
+            ?: spRegex2.find(norm)
         if (spotifyMatch != null) {
             val query = spotifyMatch.groupValues[1].trim()
             if (query.isNotBlank()) return PhoneActionCall("play_spotify", mapOf("query" to query))
         }
 
-        // 3. Device Admin / Lock screen.
-        if (lower in setOf("lock screen", "lock phone", "phone lock karo", "screen lock karo", "mobile lock karo", "phone lock")) {
+        // 4. Lock screen & Global navigation.
+        if (norm in setOf("lock screen", "lock phone", "phone lock karo", "screen lock karo", "mobile lock karo", "phone lock")) {
             return PhoneActionCall("lock_device")
         }
-
-        // 4. Global navigation keys.
-        when (lower) {
-            "back", "go back", "piche jao", "back karo", "back jao" -> return PhoneActionCall("global_action", mapOf("action" to "back"))
-            "home", "go home", "home screen", "home screen pe jao", "home jao" -> return PhoneActionCall("global_action", mapOf("action" to "home"))
-            "recents", "recent apps", "open recents" -> return PhoneActionCall("global_action", mapOf("action" to "recents"))
-            "notifications", "open notifications", "notification kholo" -> return PhoneActionCall("global_action", mapOf("action" to "notifications"))
-            "quick settings", "open quick settings" -> return PhoneActionCall("global_action", mapOf("action" to "quick_settings"))
-            "screenshot", "take screenshot", "screenshot lo" -> return PhoneActionCall("global_action", mapOf("action" to "screenshot"))
-            "read screen", "screen read karo", "screen pe kya hai" -> return PhoneActionCall("read_screen")
-            "battery status", "device status", "phone status" -> return PhoneActionCall("device_status")
-            "read clipboard", "clipboard read karo" -> return PhoneActionCall("read_clipboard")
+        when (norm) {
+            "back", "go back", "piche jao", "back karo", "back jao" ->
+                return PhoneActionCall("global_action", mapOf("action" to "back"))
+            "home", "go home", "home screen", "home screen pe jao", "home jao" ->
+                return PhoneActionCall("global_action", mapOf("action" to "home"))
+            "recents", "recent apps", "open recents", "recents kholo" ->
+                return PhoneActionCall("global_action", mapOf("action" to "recents"))
+            "notifications", "open notifications", "notification kholo", "notification dekho" ->
+                return PhoneActionCall("global_action", mapOf("action" to "notifications"))
+            "quick settings", "open quick settings", "quick settings kholo" ->
+                return PhoneActionCall("global_action", mapOf("action" to "quick_settings"))
+            "screenshot", "take screenshot", "screenshot lo" ->
+                return PhoneActionCall("global_action", mapOf("action" to "screenshot"))
         }
 
-        // 5. Screen touch / tap by coordinates or region or text.
-        val coordMatch = Regex("""^(?:tap|touch|click)(?:\s+at|\s+screen|\s+karo)?\s+(\d{1,4})[\s,]+(\d{1,4})$""", RegexOption.IGNORE_CASE).find(text)
+        // 5. Screen touch / tap by coordinates, region, or text.
+        val coordMatch = Regex("""^(?:tap|touch|click)(?:\s+at|\s+screen|\s+karo)?\s+(\d{1,4})[\s,]+(\d{1,4})$""").find(norm)
         if (coordMatch != null) {
             return PhoneActionCall(
                 "tap_xy",
                 mapOf("x" to coordMatch.groupValues[1], "y" to coordMatch.groupValues[2]),
             )
         }
-        if (lower in setOf("touch screen", "screen touch", "screen touch karo", "tap screen", "screen pe touch karo")) {
+        if (norm in setOf("touch screen", "screen touch", "screen touch karo", "tap screen", "screen pe touch karo", "screen ke beech me touch karo")) {
             return PhoneActionCall("tap_region", mapOf("region" to "center"))
         }
         val tapTextMatch = Regex(
             """^(?:tap|touch|click)\s+(?:on\s+)?["']?(.+?)["']?(?:\s+pe\s+(?:touch|click|tap)\s+karo|\s+karo)?$""",
             RegexOption.IGNORE_CASE,
-        ).find(text)
-            ?: Regex("""^["']?(.+?)["']?\s+(?:pe|par)\s+(?:touch|click|tap)\s+karo$""", RegexOption.IGNORE_CASE).find(text)
+        ).find(rawNoWake)
+            ?: Regex("""^["']?(.+?)["']?\s+(?:pe|par)\s+(?:touch|click|tap)\s+karo$""", RegexOption.IGNORE_CASE).find(rawNoWake)
         if (tapTextMatch != null) {
             val target = tapTextMatch.groupValues[1].trim()
             if (target.isNotBlank() && !target.equals("screen", ignoreCase = true)) {
@@ -255,103 +696,281 @@ object PhoneActionProtocol {
             }
         }
 
-        // 6. Scroll / swipe.
-        if (lower in setOf("scroll down", "niche scroll karo", "swipe up")) {
+        // 6. Scroll & Swipe.
+        if (norm in setOf("scroll down", "niche scroll karo", "swipe up")) {
             return PhoneActionCall("scroll", mapOf("direction" to "down"))
         }
-        if (lower in setOf("scroll up", "upar scroll karo", "swipe down")) {
+        if (norm in setOf("scroll up", "upar scroll karo", "swipe down")) {
             return PhoneActionCall("scroll", mapOf("direction" to "up"))
         }
-
-        // 7. Keyboard / typing into active field.
-        val typeSendMatch = Regex(
-            """^(?:type|likho|write)\s+(.+?)\s+(?:and\s+send|aur\s+send\s+karo|and\s+enter)$""",
-            RegexOption.IGNORE_CASE,
-        ).find(text)
-        if (typeSendMatch != null) {
-            val content = typeSendMatch.groupValues[1].trim()
-            if (content.isNotBlank()) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "true"))
+        if (norm in setOf("next page swipe karo", "swipe left", "agla page swipe karo")) {
+            return PhoneActionCall("swipe", mapOf("direction" to "left"))
         }
-        val typeMatch = Regex("""^(?:type|likho)\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)
-        if (typeMatch != null) {
-            val content = typeMatch.groupValues[1].trim()
-            if (content.isNotBlank()) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "false"))
-        }
-        if (lower in setOf("press send", "press enter", "send button dabao", "click send")) {
-            return PhoneActionCall("press_send")
+        if (norm in setOf("previous page swipe karo", "swipe right", "pichhla page swipe karo")) {
+            return PhoneActionCall("swipe", mapOf("direction" to "right"))
         }
 
-        // 8. Flashlight, volume, brightness, media.
-        if (lower in setOf("flashlight on", "torch on", "flashlight on karo", "torch jalao", "turn on flashlight")) {
+        // 7. Flashlight.
+        if (norm in setOf("flashlight on", "torch on", "flashlight on karo", "torch on karo", "torch jalao", "flashlight jalao", "turn on flashlight", "torch chalu karo")) {
             return PhoneActionCall("toggle_flashlight", mapOf("enabled" to "true"))
         }
-        if (lower in setOf("flashlight off", "torch off", "flashlight off karo", "torch band karo", "turn off flashlight")) {
+        if (norm in setOf("flashlight off", "torch off", "flashlight off karo", "torch off karo", "torch band karo", "flashlight band karo", "turn off flashlight")) {
             return PhoneActionCall("toggle_flashlight", mapOf("enabled" to "false"))
         }
-        val brightMatch = Regex("""^(?:set\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*%?$""", RegexOption.IGNORE_CASE).find(text)
-            ?: Regex("""^brightness\s+(\d{1,3})\s*%?\s*(?:karo|rakho)$""", RegexOption.IGNORE_CASE).find(text)
-        if (brightMatch != null) {
-            return PhoneActionCall("set_brightness", mapOf("percent" to brightMatch.groupValues[1]))
+
+        // 8. Brightness (absolute + relative).
+        Regex("""^(?:set\s+)?brightness\s+(?:to\s+)?([a-z0-9]+)\s*%?(?:\s*(?:karo|rakho|set\s+karo))?$""").find(norm)?.let { m ->
+            val pct = parseNumberWordOrInt(m.groupValues[1])
+            if (pct != null && pct in 0..100) {
+                return PhoneActionCall("set_brightness", mapOf("percent" to pct.toString()))
+            }
         }
-        val volPctMatch = Regex("""^(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*%?$""", RegexOption.IGNORE_CASE).find(text)
-            ?: Regex("""^volume\s+(\d{1,3})\s*%?\s*(?:karo|rakho)$""", RegexOption.IGNORE_CASE).find(text)
-        if (volPctMatch != null) {
-            return PhoneActionCall("set_volume", mapOf("percent" to volPctMatch.groupValues[1]))
+        if (norm in setOf("brightness kam karo", "brightness down", "decrease brightness", "brightness kam", "brightness thodi kam karo")) {
+            return PhoneActionCall("set_brightness", mapOf("action" to "down"))
         }
-        if (lower in setOf("volume up", "volume badhao", "awaz badhao", "sound up")) {
+        if (norm in setOf("brightness badhao", "brightness up", "increase brightness", "brightness zyada karo")) {
+            return PhoneActionCall("set_brightness", mapOf("action" to "up"))
+        }
+
+        // 9. Volume (stream-aware, absolute & relative).
+        Regex("""^(?:set\s+)?(?:(media|ring|alarm|notification)\s+)?volume\s+(?:to\s+)?([a-z0-9]+)\s*%?(?:\s*(?:karo|rakho))?$""").find(norm)?.let { m ->
+            val stream = m.groupValues[1].ifBlank { "media" }
+            val pct = parseNumberWordOrInt(m.groupValues[2])
+            if (pct != null && pct in 0..100) {
+                return if (m.groupValues[2] == "full") {
+                    PhoneActionCall("set_volume", mapOf("stream" to stream, "action" to "max"))
+                } else {
+                    PhoneActionCall("set_volume", mapOf("stream" to stream, "percent" to pct.toString()))
+                }
+            }
+        }
+        if (norm in setOf("volume up", "volume badhao", "awaz badhao", "aawaz badhao", "sound up")) {
             return PhoneActionCall("set_volume", mapOf("action" to "up"))
         }
-        if (lower in setOf("volume down", "volume kam karo", "awaz kam karo", "sound down")) {
+        if (norm in setOf("volume down", "volume kam karo", "awaz kam karo", "aawaz kam karo", "sound down")) {
             return PhoneActionCall("set_volume", mapOf("action" to "down"))
         }
-        if (lower in setOf("mute volume", "volume mute", "phone mute karo")) {
+        if (norm in setOf("mute volume", "volume mute", "phone mute karo", "mute karo", "awaz band karo")) {
             return PhoneActionCall("set_volume", mapOf("action" to "mute"))
         }
-        if (lower in setOf("dnd on", "do not disturb on", "dnd chalu karo", "dnd active karo", "silent mode on")) {
+        if (norm in setOf("unmute volume", "volume unmute", "unmute karo")) {
+            return PhoneActionCall("set_volume", mapOf("action" to "unmute"))
+        }
+
+        // 10. Auto-rotate, Screen timeout, Ringer mode, DND.
+        if (norm in setOf("auto rotate on", "auto-rotate on", "auto rotate on karo", "auto rotate chalu karo", "rotation unlock karo")) {
+            return PhoneActionCall("set_auto_rotate", mapOf("enabled" to "true"))
+        }
+        if (norm in setOf("auto rotate off", "auto-rotate off", "auto rotate band karo", "auto-rotate band karo", "rotation lock karo")) {
+            return PhoneActionCall("set_auto_rotate", mapOf("enabled" to "false"))
+        }
+        if (norm.contains("screen timeout") || Regex("""^screen\s+.+?\s+pe\s+band\s+ho$""").matches(norm)) {
+            val secs = parseDurationSeconds(norm)
+            if (secs != null) {
+                return PhoneActionCall("set_screen_timeout", mapOf("seconds" to secs.toString()))
+            }
+        }
+
+        if (norm in setOf(
+                "dnd on", "dnd on karo", "do not disturb on", "do not disturb on karo",
+                "dnd chalu karo", "dnd active karo", "do not disturb chalu karo", "silent mode on",
+            )
+        ) {
             return PhoneActionCall("set_dnd", mapOf("enabled" to "true"))
         }
-        if (lower in setOf("dnd off", "do not disturb off", "dnd band karo", "silent mode off")) {
+        if (norm in setOf(
+                "dnd off", "dnd off karo", "do not disturb off", "do not disturb off karo",
+                "dnd band karo", "do not disturb band karo", "silent mode off",
+            )
+        ) {
             return PhoneActionCall("set_dnd", mapOf("enabled" to "false"))
         }
-        if (lower in setOf("next song", "next track", "agla gaana", "skip song")) {
+        if (norm in setOf("phone silent karo", "silent mode karo", "silent karo", "phone ko silent pe daalo")) {
+            return PhoneActionCall("set_ringer_mode", mapOf("mode" to "silent"))
+        }
+        if (norm in setOf("vibrate mode karo", "phone vibrate karo", "vibrate mode on", "vibrate karo")) {
+            return PhoneActionCall("set_ringer_mode", mapOf("mode" to "vibrate"))
+        }
+        if (norm in setOf("ringtone wapas chalu karo", "normal mode karo", "ring mode on", "ringer normal karo")) {
+            return PhoneActionCall("set_ringer_mode", mapOf("mode" to "normal"))
+        }
+
+        // 11. Media control.
+        if (norm in setOf("next song", "next track", "agla gaana", "skip song")) {
             return PhoneActionCall("media_control", mapOf("command" to "next"))
         }
-        if (lower in setOf("previous song", "pichhla gaana", "prev song")) {
+        if (norm in setOf("previous song", "pichhla gaana", "prev song")) {
             return PhoneActionCall("media_control", mapOf("command" to "previous"))
         }
-        if (lower in setOf("pause music", "pause song", "gaana roko", "pause media")) {
+        if (norm in setOf("pause music", "pause song", "gaana roko", "pause media", "pause karo")) {
             return PhoneActionCall("media_control", mapOf("command" to "pause"))
         }
-        if (lower in setOf("play music", "resume music", "gaana chalao", "resume song")) {
+        if (norm in setOf("play music", "resume music", "gaana chalao", "resume song", "resume karo")) {
             return PhoneActionCall("media_control", mapOf("command" to "play"))
         }
 
-        // 9. Close app vs Open app vs Settings panel.
-        val closeMatch = Regex(
-            """^(?:close|band\s+karo|exit)\s+(.+?)(?:\s+app)?$""",
-            RegexOption.IGNORE_CASE,
-        ).find(text)
-            ?: Regex("""^(.+?)\s+(?:app\s+)?(?:close|band)\s+karo$""", RegexOption.IGNORE_CASE).find(text)
-        if (closeMatch != null) {
-            val target = closeMatch.groupValues[1].trim()
-            return PhoneActionCall("close_app", mapOf("app" to target))
-        }
-
+        // 12. Settings panels (check BEFORE quick_toggle so "wifi settings kholo" opens settings, not quick toggle!).
         val settingsMatch = Regex(
-            """^(?:open|kholo)\s+(wifi|wi-fi|bluetooth|display|brightness|accessibility|keyboard|gboard|battery|location|volume|internet|device admin)\s*(?:settings|panel)?$""",
-            RegexOption.IGNORE_CASE,
-        ).find(text)
+            """^(?:open|kholo)\s+(wifi|wi-fi|bluetooth|display|brightness|accessibility|keyboard|gboard|battery|location|volume|internet|device admin|hotspot|airplane)\s*(?:settings|panel)?$""",
+        ).find(norm)
+            ?: Regex(
+                """^(wifi|wi-fi|bluetooth|display|brightness|accessibility|keyboard|gboard|battery|location|volume|internet|device admin|hotspot|airplane)\s+(?:settings|panel)(?:\s+(?:kholo|open))?$""",
+            ).find(norm)
         if (settingsMatch != null) {
             return PhoneActionCall("open_settings", mapOf("panel" to settingsMatch.groupValues[1].trim()))
         }
 
-        val openMatch = Regex("""^(?:open|launch|start)\s+([a-zA-Z0-9 ._-]{2,40})$""", RegexOption.IGNORE_CASE).find(text)
-            ?: Regex("""^([a-zA-Z0-9 ._-]{2,40})\s+(?:open\s+karo|kholo|chalao)$""", RegexOption.IGNORE_CASE).find(text)
+        // 13. Guided Quick Settings toggles (Wi-Fi, Bluetooth, Mobile Data, Airplane, Hotspot, Location).
+        matchQuickToggle(norm)?.let { return it }
+
+        // 14. Alarms, Timers, Reminders.
+        if (norm.contains("alarm")) {
+            parseAlarmTime(norm)?.let { (h, min) ->
+                return PhoneActionCall("set_alarm", mapOf("hour" to h.toString(), "minute" to min.toString()))
+            }
+        }
+        if (norm.contains("timer")) {
+            parseDurationSeconds(norm)?.let { sec ->
+                return PhoneActionCall("set_timer", mapOf("seconds" to sec.toString()))
+            }
+        }
+        matchReminder(rawNoWake, norm)?.let { return it }
+
+        // 15. Calls & Dialer.
+        matchCallOrDial(rawNoWake, norm)?.let { return it }
+
+        // 16. Forget memory / Delete note.
+        Regex("""^(?:ye\s+memory\s+delete\s+karo|forget\s+that|forget\s+memory)\s*[:,-]?\s*(.+)$""", RegexOption.IGNORE_CASE)
+            .find(rawNoWake)?.let { m ->
+                val q = m.groupValues[1].trim()
+                if (q.isNotBlank()) return PhoneActionCall("forget_fact", mapOf("query" to q))
+            }
+
+        // 17. Close app vs Open app (preserve Latin app name casing via rawNoWake first).
+        val closeRegex1 = Regex("""^(?:close|band\s+karo|exit)\s+(.+?)(?:\s+app)?$""", RegexOption.IGNORE_CASE)
+        val closeRegex2 = Regex("""^(.+?)\s+(?:app\s+)?(?:close|band)\s+karo$""", RegexOption.IGNORE_CASE)
+        val closeMatch = closeRegex1.find(rawNoWake)
+            ?: closeRegex2.find(rawNoWake)
+            ?: closeRegex1.find(norm)
+            ?: closeRegex2.find(norm)
+        if (closeMatch != null) {
+            val target = closeMatch.groupValues[1].trim()
+            val normalizedTarget = if (target == "ये ऐप" || target == "यह ऐप") "current" else target
+            return PhoneActionCall("close_app", mapOf("app" to normalizedTarget))
+        }
+
+        val openRegex1 = Regex("""^(?:open|launch|start)\s+([a-zA-Z0-9 ._-]{2,40})$""", RegexOption.IGNORE_CASE)
+        val openRegex2 = Regex("""^([a-zA-Z0-9 ._-]{2,40})\s+(?:open\s+karo|kholo|chalu\s+karo|chalao)$""", RegexOption.IGNORE_CASE)
+        val openMatch = openRegex1.find(rawNoWake)
+            ?: openRegex2.find(rawNoWake)
+            ?: openRegex1.find(norm)
+            ?: openRegex2.find(norm)
         if (openMatch != null) {
             val target = openMatch.groupValues[1].trim()
             return PhoneActionCall("open_app", mapOf("app" to target))
         }
 
+        return null
+    }
+
+    private fun matchQuickToggle(norm: String): PhoneActionCall? {
+        val m = Regex(
+            """^(?:turn\s+(on|off)\s+)?(wifi|wi-fi|bluetooth|mobile\s+data|data|airplane\s+mode|flight\s+mode|airplane|hotspot|location)(?:\s+(on|off|chalu|band))?(?:\s+karo)?$""",
+        ).find(norm) ?: return null
+
+        val stateWord = m.groupValues[1].ifBlank { m.groupValues[3] }
+        if (stateWord.isBlank()) return null
+        val enabled = if (stateWord in setOf("on", "chalu")) "true" else "false"
+        val rawSetting = m.groupValues[2].trim()
+        val setting = when {
+            rawSetting.contains("wifi") || rawSetting.contains("wi-fi") -> "wifi"
+            rawSetting.contains("bluetooth") -> "bluetooth"
+            rawSetting.contains("data") -> "mobile_data"
+            rawSetting.contains("airplane") || rawSetting.contains("flight") -> "airplane"
+            rawSetting.contains("hotspot") -> "hotspot"
+            rawSetting.contains("location") -> "location"
+            else -> return null
+        }
+        return PhoneActionCall("quick_toggle", mapOf("setting" to setting, "enabled" to enabled))
+    }
+
+    private fun matchReminder(rawNoWake: String, norm: String): PhoneActionCall? {
+        if (!norm.contains("remind") && !norm.contains("yaad dila")) return null
+
+        // "15 minute me yaad dilana chai"
+        Regex("""^(.+?)\s+(?:me|mein|baad)\s+(?:yaad\s+dilana|yaad\s+dilao|remind\s+me)\s+(.+)$""").find(norm)?.let { m ->
+            val secs = parseDurationSeconds(m.groupValues[1])
+            val title = m.groupValues[2].trim()
+            if (secs != null && title.isNotBlank()) {
+                val mins = (secs / 60).coerceAtLeast(1)
+                return PhoneActionCall("set_reminder", mapOf("title" to title, "delay_minutes" to mins.toString()))
+            }
+        }
+
+        // "remind me in 10 minutes to drink water"
+        Regex("""^remind\s+me\s+in\s+(.+?)\s+to\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.let { m ->
+            val secs = parseDurationSeconds(m.groupValues[1])
+            val title = m.groupValues[2].trim()
+            if (secs != null && title.isNotBlank()) {
+                val mins = (secs / 60).coerceAtLeast(1)
+                return PhoneActionCall("set_reminder", mapOf("title" to title, "delay_minutes" to mins.toString()))
+            }
+        }
+
+        // "remind me at 5 to call mom"
+        Regex("""^remind\s+me\s+at\s+(.+?)\s+to\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.let { m ->
+            val time = parseAlarmTime("at " + m.groupValues[1])
+            val title = m.groupValues[2].trim()
+            if (time != null && title.isNotBlank()) {
+                return PhoneActionCall(
+                    "set_reminder",
+                    mapOf("title" to title, "hour" to time.first.toString(), "minute" to time.second.toString()),
+                )
+            }
+        }
+
+        // "5 baje yaad dilana call mom"
+        Regex("""^(.+?)\s+(?:yaad\s+dilana|yaad\s+dilao)\s+(.+)$""").find(norm)?.let { m ->
+            val time = parseAlarmTime(m.groupValues[1])
+            val title = m.groupValues[2].trim()
+            if (time != null && title.isNotBlank()) {
+                return PhoneActionCall(
+                    "set_reminder",
+                    mapOf("title" to title, "hour" to time.first.toString(), "minute" to time.second.toString()),
+                )
+            }
+        }
+
+        return null
+    }
+
+    private fun matchCallOrDial(rawNoWake: String, norm: String): PhoneActionCall? {
+        // Dialer prefill: "9876543210 dial karo" or "dial 9876543210"
+        Regex("""^dial\s+([+0-9][0-9\s-]{4,18})$""").find(norm)?.let { m ->
+            return PhoneActionCall("dial_number", mapOf("phone" to m.groupValues[1].replace(Regex("""[\s-]"""), "")))
+        }
+        Regex("""^([+0-9][0-9\s-]{4,18})\s+dial\s+karo$""").find(norm)?.let { m ->
+            return PhoneActionCall("dial_number", mapOf("phone" to m.groupValues[1].replace(Regex("""[\s-]"""), "")))
+        }
+
+        // Direct call (always passes through ActionGate T2 confirmation!):
+        // "9876543210 pe call karo" / "Rahul ko call karo" / "Rahul ko phone lagao" / "call Rahul"
+        val hindiTarget = Regex(
+            """^(.+?)\s+(?:pe|par|ko)\s+(?:call\s+karo|phone\s+lagao|call\s+lagao|phone\s+karo)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""^call\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
+
+        if (!hindiTarget.isNullOrBlank()) {
+            val digits = hindiTarget.replace(Regex("""[\s-]"""), "")
+            return if (digits.matches(Regex("""^\+?\d{5,15}$"""))) {
+                PhoneActionCall("call_number", mapOf("phone" to digits))
+            } else if (hindiTarget.length in 2..40) {
+                PhoneActionCall("call_number", mapOf("name" to hindiTarget))
+            } else {
+                null
+            }
+        }
         return null
     }
 }

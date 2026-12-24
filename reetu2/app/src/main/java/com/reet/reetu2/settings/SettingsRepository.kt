@@ -13,6 +13,7 @@ import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AccentColor
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ImageProviderType
+import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.core.ThemeMode
@@ -100,8 +101,15 @@ class SettingsRepository(context: Context) {
         phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
         floatingPetEnabled = this[Keys.FLOATING_PET] ?: false,
         reetPersonaEnabled = this[Keys.REET_PERSONA] ?: true,
+        reetuStyle = this[Keys.REETU_STYLE].toEnum(ReetuStyle.WARM),
         autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
         reetBackstorySeeded = this[Keys.REET_BACKSTORY_SEEDED] ?: false,
+        romanceMemoriesCleaned = this[Keys.ROMANCE_MEMORIES_CLEANED] ?: false,
+        providerOrder = this[Keys.PROVIDER_ORDER]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList(),
         cloudSyncEnabled = this[Keys.CLOUD_SYNC] ?: false,
         firebaseProjectId = this[Keys.FIREBASE_PROJECT_ID].orEmpty(),
         firebaseAppId = this[Keys.FIREBASE_APP_ID].orEmpty(),
@@ -155,8 +163,11 @@ class SettingsRepository(context: Context) {
         this[Keys.PHONE_AGENT_STEPS] = settings.phoneAgentMaxSteps.coerceIn(1, 12)
         this[Keys.FLOATING_PET] = settings.floatingPetEnabled
         this[Keys.REET_PERSONA] = settings.reetPersonaEnabled
+        this[Keys.REETU_STYLE] = settings.reetuStyle.name
         this[Keys.AUTO_SAVE_MEMORIES] = settings.autoSaveMemories
         this[Keys.REET_BACKSTORY_SEEDED] = settings.reetBackstorySeeded
+        this[Keys.ROMANCE_MEMORIES_CLEANED] = settings.romanceMemoriesCleaned
+        this[Keys.PROVIDER_ORDER] = settings.providerOrder.joinToString(",")
         this[Keys.CLOUD_SYNC] = settings.cloudSyncEnabled
         this[Keys.FIREBASE_PROJECT_ID] = settings.firebaseProjectId
         this[Keys.FIREBASE_APP_ID] = settings.firebaseAppId
@@ -213,8 +224,11 @@ class SettingsRepository(context: Context) {
         val PHONE_AGENT_STEPS = intPreferencesKey("phone_agent_max_steps")
         val FLOATING_PET = booleanPreferencesKey("floating_pet_enabled")
         val REET_PERSONA = booleanPreferencesKey("reet_persona_enabled")
+        val REETU_STYLE = stringPreferencesKey("reetu_style")
         val AUTO_SAVE_MEMORIES = booleanPreferencesKey("auto_save_memories")
         val REET_BACKSTORY_SEEDED = booleanPreferencesKey("reet_backstory_seeded")
+        val ROMANCE_MEMORIES_CLEANED = booleanPreferencesKey("romance_memories_cleaned")
+        val PROVIDER_ORDER = stringPreferencesKey("provider_order")
         val CLOUD_SYNC = booleanPreferencesKey("cloud_sync_enabled")
         val FIREBASE_PROJECT_ID = stringPreferencesKey("firebase_project_id")
         val FIREBASE_APP_ID = stringPreferencesKey("firebase_app_id")

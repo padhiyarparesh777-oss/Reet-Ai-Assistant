@@ -94,8 +94,8 @@ internal object HttpSse {
         val connection = try {
             (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 30_000
-                readTimeout = 180_000
+                connectTimeout = 8_000
+                readTimeout = 45_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", accept)
