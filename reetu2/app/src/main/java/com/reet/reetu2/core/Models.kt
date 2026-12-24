@@ -18,6 +18,38 @@ data class Attachment(
     val extractedText: String = "",
 )
 
+enum class ActionStepStatus { RUNNING, SUCCESS, WARNING, FAILED }
+
+data class ActionStep(
+    val id: String = "",
+    val tool: String,
+    val title: String,
+    val ok: Boolean,
+    val message: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val status: ActionStepStatus = if (ok) ActionStepStatus.SUCCESS else ActionStepStatus.FAILED,
+    val durationMs: Long = 0L,
+    val valuePreview: String = "",
+    val argsSummary: String = "",
+)
+
+data class NoteItem(
+    val id: Long = 0L,
+    val title: String = "",
+    val content: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class ReminderItem(
+    val id: Long = 0L,
+    val title: String,
+    val triggerAt: Long,
+    val exact: Boolean = false,
+    val fired: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 data class Message(
     val id: Long = 0L,
     val conversationId: Long,
@@ -29,6 +61,7 @@ data class Message(
     /** 0 = no feedback, 1 = liked, -1 = disliked. */
     val feedback: Int = 0,
     val isError: Boolean = false,
+    val actionSteps: List<ActionStep> = emptyList(),
 )
 
 data class Conversation(
@@ -210,6 +243,11 @@ enum class ResponseStyle(val label: String, val instruction: String) {
     DETAILED("Detailed", "Give a thorough answer with examples and step-by-step reasoning."),
 }
 
+enum class ReetuStyle(val label: String, val instruction: String) {
+    WARM("Warm Reetu", "Calm, warm, quietly confident everyday phone assistant."),
+    JARVIS("Crisp Jarvis", "Crisp, ultra-concise, precision-first Jarvis-style phone assistant."),
+}
+
 data class AppSettings(
     val userName: String = "",
     val userAvatarUri: String = "",
@@ -252,10 +290,13 @@ data class AppSettings(
     val multiStepAgent: Boolean = true,
     val phoneAgentMaxSteps: Int = 6,
     val floatingPetEnabled: Boolean = false,
-    // Special Features: Reet Companion Persona & Permanent Cloud Memory
+    // Special Features: Reetu Persona & Local Memory
     val reetPersonaEnabled: Boolean = true,
+    val reetuStyle: ReetuStyle = ReetuStyle.WARM,
     val autoSaveMemories: Boolean = true,
     val reetBackstorySeeded: Boolean = false,
+    val romanceMemoriesCleaned: Boolean = false,
+    val providerOrder: List<String> = emptyList(),
     val cloudSyncEnabled: Boolean = false,
     val firebaseProjectId: String = "",
     val firebaseAppId: String = "",

@@ -10,9 +10,11 @@ import com.reet.reetu2.data.AssistantRepository
 import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.LibraryRepository
 import com.reet.reetu2.data.MemoryRepository
+import com.reet.reetu2.data.NotesRepository
 import com.reet.reetu2.data.ProjectRepository
 import com.reet.reetu2.data.ProviderRepository
 import com.reet.reetu2.data.ReetDatabase
+import com.reet.reetu2.data.ReminderRepository
 import com.reet.reetu2.data.UsageRepository
 import com.reet.reetu2.security.SecretsStore
 import com.reet.reetu2.settings.SettingsRepository
@@ -45,6 +47,10 @@ class ReetApp : Application() {
         private set
     lateinit var memoryRepository: MemoryRepository
         private set
+    lateinit var notesRepository: NotesRepository
+        private set
+    lateinit var reminderRepository: ReminderRepository
+        private set
     lateinit var cloudMemorySync: CloudMemorySync
         private set
     lateinit var searchClient: WebSearchClient
@@ -70,6 +76,8 @@ class ReetApp : Application() {
         projectRepository = ProjectRepository(database)
         usageRepository = UsageRepository(database)
         memoryRepository = MemoryRepository(database)
+        notesRepository = NotesRepository(database)
+        reminderRepository = ReminderRepository(database)
         cloudMemorySync = CloudMemorySync(memoryRepository, secretsStore)
         searchClient = WebSearchClient(providerRepository)
         audioTranscriber = AudioTranscriber(providerRepository)
@@ -81,9 +89,14 @@ class ReetApp : Application() {
     suspend fun ensureReetMemoriesSeeded() {
         seedMutex.withLock {
             val current = settingsRepository.current()
-            if (!current.reetBackstorySeeded) {
-                withContext(Dispatchers.IO) { memoryRepository.seedDefaultReetFacts() }
-                settingsRepository.update { it.copy(reetBackstorySeeded = true) }
+            if (!current.romanceMemoriesCleaned) {
+                withContext(Dispatchers.IO) { memoryRepository.cleanupLegacyRomanceFacts() }
+                settingsRepository.update {
+                    it.copy(
+                        romanceMemoriesCleaned = true,
+                        reetBackstorySeeded = true,
+                    )
+                }
             }
         }
     }

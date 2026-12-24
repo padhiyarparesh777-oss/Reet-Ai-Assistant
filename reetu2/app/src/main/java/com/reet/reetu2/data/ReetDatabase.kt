@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.reet.reetu2.core.ActionStep
+import com.reet.reetu2.core.ActionStepStatus
 import com.reet.reetu2.core.Assistant
 import com.reet.reetu2.core.Attachment
 import com.reet.reetu2.core.AttachmentKind
@@ -13,12 +15,16 @@ import com.reet.reetu2.core.LibraryItem
 import com.reet.reetu2.core.LibraryKind
 import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.Message
+import com.reet.reetu2.core.NoteItem
 import com.reet.reetu2.core.Project
 import com.reet.reetu2.core.ProjectFile
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.core.ReminderItem
 import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.UsageSummary
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.LocalDate
 
 /**
@@ -57,7 +63,8 @@ class ReetDatabase(context: Context) :
                 created_at INTEGER NOT NULL,
                 model_label TEXT NOT NULL DEFAULT '',
                 feedback INTEGER NOT NULL DEFAULT 0,
-                is_error INTEGER NOT NULL DEFAULT 0
+                is_error INTEGER NOT NULL DEFAULT 0,
+                action_steps_json TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
@@ -168,11 +175,35 @@ class ReetDatabase(context: Context) :
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                trigger_at INTEGER NOT NULL,
+                exact INTEGER NOT NULL DEFAULT 0,
+                fired INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
         db.execSQL("CREATE INDEX idx_messages_conversation ON messages(conversation_id)")
         db.execSQL("CREATE INDEX idx_attachments_message ON attachments(message_id)")
         db.execSQL("CREATE INDEX idx_usage_day ON usage_events(day)")
         db.execSQL("CREATE INDEX idx_project_files_project ON project_files(project_id)")
         db.execSQL("CREATE INDEX idx_memories_category ON memories(category)")
+        db.execSQL("CREATE INDEX idx_reminders_trigger ON reminders(trigger_at)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -222,6 +253,35 @@ class ReetDatabase(context: Context) :
                 """.trimIndent(),
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category)")
+        }
+        if (oldVersion < 4) {
+            runCatching {
+                db.execSQL("ALTER TABLE messages ADD COLUMN action_steps_json TEXT NOT NULL DEFAULT ''")
+            }
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS notes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    trigger_at INTEGER NOT NULL,
+                    exact INTEGER NOT NULL DEFAULT 0,
+                    fired INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_reminders_trigger ON reminders(trigger_at)")
         }
     }
 
@@ -372,6 +432,7 @@ class ReetDatabase(context: Context) :
             put("model_label", message.modelLabel)
             put("feedback", message.feedback)
             put("is_error", if (message.isError) 1 else 0)
+            put("action_steps_json", encodeActionSteps(message.actionSteps))
         }
         val id = writableDatabase.insert("messages", null, values)
         message.attachments.forEach { attachment ->
@@ -385,11 +446,18 @@ class ReetDatabase(context: Context) :
         writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString()))
     }
 
-    fun updateMessageResult(id: Long, content: String, modelLabel: String, isError: Boolean) {
+    fun updateMessageResult(
+        id: Long,
+        content: String,
+        modelLabel: String,
+        isError: Boolean,
+        actionSteps: List<ActionStep> = emptyList(),
+    ) {
         val values = ContentValues().apply {
             put("content", content)
             put("model_label", modelLabel)
             put("is_error", if (isError) 1 else 0)
+            put("action_steps_json", encodeActionSteps(actionSteps))
         }
         writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString()))
     }
@@ -652,8 +720,16 @@ class ReetDatabase(context: Context) :
         }
     }
 
-    fun deleteMemory(id: Long) {
+    fun deleteMemory(id: Long): Int =
         writableDatabase.delete("memories", "id = ?", arrayOf(id.toString()))
+
+    fun deleteMemoriesByDocIds(docIds: Collection<String>): Int {
+        if (docIds.isEmpty()) return 0
+        var deleted = 0
+        docIds.forEach { docId ->
+            deleted += writableDatabase.delete("memories", "doc_id = ?", arrayOf(docId))
+        }
+        return deleted
     }
 
     fun markMemoriesSynced(docIds: Collection<String>) {
@@ -669,6 +745,81 @@ class ReetDatabase(context: Context) :
         writableDatabase.delete("memories", null, null)
     }
 
+    // -- notes ------------------------------------------------------------
+
+    fun listNotes(query: String = ""): List<NoteItem> {
+        val clean = query.trim()
+        val cursor = if (clean.isEmpty()) {
+            readableDatabase.rawQuery("SELECT * FROM notes ORDER BY updated_at DESC, id DESC", null)
+        } else {
+            val like = "%$clean%"
+            readableDatabase.rawQuery(
+                "SELECT * FROM notes WHERE title LIKE ? OR content LIKE ? ORDER BY updated_at DESC, id DESC",
+                arrayOf(like, like),
+            )
+        }
+        return cursor.use { c -> buildList { while (c.moveToNext()) add(c.toNoteItem()) } }
+    }
+
+    fun insertNote(title: String, content: String): NoteItem {
+        val now = System.currentTimeMillis()
+        val cleanTitle = title.trim()
+        val cleanContent = content.trim()
+        val values = ContentValues().apply {
+            put("title", cleanTitle)
+            put("content", cleanContent)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        val id = writableDatabase.insert("notes", null, values)
+        return NoteItem(id = id, title = cleanTitle, content = cleanContent, createdAt = now, updatedAt = now)
+    }
+
+    fun deleteNote(id: Long): Int =
+        writableDatabase.delete("notes", "id = ?", arrayOf(id.toString()))
+
+    fun clearNotes(): Int =
+        writableDatabase.delete("notes", null, null)
+
+    // -- reminders --------------------------------------------------------
+
+    fun listReminders(includeFired: Boolean = false): List<ReminderItem> {
+        val where = if (includeFired) "" else "WHERE fired = 0"
+        return readableDatabase.rawQuery(
+            "SELECT * FROM reminders $where ORDER BY trigger_at ASC, id ASC",
+            null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toReminderItem()) } }
+    }
+
+    fun insertReminder(title: String, triggerAt: Long, exact: Boolean): ReminderItem {
+        val now = System.currentTimeMillis()
+        val cleanTitle = title.trim()
+        val values = ContentValues().apply {
+            put("title", cleanTitle)
+            put("trigger_at", triggerAt)
+            put("exact", if (exact) 1 else 0)
+            put("fired", 0)
+            put("created_at", now)
+        }
+        val id = writableDatabase.insert("reminders", null, values)
+        return ReminderItem(
+            id = id,
+            title = cleanTitle,
+            triggerAt = triggerAt,
+            exact = exact,
+            fired = false,
+            createdAt = now,
+        )
+    }
+
+    fun markReminderFired(id: Long) {
+        val values = ContentValues().apply { put("fired", 1) }
+        writableDatabase.update("reminders", values, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun deleteReminder(id: Long): Int =
+        writableDatabase.delete("reminders", "id = ?", arrayOf(id.toString()))
+
     fun clearAllData() {
         val db = writableDatabase
         db.delete("attachments", null, null)
@@ -678,11 +829,13 @@ class ReetDatabase(context: Context) :
         db.delete("projects", null, null)
         db.delete("library", null, null)
         db.delete("usage_events", null, null)
+        db.delete("notes", null, null)
+        db.delete("reminders", null, null)
     }
 
     companion object {
         private const val DB_NAME = "reet_ai.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }
 
@@ -739,7 +892,81 @@ private fun Cursor.toMessage(): Message = Message(
     modelLabel = str("model_label"),
     feedback = int("feedback"),
     isError = int("is_error") == 1,
+    actionSteps = decodeActionSteps(
+        run {
+            val idx = getColumnIndex("action_steps_json")
+            if (idx < 0 || isNull(idx)) "" else getString(idx).orEmpty()
+        },
+    ),
 )
+
+private fun Cursor.toNoteItem(): NoteItem = NoteItem(
+    id = long("id"),
+    title = str("title"),
+    content = str("content"),
+    createdAt = long("created_at"),
+    updatedAt = long("updated_at"),
+)
+
+private fun Cursor.toReminderItem(): ReminderItem = ReminderItem(
+    id = long("id"),
+    title = str("title"),
+    triggerAt = long("trigger_at"),
+    exact = int("exact") == 1,
+    fired = int("fired") == 1,
+    createdAt = long("created_at"),
+)
+
+private fun encodeActionSteps(steps: List<ActionStep>): String {
+    if (steps.isEmpty()) return ""
+    val arr = JSONArray()
+    steps.forEach { step ->
+        arr.put(
+            JSONObject()
+                .put("id", step.id)
+                .put("tool", step.tool)
+                .put("title", step.title)
+                .put("ok", step.ok)
+                .put("message", step.message)
+                .put("timestamp", step.timestamp)
+                .put("status", step.status.name)
+                .put("durationMs", step.durationMs)
+                .put("valuePreview", step.valuePreview)
+                .put("argsSummary", step.argsSummary),
+        )
+    }
+    return arr.toString()
+}
+
+private fun decodeActionSteps(raw: String): List<ActionStep> {
+    if (raw.isBlank()) return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val ok = obj.optBoolean("ok", false)
+                val statusName = obj.optString("status")
+                val status = runCatching { ActionStepStatus.valueOf(statusName) }
+                    .getOrDefault(if (ok) ActionStepStatus.SUCCESS else ActionStepStatus.FAILED)
+                add(
+                    ActionStep(
+                        id = obj.optString("id"),
+                        tool = obj.optString("tool"),
+                        title = obj.optString("title"),
+                        ok = ok,
+                        message = obj.optString("message"),
+                        timestamp = obj.optLong("timestamp", 0L),
+                        status = status,
+                        durationMs = obj.optLong("durationMs", 0L),
+                        valuePreview = obj.optString("valuePreview"),
+                        argsSummary = obj.optString("argsSummary"),
+                    ),
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+}
 
 private fun Cursor.toAttachment(): Attachment = Attachment(
     id = long("id"),

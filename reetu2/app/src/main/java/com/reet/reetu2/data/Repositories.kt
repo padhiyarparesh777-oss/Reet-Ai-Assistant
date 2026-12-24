@@ -1,14 +1,17 @@
 package com.reet.reetu2.data
 
 import com.reet.reetu2.ai.MemoryEngine
+import com.reet.reetu2.core.ActionStep
 import com.reet.reetu2.core.Assistant
 import com.reet.reetu2.core.Conversation
 import com.reet.reetu2.core.LibraryItem
 import com.reet.reetu2.core.LibraryKind
 import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.Message
+import com.reet.reetu2.core.NoteItem
 import com.reet.reetu2.core.Project
 import com.reet.reetu2.core.ProjectFile
+import com.reet.reetu2.core.ReminderItem
 import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.UsageSummary
 
@@ -56,8 +59,13 @@ class ChatRepository(private val db: ReetDatabase) {
 
     fun updateMessageContent(id: Long, content: String) = db.updateMessageContent(id, content)
 
-    fun updateMessageResult(id: Long, content: String, modelLabel: String, isError: Boolean) =
-        db.updateMessageResult(id, content, modelLabel, isError)
+    fun updateMessageResult(
+        id: Long,
+        content: String,
+        modelLabel: String,
+        isError: Boolean,
+        actionSteps: List<ActionStep> = emptyList(),
+    ) = db.updateMessageResult(id, content, modelLabel, isError, actionSteps)
 
     fun setFeedback(id: Long, feedback: Int) = db.setMessageFeedback(id, feedback)
 
@@ -279,7 +287,7 @@ class UsageRepository(private val db: ReetDatabase) {
     fun summary(): UsageSummary = db.usageSummary()
 }
 
-/** Permanent on-device & cloud-syncable memories for Reet persona and daily facts. */
+/** Local SQLite memories for user preferences, routines, people, and explicit facts. */
 class MemoryRepository(private val db: ReetDatabase) {
 
     fun list(): List<MemoryItem> = db.listMemories()
@@ -309,15 +317,65 @@ class MemoryRepository(private val db: ReetDatabase) {
 
     fun upsertRemote(item: MemoryItem): Long = db.upsertMemory(item.copy(synced = true))
 
+    /** No-op in Reetu2.0 (retained for SettingsViewModel compatibility); cleans any legacy romance facts instead. */
     fun seedDefaultReetFacts() {
-        MemoryEngine.DEFAULT_REET_FACTS.forEach { preset ->
-            saveFact(fact = preset.fact, category = preset.category, source = "preset", synced = false)
+        cleanupLegacyRomanceFacts()
+    }
+
+    fun cleanupLegacyRomanceFacts(): Int {
+        val legacyItems = db.listMemories().filter { MemoryEngine.isLegacyRomanceFact(it) }
+        var removed = db.deleteMemoriesByDocIds(MemoryEngine.LEGACY_ROMANCE_DOC_IDS)
+        legacyItems.forEach { item ->
+            if (item.docId !in MemoryEngine.LEGACY_ROMANCE_DOC_IDS) {
+                removed += db.deleteMemory(item.id)
+            }
+        }
+        return removed
+    }
+
+    fun findMatching(query: String): List<MemoryItem> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return emptyList()
+        val items = db.listMemories().filterNot { MemoryEngine.isLegacyRomanceFact(it) }
+        val direct = items.filter { it.fact.contains(clean, ignoreCase = true) }
+        if (direct.isNotEmpty()) return direct
+        val tokens = MemoryEngine.extractKeywords(clean).split(" ").filter { it.isNotBlank() }.toSet()
+        if (tokens.isEmpty()) return emptyList()
+        return items.filter { item ->
+            val itemTokens = (item.keywords + " " + MemoryEngine.extractKeywords(item.fact))
+                .split(" ")
+                .filter { it.isNotBlank() }
+                .toSet()
+            tokens.any { it in itemTokens }
         }
     }
 
-    fun delete(id: Long) = db.deleteMemory(id)
+    fun delete(id: Long): Int = db.deleteMemory(id)
 
     fun markSynced(docIds: Collection<String>) = db.markMemoriesSynced(docIds)
 
     fun clearAll() = db.clearMemories()
+}
+
+/** Local persistent notes store. */
+class NotesRepository(private val db: ReetDatabase) {
+    fun list(query: String = ""): List<NoteItem> = db.listNotes(query)
+
+    fun save(title: String = "", content: String): NoteItem = db.insertNote(title, content)
+
+    fun delete(id: Long): Int = db.deleteNote(id)
+
+    fun clearAll(): Int = db.clearNotes()
+}
+
+/** Local persistent reminders store. */
+class ReminderRepository(private val db: ReetDatabase) {
+    fun list(includeFired: Boolean = false): List<ReminderItem> = db.listReminders(includeFired)
+
+    fun add(title: String, triggerAt: Long, exact: Boolean): ReminderItem =
+        db.insertReminder(title, triggerAt, exact)
+
+    fun markFired(id: Long) = db.markReminderFired(id)
+
+    fun delete(id: Long): Int = db.deleteReminder(id)
 }
