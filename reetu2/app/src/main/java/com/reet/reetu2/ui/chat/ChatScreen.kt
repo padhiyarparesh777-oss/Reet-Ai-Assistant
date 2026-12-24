@@ -2,54 +2,45 @@ package com.reet.reetu2.ui.chat
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,63 +48,59 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
-import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.reet.reetu2.ai.ModelCatalog
-import androidx.compose.ui.graphics.graphicsLayer
 import com.reet.reetu2.core.Conversation
-import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
 import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.Project
 import com.reet.reetu2.core.Role
-import com.reet.reetu2.ui.components.BannerBar
-import com.reet.reetu2.ui.components.ConfirmDialog
-import com.reet.reetu2.ui.components.ReetLogo
+import com.reet.reetu2.ui.components.ConfirmSheet
+import com.reet.reetu2.ui.components.InlineBanner
+import com.reet.reetu2.ui.components.QuickChip
 import com.reet.reetu2.ui.components.RenameDialog
+import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.StatusPill
-import com.reet.reetu2.ui.sidebar.SidebarContent
+import com.reet.reetu2.ui.components.StatusTone
+import com.reet.reetu2.ui.components.TopBar
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
+import com.reet.reetu2.util.TimeUtils
 import com.reet.reetu2.vm.ChatViewModel
 import com.reet.reetu2.voice.SpeechInput
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
-    onOpenLibrary: () -> Unit,
-    onOpenExplore: () -> Unit,
-    onOpenProjects: () -> Unit,
+    onBack: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenHelp: () -> Unit,
-    onOpenImageGen: () -> Unit,
-    onOpenVoiceMode: () -> Unit,
+    onOpenProjects: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
+    val type = LocalReetuTypography.current
     val listState = rememberLazyListState()
 
     val inlineSpeech = remember(context) { SpeechInput(context) }
@@ -144,28 +131,19 @@ fun ChatScreen(
             voicePartial = ""
             inlineSpeech.start(state.speechLanguage)
         } else {
-            viewModel.notify("Microphone permission is needed to talk with Reet.")
+            viewModel.notify("Microphone permission is needed for voice input.")
         }
     }
 
+    var showHistorySheet by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
+
     val activeConversation = state.conversations.firstOrNull { it.id == state.activeConversationId }
         ?: state.archivedConversations.firstOrNull { it.id == state.activeConversationId }
-
-    val documentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.addAttachments(listOf(uri))
-            if (viewModel.state.value.draft.isBlank()) {
-                viewModel.setDraft("Summarise this document and list the key points.")
-            }
-        }
-    }
 
     LaunchedEffect(state.messages.size) {
         if (state.messages.isNotEmpty()) {
@@ -181,228 +159,208 @@ fun ChatScreen(
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.4f),
-        drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.widthIn(max = 330.dp),
-            ) {
-                SidebarContent(
-                    conversations = state.conversations,
-                    archivedConversations = state.archivedConversations,
-                    searchResults = state.searchResults,
-                    searchQuery = state.searchQuery,
-                    activeConversationId = state.activeConversationId,
-                    userName = state.userName,
-                    onSearchQueryChange = viewModel::searchConversations,
-                    onNewChat = {
-                        viewModel.newChat()
-                        scope.launch { drawerState.close() }
-                    },
-                    onOpenConversation = { id ->
-                        viewModel.openConversation(id)
-                        scope.launch { drawerState.close() }
-                    },
-                    onRename = { renameTarget = it },
-                    onDelete = { deleteTarget = it },
-                    onPin = { viewModel.togglePin(it.id) },
-                    onArchive = { viewModel.archiveConversation(it.id) },
-                    onUnarchive = { viewModel.unarchiveConversation(it.id) },
-                    onOpenLibrary = {
-                        scope.launch { drawerState.close() }
-                        onOpenLibrary()
-                    },
-                    onOpenExplore = {
-                        scope.launch { drawerState.close() }
-                        onOpenExplore()
-                    },
-                    onOpenProjects = {
-                        scope.launch { drawerState.close() }
-                        onOpenProjects()
-                    },
-                    onOpenSettings = {
-                        scope.launch { drawerState.close() }
-                        onOpenSettings()
-                    },
-                    onOpenHelp = {
-                        scope.launch { drawerState.close() }
-                        onOpenHelp()
-                    },
-                )
-            }
-        },
+    val activeModelShort = remember(state.models, state.activeModelKey) {
+        modelLabel(state.models, state.activeModelKey)
+    }
+    val lastAssistantId = state.messages.lastOrNull { it.role == Role.ASSISTANT }?.id
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReetuColors.bg),
+        contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .widthIn(max = ReetuSpacing.maxContentWidth),
         ) {
-            ChatTopBar(
-                modelLabel = modelLabel(state.models, state.activeModelKey),
-                onMenu = { scope.launch { drawerState.open() } },
-                onModelClick = { showModelPicker = true },
-                onNewChat = { viewModel.newChat() },
-                onMore = { showMoreMenu = true },
-                moreMenu = {
-                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                        if (state.activeConversationId != null) {
-                            DropdownMenuItem(
-                                text = { Text("Share chat") },
-                                leadingIcon = { Icon(Icons.Outlined.Share, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    viewModel.shareConversation()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Export as TXT") },
-                                leadingIcon = { Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    viewModel.exportConversation(false)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Export as PDF") },
-                                leadingIcon = { Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    viewModel.exportConversation(true)
-                                },
+            TopBar(
+                title = state.activeTitle.ifBlank { "New chat" },
+                subtitle = activeModelShort,
+                onBack = {
+                    inlineSpeech.stop()
+                    onBack()
+                },
+                onTitleClick = { showModelPicker = true },
+                actions = {
+                    IconButton(
+                        onClick = { showHistorySheet = true },
+                        modifier = Modifier.sizeIn(
+                            minWidth = ReetuSpacing.minTouchTarget,
+                            minHeight = ReetuSpacing.minTouchTarget,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = "Chat history",
+                            tint = ReetuColors.textPrimary,
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.newChat() },
+                        modifier = Modifier.sizeIn(
+                            minWidth = ReetuSpacing.minTouchTarget,
+                            minHeight = ReetuSpacing.minTouchTarget,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AddComment,
+                            contentDescription = "New chat",
+                            tint = ReetuColors.textPrimary,
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showMoreMenu = true },
+                            modifier = Modifier.sizeIn(
+                                minWidth = ReetuSpacing.minTouchTarget,
+                                minHeight = ReetuSpacing.minTouchTarget,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "More options",
+                                tint = ReetuColors.textPrimary,
                             )
                         }
-                        if (activeConversation != null) {
-                            HorizontalDivider()
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                            containerColor = ReetuColors.surface2,
+                        ) {
                             DropdownMenuItem(
-                                text = { Text("Rename chat") },
-                                leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(18.dp)) },
+                                text = { Text("Switch model ($activeModelShort)", color = ReetuColors.textPrimary) },
                                 onClick = {
                                     showMoreMenu = false
-                                    renameTarget = activeConversation
+                                    showModelPicker = true
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text("Move to project") },
-                                leadingIcon = { Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showProjectPicker = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (activeConversation.archived) "Unarchive chat" else "Archive chat") },
-                                leadingIcon = { Icon(Icons.Outlined.Archive, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    if (activeConversation.archived) {
-                                        viewModel.unarchiveConversation(activeConversation.id)
-                                    } else {
-                                        viewModel.archiveConversation(activeConversation.id)
-                                    }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Delete chat", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.Delete,
-                                        null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.error,
+                            if (state.activeConversationId != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Share chat", color = ReetuColors.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.Share, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.shareConversation()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export as TXT", color = ReetuColors.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.Description, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.exportConversation(false)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export as PDF", color = ReetuColors.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.Description, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.exportConversation(true)
+                                    },
+                                )
+                            }
+                            if (activeConversation != null) {
+                                HorizontalDivider(color = ReetuColors.hairline)
+                                DropdownMenuItem(
+                                    text = { Text("Rename", color = ReetuColors.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        renameTarget = activeConversation
+                                    },
+                                )
+                                if (state.projects.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move to project", color = ReetuColors.textPrimary) },
+                                        leadingIcon = { Icon(Icons.Outlined.Folder, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showProjectPicker = true
+                                        },
                                     )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    deleteTarget = activeConversation
-                                },
-                            )
-                        }
-                        if (state.activeConversationId == null) {
-                            DropdownMenuItem(
-                                text = { Text("Set project") },
-                                leadingIcon = { Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showProjectPicker = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Start a new chat") },
-                                leadingIcon = { Icon(Icons.Outlined.AddComment, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    viewModel.newChat()
-                                },
-                            )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (activeConversation.archived) "Unarchive" else "Archive", color = ReetuColors.textPrimary) },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (activeConversation.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                            null,
+                                            tint = ReetuColors.textSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        if (activeConversation.archived) {
+                                            viewModel.unarchiveConversation(activeConversation.id)
+                                        } else {
+                                            viewModel.archiveConversation(activeConversation.id)
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete", color = ReetuColors.danger) },
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = ReetuColors.danger, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        deleteTarget = activeConversation
+                                    },
+                                )
+                            }
                         }
                     }
                 },
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             if (state.activeProjectId != null && state.activeProjectName.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .background(ReetuColors.surface1)
+                        .padding(horizontal = ReetuSpacing.md, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         Icons.Outlined.Folder,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = ReetuColors.accent,
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "Project: ${state.activeProjectName}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = type.meta,
+                        color = ReetuColors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
                             .clickable(onClick = onOpenProjects),
                     )
-                    TextButton(
-                        onClick = { viewModel.assignProject(null) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                    TextButton(onClick = { viewModel.assignProject(null) }) {
+                        Text("Clear", style = type.meta, color = ReetuColors.accent)
                     }
                 }
+                HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             }
 
             Box(modifier = Modifier.weight(1f)) {
                 if (state.messages.isEmpty()) {
-                    EmptyChat(
+                    MinimalEmptyChat(
                         providerReady = state.models.isNotEmpty(),
-                        onSuggestion = { prompt ->
-                            viewModel.setDraft(prompt)
-                        },
-                        onCreateImage = onOpenImageGen,
-                        onAnalyzeDocument = {
-                            documentLauncher.launch(
-                                arrayOf(
-                                    "application/pdf",
-                                    "text/plain",
-                                    "text/csv",
-                                    "application/msword",
-                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                ),
-                            )
-                        },
+                        recentChats = state.conversations.take(3),
+                        onOpenChat = viewModel::openConversation,
+                        onQuickCommand = { prompt -> viewModel.sendVoiceCommand(prompt) },
                         onOpenSettings = onOpenSettings,
                     )
                 } else {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.sm),
                     ) {
                         items(state.messages, key = { it.id }) { message ->
                             Box(modifier = Modifier.animateItem()) {
@@ -410,6 +368,7 @@ fun ChatScreen(
                                     message = message,
                                     isStreaming = state.isStreaming && message.id == state.streamingMessageId,
                                     speaking = state.speaking,
+                                    isSpeakingTarget = state.speaking && message.id == lastAssistantId,
                                     onEdit = { target, text -> viewModel.editUserMessage(target, text) },
                                     onDelete = { viewModel.deleteMessage(it) },
                                     onRegenerate = { viewModel.regenerate(it.id) },
@@ -419,33 +378,29 @@ fun ChatScreen(
                                 )
                             }
                         }
-                        item { Spacer(Modifier.height(100.dp)) }
+                        item { Spacer(Modifier.height(16.dp)) }
                     }
                 }
             }
 
             if (state.transcribingAudio) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        "Transcribing audio attachment…",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
+                InlineBanner(
+                    message = "Transcribing audio attachment…",
+                    tone = StatusTone.ACCENT,
+                    modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 4.dp),
+                )
             }
 
             state.banner?.let { banner ->
-                BannerBar(
+                val isErr = banner.contains("fail", ignoreCase = true) ||
+                    banner.contains("not ", ignoreCase = true) ||
+                    banner.contains("error", ignoreCase = true) ||
+                    banner.contains("configured", ignoreCase = true)
+                InlineBanner(
                     message = banner,
+                    tone = if (isErr) StatusTone.WARNING else StatusTone.ACCENT,
                     onDismiss = viewModel::dismissBanner,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 4.dp),
                 )
             }
 
@@ -453,7 +408,9 @@ fun ChatScreen(
                 draft = state.draft,
                 attachments = state.pendingAttachments,
                 isStreaming = state.isStreaming,
+                speaking = state.speaking,
                 webSearchEnabled = state.webSearchOn,
+                modelLabel = activeModelShort,
                 supportsImages = state.activeModel?.supportsImages ?: true,
                 transcriptionConfigured = state.transcriptionConfigured,
                 isListening = isVoiceListening,
@@ -462,7 +419,9 @@ fun ChatScreen(
                 onRemoveAttachment = viewModel::removePendingAttachment,
                 onSend = viewModel::send,
                 onStop = viewModel::stop,
+                onStopSpeaking = viewModel::stopSpeaking,
                 onToggleWebSearch = viewModel::toggleWebSearch,
+                onOpenModelPicker = { showModelPicker = true },
                 onAttachmentsPicked = viewModel::addAttachments,
                 onToggleMic = {
                     if (isVoiceListening) {
@@ -482,13 +441,28 @@ fun ChatScreen(
                         }
                     }
                 },
-                onOpenVoiceMode = {
-                    inlineSpeech.stop()
-                    onOpenVoiceMode()
-                },
                 onError = viewModel::notify,
             )
         }
+    }
+
+    if (showHistorySheet) {
+        ChatHistorySheet(
+            conversations = state.conversations,
+            archivedConversations = state.archivedConversations,
+            searchResults = state.searchResults,
+            searchQuery = state.searchQuery,
+            activeConversationId = state.activeConversationId,
+            onSearchQueryChange = viewModel::searchConversations,
+            onNewChat = viewModel::newChat,
+            onOpenConversation = viewModel::openConversation,
+            onRename = { renameTarget = it },
+            onDelete = { deleteTarget = it },
+            onPin = { viewModel.togglePin(it.id) },
+            onArchive = { viewModel.archiveConversation(it.id) },
+            onUnarchive = { viewModel.unarchiveConversation(it.id) },
+            onDismiss = { showHistorySheet = false },
+        )
     }
 
     if (showModelPicker) {
@@ -515,14 +489,18 @@ fun ChatScreen(
             onConfirm = { viewModel.renameConversation(conversation.id, it) },
         )
     }
+
     deleteTarget?.let { conversation ->
-        ConfirmDialog(
+        ConfirmSheet(
             title = "Delete chat?",
-            message = "\"${conversation.title}\" and its messages will be removed from this device.",
+            detail = "\"${conversation.title}\" and its messages will be removed from this device.",
+            confirmLabel = "Delete",
+            destructive = true,
             onDismiss = { deleteTarget = null },
             onConfirm = { viewModel.deleteConversation(conversation.id) },
         )
     }
+
     if (showProjectPicker) {
         ProjectPickerDialog(
             projects = state.projects,
@@ -540,270 +518,87 @@ fun ChatScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChatTopBar(
-    modelLabel: String,
-    onMenu: () -> Unit,
-    onModelClick: () -> Unit,
-    onNewChat: () -> Unit,
-    onMore: () -> Unit,
-    moreMenu: @Composable () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onMenu) {
-            Icon(Icons.Outlined.Menu, contentDescription = "Open navigation menu")
-        }
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(onClick = onModelClick)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            ReetLogo(size = 26)
-            Spacer(Modifier.width(8.dp))
-            Column {
-                Text(
-                    text = "Reetu2.0",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = modelLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 170.dp),
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.ExpandMore,
-                        contentDescription = "Choose model",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        IconButton(onClick = onNewChat) {
-            Icon(Icons.Outlined.AddComment, contentDescription = "New chat")
-        }
-        Box {
-            IconButton(onClick = onMore) {
-                Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
-            }
-            moreMenu()
-        }
-    }
-}
-
-@Composable
-private fun EmptyChat(
+private fun MinimalEmptyChat(
     providerReady: Boolean,
-    onSuggestion: (String) -> Unit,
-    onCreateImage: () -> Unit,
-    onAnalyzeDocument: () -> Unit,
+    recentChats: List<Conversation>,
+    onOpenChat: (Long) -> Unit,
+    onQuickCommand: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val type = LocalReetuTypography.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.lg),
+        verticalArrangement = Arrangement.spacedBy(ReetuSpacing.md),
     ) {
-        item {
-            Spacer(Modifier.height(28.dp))
-        }
-        item {
-            val animationsEnabled = LocalAnimationsEnabled.current
-            val pulse by rememberInfiniteTransition(label = "logoFloat").animateFloat(
-                initialValue = 1f,
-                targetValue = 1.06f,
-                animationSpec = infiniteRepeatable(tween(1900), RepeatMode.Reverse),
-                label = "logoScale",
-            )
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .graphicsLayer {
-                        val s = if (animationsEnabled) pulse else 1f
-                        scaleX = s
-                        scaleY = s
-                    }
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("R", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.headlineMedium)
-            }
-        }
-        item {
-            Text(
-                text = "What can I help you with?",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 18.dp),
-            )
-        }
-        item {
-            Text(
-                text = "Ask anything. Create anything.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp, bottom = 20.dp),
-            )
-        }
         if (!providerReady) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            "Connect an AI provider to start",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            "No active AI model is enabled. Enable Free AI or add your OpenAI, Gemini, " +
-                                "Anthropic, Groq or custom endpoint key in Settings, or point the app at your own proxy.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                        TextButton(onClick = onOpenSettings, modifier = Modifier.padding(top = 2.dp)) {
-                            Text("Set up a provider")
+            InlineBanner(
+                message = "No active AI provider. Enable Free AI or add an API key in Settings.",
+                tone = StatusTone.WARNING,
+                actionLabel = "Settings",
+                onAction = onOpenSettings,
+            )
+        }
+
+        if (recentChats.isNotEmpty()) {
+            SectionHeader("Recent chats")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                recentChats.forEach { conv ->
+                    Surface(
+                        onClick = { onOpenChat(conv.id) },
+                        shape = RoundedCornerShape(ReetuRadius.md),
+                        color = ReetuColors.surface1,
+                        border = BorderStroke(1.dp, ReetuColors.hairline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sizeIn(minHeight = 56.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ReetuSpacing.md, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = conv.title,
+                                style = type.body,
+                                color = ReetuColors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = TimeUtils.shortDate(conv.updatedAt),
+                                style = type.meta,
+                                color = ReetuColors.textMuted,
+                            )
                         }
                     }
                 }
             }
         }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                SuggestionCard(
-                    title = "Write something",
-                    subtitle = "Emails, posts, drafts",
-                    icon = Icons.Outlined.Edit,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onSuggestion("Write a short, friendly email to my team about tomorrow's schedule change.")
-                    },
-                )
-                SuggestionCard(
-                    title = "Learn something",
-                    subtitle = "Explained simply",
-                    icon = Icons.Outlined.School,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onSuggestion("Explain how the Indian monsoon works, in simple words with one analogy.")
-                    },
-                )
-            }
-        }
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                SuggestionCard(
-                    title = "Create an image",
-                    subtitle = "Text to image",
-                    icon = Icons.Outlined.Image,
-                    modifier = Modifier.weight(1f),
-                    onClick = onCreateImage,
-                )
-                SuggestionCard(
-                    title = "Analyze a document",
-                    subtitle = "PDF, TXT, DOCX",
-                    icon = Icons.Outlined.Description,
-                    modifier = Modifier.weight(1f),
-                    onClick = onAnalyzeDocument,
-                )
-            }
-        }
-        item {
-            Row(
-                modifier = Modifier.padding(top = 26.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "Tip: tap the model name above to switch providers mid-chat.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
 
-@Composable
-private fun SuggestionCard(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier.clickable(onClick = onClick),
-    ) {
-        Column(modifier = Modifier.padding(13.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+        SectionHeader("Start with a quick command")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                "Battery status",
+                "Read screen",
+                "Brightness 40%",
+                "Open WhatsApp",
+            ).forEach { cmd ->
+                QuickChip(
+                    label = cmd,
+                    onClick = { onQuickCommand(cmd) },
                 )
             }
-            Spacer(Modifier.height(9.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -817,78 +612,83 @@ private fun ModelPickerSheet(
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
+    val type = LocalReetuTypography.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = ReetuColors.surface1,
+        scrimColor = ReetuColors.scrim,
+        shape = RoundedCornerShape(topStart = ReetuRadius.xl, topEnd = ReetuRadius.xl),
+    ) {
+        Column(
+            modifier = Modifier
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = ReetuSpacing.lg, vertical = ReetuSpacing.xs),
+        ) {
+            Text("Choose model", style = type.title, color = ReetuColors.textPrimary)
             Text(
-                "Choose a model",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                "Replies come only from providers you have connected.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+                "Replies use only providers enabled in Settings.",
+                style = type.bodySmall,
+                color = ReetuColors.textSecondary,
+                modifier = Modifier.padding(top = 2.dp, bottom = ReetuSpacing.sm),
             )
             if (models.isEmpty()) {
-                Column(modifier = Modifier.padding(vertical = 20.dp)) {
+                Column(modifier = Modifier.padding(vertical = ReetuSpacing.md)) {
+                    Text("No model ready.", style = type.body, color = ReetuColors.textPrimary)
                     Text(
-                        "No model is available yet.",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        "Add an API key for OpenAI, Google Gemini, Anthropic or a custom endpoint. " +
-                            "The model list appears here automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "Enable Free AI or add a provider key in Settings → AI providers.",
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     TextButton(onClick = onOpenSettings, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Open AI provider settings")
+                        Text("Open AI providers", color = ReetuColors.accent)
                     }
                 }
             } else {
                 models.groupBy { it.providerLabel }.forEach { (provider, providerModels) ->
-                    Text(
-                        provider.uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp, start = 2.dp),
-                    )
+                    SectionHeader(provider, modifier = Modifier.padding(top = 8.dp))
                     providerModels.forEach { model ->
+                        val selected = model.key == activeKey
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(ReetuRadius.sm))
                                 .clickable { onSelect(model.key) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(
-                                selected = model.key == activeKey,
+                                selected = selected,
                                 onClick = { onSelect(model.key) },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = ReetuColors.accent,
+                                    unselectedColor = ReetuColors.textMuted,
+                                ),
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(model.label, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    model.label,
+                                    style = type.body.copy(
+                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    color = ReetuColors.textPrimary,
+                                )
                                 Text(
                                     model.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = type.bodySmall,
+                                    color = ReetuColors.textSecondary,
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (model.supportsImages) {
-                                    StatusPill("vision")
-                                }
-                                if (model.supportsFiles) {
-                                    StatusPill("docs")
-                                }
+                                if (model.supportsImages) StatusPill("vision", tone = StatusTone.ACCENT)
+                                if (model.supportsFiles) StatusPill("docs", tone = StatusTone.NEUTRAL)
                             }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(ReetuSpacing.lg))
         }
     }
 }
@@ -906,35 +706,38 @@ private fun ProjectPickerDialog(
     onOpenProjects: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val type = LocalReetuTypography.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Move to project") },
+        containerColor = ReetuColors.surface1,
+        titleContentColor = ReetuColors.textPrimary,
+        title = { Text("Move to project", style = type.title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (projects.isEmpty()) {
                     Text(
-                        "No projects created yet. Create a project first to organize chats and shared reference files.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "No projects yet.",
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
                     )
                 } else {
                     if (activeProjectId != null) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(ReetuRadius.sm))
                                 .clickable { onSelect(null) }
                                 .padding(horizontal = 8.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("No project (general chat)", style = MaterialTheme.typography.bodyMedium)
+                            Text("No project", style = type.bodySmall, color = ReetuColors.textPrimary)
                         }
                     }
                     projects.forEach { project ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(ReetuRadius.sm))
                                 .clickable { onSelect(project.id) }
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -942,10 +745,15 @@ private fun ProjectPickerDialog(
                             RadioButton(
                                 selected = project.id == activeProjectId,
                                 onClick = { onSelect(project.id) },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = ReetuColors.accent,
+                                    unselectedColor = ReetuColors.textMuted,
+                                ),
                             )
                             Text(
                                 project.name,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = type.bodySmall,
+                                color = ReetuColors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -955,10 +763,10 @@ private fun ProjectPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onOpenProjects) { Text("Manage projects") }
+            TextButton(onClick = onOpenProjects) { Text("Manage projects", color = ReetuColors.accent) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text("Close", color = ReetuColors.textSecondary) }
         },
     )
 }

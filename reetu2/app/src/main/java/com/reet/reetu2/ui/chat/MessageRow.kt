@@ -3,10 +3,17 @@ package com.reet.reetu2.ui.chat
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,25 +22,29 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -49,8 +60,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,32 +77,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
-import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.Attachment
 import com.reet.reetu2.core.AttachmentKind
 import com.reet.reetu2.core.Message
 import com.reet.reetu2.core.Role
-import com.reet.reetu2.ui.components.ConfirmDialog
-import com.reet.reetu2.ui.components.ReetLogo
+import com.reet.reetu2.ui.components.ConfirmSheet
+import com.reet.reetu2.ui.components.ReetuMark
 import com.reet.reetu2.ui.components.TypingDots
 import com.reet.reetu2.ui.markdown.MarkdownText
 import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.util.ShareUtils
 import com.reet.reetu2.util.TimeUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val timeOnlyFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+private fun formatMessageTime(timestamp: Long): String = runCatching {
+    Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).format(timeOnlyFormatter)
+}.getOrDefault("")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -99,6 +122,7 @@ fun MessageRow(
     message: Message,
     isStreaming: Boolean,
     speaking: Boolean,
+    isSpeakingTarget: Boolean = false,
     onEdit: (Message, String) -> Unit,
     onDelete: (Message) -> Unit,
     onRegenerate: (Message) -> Unit,
@@ -109,21 +133,24 @@ fun MessageRow(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val type = LocalReetuTypography.current
+    val animationsEnabled = LocalAnimationsEnabled.current
+
     var menuOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var previewingImage by remember { mutableStateOf<String?>(null) }
-    val animationsEnabled = LocalAnimationsEnabled.current
+
     var entered by remember(message.id) { mutableStateOf(!animationsEnabled) }
     LaunchedEffect(message.id, animationsEnabled) { entered = true }
     val entryAlpha by animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = tween(durationMillis = if (animationsEnabled) 240 else 0),
+        animationSpec = tween(durationMillis = if (animationsEnabled) 200 else 0),
         label = "msgAlpha",
     )
     val entryOffset by animateFloatAsState(
-        targetValue = if (entered) 0f else 18f,
-        animationSpec = tween(durationMillis = if (animationsEnabled) 260 else 0),
+        targetValue = if (entered) 0f else 12f,
+        animationSpec = tween(durationMillis = if (animationsEnabled) 200 else 0),
         label = "msgOffset",
     )
 
@@ -131,14 +158,23 @@ fun MessageRow(
         var value by remember { mutableStateOf(message.content) }
         AlertDialog(
             onDismissRequest = { editing = false },
-            title = { Text("Edit message") },
+            containerColor = ReetuColors.surface1,
+            titleContentColor = ReetuColors.textPrimary,
+            title = { Text("Edit message", style = type.title) },
             text = {
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
+                    textStyle = type.body.copy(color = ReetuColors.textPrimary),
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ReetuColors.accent,
+                        unfocusedBorderColor = ReetuColors.hairline,
+                        cursorColor = ReetuColors.accent,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp),
+                        .height(160.dp),
                 )
             },
             confirmButton = {
@@ -147,22 +183,34 @@ fun MessageRow(
                         if (value.isNotBlank()) onEdit(message, value)
                         editing = false
                     },
-                ) { Text("Save & resend") }
+                ) { Text("Save & resend", color = ReetuColors.accent) }
             },
-            dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) {
+                    Text("Cancel", color = ReetuColors.textSecondary)
+                }
+            },
         )
     }
+
     if (confirmingDelete) {
-        ConfirmDialog(
+        ConfirmSheet(
             title = "Delete message?",
-            message = "This message will be removed from this conversation on this device.",
+            detail = "This message will be removed from this conversation on this device.",
+            confirmLabel = "Delete",
+            destructive = true,
             onDismiss = { confirmingDelete = false },
             onConfirm = { onDelete(message) },
         )
     }
+
     previewingImage?.let { uri ->
         Dialog(onDismissRequest = { previewingImage = null }) {
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
+            Surface(
+                shape = RoundedCornerShape(ReetuRadius.lg),
+                color = ReetuColors.surface1,
+                border = BorderStroke(1.dp, ReetuColors.hairline),
+            ) {
                 Box(modifier = Modifier.fillMaxSize(0.9f)) {
                     AsyncImage(
                         model = modelFor(uri),
@@ -176,7 +224,7 @@ fun MessageRow(
     }
 
     if (message.role == Role.USER) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
@@ -184,211 +232,305 @@ fun MessageRow(
                     translationY = entryOffset
                 }
                 .padding(vertical = 6.dp),
-            horizontalAlignment = Alignment.End,
         ) {
-            if (message.attachments.isNotEmpty()) {
-                attachmentStrip(message.attachments) { previewingImage = it }
-            }
-            if (message.content.isNotBlank()) {
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = Modifier
-                            .widthIn(max = 560.dp)
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = { menuOpen = true },
+            val bubbleMaxWidth = maxWidth * 0.78f
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+            ) {
+                if (message.attachments.isNotEmpty()) {
+                    AttachmentStrip(message.attachments) { previewingImage = it }
+                }
+                if (message.content.isNotBlank()) {
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(
+                                topStart = 20.dp,
+                                topEnd = 20.dp,
+                                bottomStart = 20.dp,
+                                bottomEnd = 6.dp,
                             ),
-                    ) {
-                        Text(
-                            text = message.content,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Copy") },
-                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                clipboard.setText(AnnotatedString(message.content))
-                                menuOpen = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Edit") },
-                            leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                menuOpen = false
-                                editing = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Regenerate from here") },
-                            leadingIcon = { Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                menuOpen = false
-                                onRegenerate(message)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share") },
-                            leadingIcon = { Icon(Icons.Outlined.Share, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                menuOpen = false
-                                ShareUtils.shareText(context, "Reetu2.0 message", message.content)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.Delete,
-                                    null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                confirmingDelete = true
-                            },
-                        )
+                            color = ReetuColors.surface1,
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                            modifier = Modifier
+                                .widthIn(max = bubbleMaxWidth)
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = { menuOpen = true },
+                                ),
+                        ) {
+                            Text(
+                                text = message.content,
+                                style = type.body,
+                                color = ReetuColors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            containerColor = ReetuColors.surface2,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Copy", color = ReetuColors.textPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(message.content))
+                                    menuOpen = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Edit", color = ReetuColors.textPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    menuOpen = false
+                                    editing = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Regenerate from here", color = ReetuColors.textPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.Refresh, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    menuOpen = false
+                                    onRegenerate(message)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share", color = ReetuColors.textPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.Share, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    menuOpen = false
+                                    ShareUtils.shareText(context, "Reetu2.0 message", message.content)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = ReetuColors.danger) },
+                                leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = ReetuColors.danger, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    menuOpen = false
+                                    confirmingDelete = true
+                                },
+                            )
+                        }
                     }
                 }
             }
-            Text(
-                text = TimeUtils.dateTime(message.createdAt),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.padding(top = 4.dp, end = 4.dp),
-            )
         }
     } else {
-        val displayContent = remember(message.content, message.isError) {
-            if (message.isError) {
-                message.content
-            } else {
-                PhoneActionProtocol.stripControlTagsForDisplay(message.content)
-                    .replace(Regex("""\n*_Saved to memory:[^\n]*_""", RegexOption.IGNORE_CASE), "")
-                    .trimEnd()
+        val parsed = remember(message.content, message.modelLabel, message.isError, isStreaming) {
+            ActionStepParser.parse(
+                rawContent = message.content,
+                modelLabel = message.modelLabel,
+                isError = message.isError,
+                isStreaming = isStreaming,
+            )
+        }
+        val cleanModelLabel = remember(message.modelLabel) {
+            message.modelLabel
+                .replace("Reet · Phone Control", "Phone Control")
+                .replace("Reet ·", "Reetu ·")
+        }
+        val speakingPulse = if (isSpeakingTarget && speaking && animationsEnabled) {
+            val inf = rememberInfiniteTransition(label = "speakRail")
+            val a by inf.animateFloat(
+                initialValue = 0.25f,
+                targetValue = 0.85f,
+                animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse),
+                label = "railAlpha",
+            )
+            a
+        } else if (isSpeakingTarget && speaking) {
+            0.5f
+        } else {
+            0f
+        }
+
+        // Blinking caret during active text streaming
+        var caretOn by remember(isStreaming) { mutableStateOf(true) }
+        if (isStreaming && animationsEnabled) {
+            LaunchedEffect(isStreaming) {
+                while (true) {
+                    delay(500L)
+                    caretOn = !caretOn
+                }
             }
         }
+
+        val copyableText = remember(parsed, message.content) {
+            buildString {
+                if (parsed.prose.isNotBlank()) append(parsed.prose)
+                if (parsed.steps.isNotEmpty()) {
+                    if (isNotBlank()) append("\n\n")
+                    parsed.steps.forEach { step ->
+                        append("${step.title}: ${step.detail}\n")
+                    }
+                }
+            }.trim().ifBlank { message.content }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .graphicsLayer {
                     alpha = entryAlpha
                     translationY = entryOffset
                 }
-                .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(vertical = 10.dp),
         ) {
-            ReetLogo(size = 26, modifier = Modifier.padding(top = 2.dp))
+            if (speakingPulse > 0f) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(ReetuColors.accent.copy(alpha = speakingPulse)),
+                )
+                Spacer(Modifier.width(10.dp))
+            }
+
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .then(if (animationsEnabled) Modifier.animateContentSize(tween(180)) else Modifier),
             ) {
-                if (isStreaming && displayContent.isBlank()) {
-                    TypingDots(modifier = Modifier.padding(vertical = 8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ReetuMark(size = 14.dp)
+                    val metaLine = buildString {
+                        append("Reetu")
+                        val t = formatMessageTime(message.createdAt)
+                        if (t.isNotBlank()) append(" · $t")
+                        if (cleanModelLabel.isNotBlank()) append(" · $cleanModelLabel")
+                    }
+                    Text(
+                        text = metaLine,
+                        style = type.meta,
+                        color = ReetuColors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                if (displayContent.isNotBlank()) {
-                    if (message.isError) {
+
+                Spacer(Modifier.height(6.dp))
+
+                if (isStreaming && parsed.prose.isBlank() && parsed.steps.isEmpty()) {
+                    TypingDots(modifier = Modifier.padding(vertical = 6.dp))
+                }
+
+                if (parsed.prose.isNotBlank()) {
+                    if (message.isError && parsed.steps.isEmpty()) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(ReetuRadius.md),
+                            color = ReetuColors.surface2,
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = displayContent,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(14.dp),
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.5.dp)
+                                        .fillMaxHeight()
+                                        .background(ReetuColors.danger),
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = "Error",
+                                    tint = ReetuColors.danger,
+                                    modifier = Modifier
+                                        .padding(start = 12.dp)
+                                        .size(18.dp),
+                                )
+                                Text(
+                                    text = parsed.prose,
+                                    style = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
                         }
                     } else {
-                        MarkdownText(text = displayContent)
+                        val rendered = if (isStreaming && caretOn) "${parsed.prose} ▌" else parsed.prose
+                        MarkdownText(text = rendered)
                     }
                 }
+
+                if (parsed.steps.isNotEmpty()) {
+                    if (parsed.prose.isNotBlank()) {
+                        Spacer(Modifier.height(ReetuSpacing.xs))
+                    }
+                    ActionTimeline(steps = parsed.steps)
+                }
+
                 if (message.attachments.isNotEmpty()) {
-                    attachmentStrip(message.attachments) { previewingImage = it }
+                    Spacer(Modifier.height(ReetuSpacing.xs))
+                    AttachmentStrip(message.attachments) { previewingImage = it }
                 }
 
                 AnimatedVisibility(
-                    visible = !isStreaming && displayContent.isNotBlank(),
-                    enter = if (animationsEnabled) fadeIn(tween(200)) + expandVertically() else fadeIn(tween(0)),
-                    exit = fadeOut(tween(120)),
+                    visible = !isStreaming && (parsed.prose.isNotBlank() || parsed.steps.isNotEmpty()),
+                    enter = if (animationsEnabled) fadeIn(tween(180)) + expandVertically() else fadeIn(tween(0)),
+                    exit = fadeOut(tween(100)),
                 ) {
                     Row(
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
-                        ActionIcon(
+                        MessageActionIcon(
                             icon = Icons.Outlined.ContentCopy,
-                            description = "Copy reply",
-                            onClick = { clipboard.setText(AnnotatedString(displayContent)) },
+                            description = "Copy",
+                            onClick = { clipboard.setText(AnnotatedString(copyableText)) },
                         )
-                        ActionIcon(
-                            icon = if (message.feedback == 1) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                            description = "Good response",
-                            tint = if (message.feedback == 1) MaterialTheme.colorScheme.primary else null,
-                            onClick = { onFeedback(message, 1) },
+                        MessageActionIcon(
+                            icon = if (isSpeakingTarget && speaking) Icons.Outlined.StopCircle else Icons.Outlined.VolumeUp,
+                            description = if (isSpeakingTarget && speaking) "Stop reading" else "Read aloud",
+                            tint = if (isSpeakingTarget && speaking) ReetuColors.accent else ReetuColors.textMuted,
+                            onClick = {
+                                if (isSpeakingTarget && speaking) onStopSpeaking() else onSpeak(message)
+                            },
                         )
-                        ActionIcon(
-                            icon = Icons.Outlined.ThumbDown,
-                            description = "Bad response",
-                            tint = if (message.feedback == -1) MaterialTheme.colorScheme.error else null,
-                            onClick = { onFeedback(message, -1) },
-                        )
-                        ActionIcon(
-                            icon = if (speaking) Icons.Outlined.StopCircle else Icons.Outlined.VolumeUp,
-                            description = if (speaking) "Stop reading" else "Read aloud",
-                            tint = if (speaking) MaterialTheme.colorScheme.primary else null,
-                            onClick = { if (speaking) onStopSpeaking() else onSpeak(message) },
-                        )
-                        ActionIcon(
+                        MessageActionIcon(
                             icon = Icons.Outlined.Refresh,
-                            description = "Regenerate",
+                            description = "Retry",
                             onClick = { onRegenerate(message) },
                         )
-                        ActionIcon(
-                            icon = Icons.Outlined.Share,
-                            description = "Share reply",
-                            onClick = { ShareUtils.shareText(context, "Reetu2.0 reply", displayContent) },
-                        )
                         Box {
-                            ActionIcon(
+                            MessageActionIcon(
                                 icon = Icons.Outlined.MoreHoriz,
                                 description = "More actions",
                                 onClick = { menuOpen = true },
                             )
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                containerColor = ReetuColors.surface2,
+                            ) {
                                 DropdownMenuItem(
-                                    text = { Text("Share") },
+                                    text = { Text("Share", color = ReetuColors.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.Share, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
                                     onClick = {
                                         menuOpen = false
-                                        ShareUtils.shareText(context, "Reetu2.0 reply", displayContent)
+                                        ShareUtils.shareText(context, "Reetu2.0 reply", copyableText)
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Export as PDF") },
+                                    text = { Text("Export as PDF", color = ReetuColors.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, null, tint = ReetuColors.textSecondary, modifier = Modifier.size(18.dp)) },
                                     onClick = {
                                         menuOpen = false
                                         scope.launch {
                                             val file = withContext(Dispatchers.IO) {
                                                 runCatching {
-                                                    ShareUtils.exportPdf(context, "Reetu2.0 reply", displayContent)
+                                                    ShareUtils.exportPdf(context, "Reetu2.0 reply", copyableText)
                                                 }.getOrNull()
                                             }
                                             if (file == null) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "Could not create the PDF.",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
+                                                Toast.makeText(context, "Could not create the PDF.", Toast.LENGTH_SHORT).show()
                                             } else {
                                                 ShareUtils.shareFile(context, file, "application/pdf", "Reetu2.0 reply")
                                             }
@@ -396,14 +538,38 @@ fun MessageRow(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Regenerate") },
+                                    text = { Text(if (message.feedback == 1) "Liked ✓" else "Helpful", color = ReetuColors.textPrimary) },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (message.feedback == 1) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                                            null,
+                                            tint = if (message.feedback == 1) ReetuColors.accent else ReetuColors.textSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
                                     onClick = {
                                         menuOpen = false
-                                        onRegenerate(message)
+                                        onFeedback(message, 1)
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                    text = { Text(if (message.feedback == -1) "Flagged ✓" else "Not helpful", color = ReetuColors.textPrimary) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.ThumbDown,
+                                            null,
+                                            tint = if (message.feedback == -1) ReetuColors.danger else ReetuColors.textSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        onFeedback(message, -1)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete", color = ReetuColors.danger) },
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = ReetuColors.danger, modifier = Modifier.size(18.dp)) },
                                     onClick = {
                                         menuOpen = false
                                         confirmingDelete = true
@@ -413,50 +579,34 @@ fun MessageRow(
                         }
                     }
                 }
-
-                if (message.modelLabel.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.padding(top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(10.dp),
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = message.modelLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        )
-                    }
-                }
             }
         }
     }
 }
 
 @Composable
-private fun ActionIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun MessageActionIcon(
+    icon: ImageVector,
     description: String,
     onClick: () -> Unit,
-    tint: Color? = null,
+    tint: Color = ReetuColors.textMuted,
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp),
+    ) {
         Icon(
             imageVector = icon,
             contentDescription = description,
             modifier = Modifier.size(16.dp),
-            tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = tint,
         )
     }
 }
 
 @Composable
-private fun attachmentStrip(attachments: List<Attachment>, onPreview: (String) -> Unit) {
+private fun AttachmentStrip(attachments: List<Attachment>, onPreview: (String) -> Unit) {
+    val type = LocalReetuTypography.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -471,43 +621,47 @@ private fun attachmentStrip(attachments: List<Attachment>, onPreview: (String) -
                     contentDescription = attachment.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(76.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(ReetuRadius.md))
+                        .border(1.dp, ReetuColors.hairline, RoundedCornerShape(ReetuRadius.md))
                         .clickable { onPreview(attachment.uri) },
                 )
             } else {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                Surface(
+                    shape = RoundedCornerShape(ReetuRadius.md),
+                    color = ReetuColors.surface2,
+                    border = BorderStroke(1.dp, ReetuColors.hairline),
                 ) {
-                    Icon(
-                        imageVector = when (attachment.kind) {
-                            AttachmentKind.PDF -> Icons.Outlined.PictureAsPdf
-                            AttachmentKind.DOCUMENT -> Icons.Outlined.Description
-                            AttachmentKind.IMAGE -> Icons.Outlined.Image
-                            else -> Icons.Outlined.InsertDriveFile
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(modifier = Modifier.widthIn(max = 130.dp)) {
-                        Text(
-                            attachment.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Icon(
+                            imageVector = when (attachment.kind) {
+                                AttachmentKind.PDF -> Icons.Outlined.PictureAsPdf
+                                AttachmentKind.DOCUMENT -> Icons.Outlined.Description
+                                AttachmentKind.IMAGE -> Icons.Outlined.Image
+                                else -> Icons.Outlined.InsertDriveFile
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                            tint = ReetuColors.textSecondary,
                         )
-                        Text(
-                            TimeUtils.humanSize(attachment.sizeBytes),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(modifier = Modifier.widthIn(max = 130.dp)) {
+                            Text(
+                                attachment.name,
+                                style = type.label,
+                                color = ReetuColors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                TimeUtils.humanSize(attachment.sizeBytes),
+                                style = type.meta,
+                                color = ReetuColors.textMuted,
+                            )
+                        }
                     }
                 }
             }

@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.reet.reetu2.core.Conversation
 import com.reet.reetu2.core.DateBucket
 import com.reet.reetu2.ui.components.Avatar
-import com.reet.reetu2.ui.components.ReetLogo
+import com.reet.reetu2.ui.components.ReetuMark
 import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.util.TimeUtils
 
@@ -91,7 +91,7 @@ fun SidebarContent(
                 .padding(start = 18.dp, end = 10.dp, top = 18.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ReetLogo(size = 28)
+            ReetuMark(size = 28.dp)
             Spacer(Modifier.width(10.dp))
             Text(
                 "Reetu2.0",
