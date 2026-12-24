@@ -45,16 +45,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.MemoryEngine
 import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.ui.components.ConfirmSheet
@@ -69,42 +67,25 @@ import com.reet.reetu2.ui.theme.ReetuRadius
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.util.TimeUtils
 import com.reet.reetu2.vm.SettingsViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-private enum class MemoryFilter(val label: String) {
-    ALL("All"),
-    ABOUT_YOU("About you"),
-    PREFERENCES("Preferences"),
-    ROUTINES("Routines"),
-    GENERAL("General"),
-}
-
-private val memoryCategories = listOf(
-    "about_you" to "About you",
-    "preference" to "Preferences",
-    "routine" to "Routines",
-    "general" to "General",
-)
+/** Categories offered by the editor in addition to any categories already saved on device. */
+private val standardMemoryCategories = listOf("about", "people", "preference", "routine", "general")
 
 @Composable
 fun MemoryScreen(
     settingsViewModel: SettingsViewModel,
     onBack: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val app = context.applicationContext as ReetApp
-    val scope = rememberCoroutineScope()
     val type = LocalReetuTypography.current
 
     val state by settingsViewModel.state.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
-    var activeFilter by remember { mutableStateOf(MemoryFilter.ALL) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var editTarget by remember { mutableStateOf<MemoryItem?>(null) }
-    var deleteTarget by remember { mutableStateOf<MemoryItem?>(null) }
-    var confirmClearAll by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    // "" means "All"; otherwise the exact normalized category key from saved facts.
+    var activeCategory by rememberSaveable { mutableStateOf("") }
+    var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var editTargetId by rememberSaveable { mutableStateOf(-1L) }
+    var deleteTargetId by rememberSaveable { mutableStateOf(-1L) }
+    var confirmClearAll by rememberSaveable { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
     var banner by remember { mutableStateOf<String?>(null) }
 
@@ -112,21 +93,41 @@ fun MemoryScreen(
         settingsViewModel.load()
     }
 
-    val filtered = remember(state.memories, query, activeFilter) {
+    // Surface ViewModel messages from add/update/delete/clear in the local banner.
+    LaunchedEffect(state.message) {
+        val msg = state.message ?: return@LaunchedEffect
+        banner = msg
+        settingsViewModel.dismissMessage()
+    }
+
+    val categoryKeys = remember(state.memories) {
+        state.memories
+            .map { normalizeMemoryCategory(it.category) }
+            .distinct()
+            .sortedWith(compareBy({ categorySortRank(it) }, { categoryDisplayLabel(it) }))
+    }
+
+    LaunchedEffect(categoryKeys, activeCategory) {
+        if (activeCategory.isNotBlank() && activeCategory !in categoryKeys) {
+            activeCategory = ""
+        }
+    }
+
+    val editorCategories = remember(categoryKeys, editTargetId) {
+        (standardMemoryCategories + categoryKeys).distinct()
+    }
+
+    val filtered = remember(state.memories, query, activeCategory) {
         val cleanQuery = query.trim()
-        state.memories.take(500).filter { item ->
-            val matchesFilter = when (activeFilter) {
-                MemoryFilter.ALL -> true
-                MemoryFilter.ABOUT_YOU -> item.category == "about_you"
-                MemoryFilter.PREFERENCES -> item.category == "preference"
-                MemoryFilter.ROUTINES -> item.category == "routine"
-                MemoryFilter.GENERAL -> item.category !in setOf("about_you", "preference", "routine")
-            }
+        state.memories.filter { item ->
+            val normalizedCategory = normalizeMemoryCategory(item.category)
+            val matchesFilter = activeCategory.isBlank() || normalizedCategory == activeCategory
             val matchesQuery = cleanQuery.isBlank() ||
                 item.fact.contains(cleanQuery, ignoreCase = true) ||
-                item.keywords.contains(cleanQuery, ignoreCase = true)
+                item.keywords.contains(cleanQuery, ignoreCase = true) ||
+                categoryDisplayLabel(normalizedCategory).contains(cleanQuery, ignoreCase = true)
             matchesFilter && matchesQuery
-        }
+        }.take(500)
     }
 
     Box(
@@ -238,11 +239,16 @@ fun MemoryScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MemoryFilter.entries.forEach { filter ->
+                    QuickChip(
+                        label = "All",
+                        selected = activeCategory.isBlank(),
+                        onClick = { activeCategory = "" },
+                    )
+                    categoryKeys.forEach { key ->
                         QuickChip(
-                            label = filter.label,
-                            selected = activeFilter == filter,
-                            onClick = { activeFilter = filter },
+                            label = categoryDisplayLabel(key),
+                            selected = activeCategory == key,
+                            onClick = { activeCategory = key },
                         )
                     }
                 }
@@ -276,8 +282,8 @@ fun MemoryScreen(
                     items(filtered, key = { it.id }) { item ->
                         MemoryCard(
                             item = item,
-                            onEdit = { editTarget = item },
-                            onDelete = { deleteTarget = item },
+                            onEdit = { editTargetId = item.id },
+                            onDelete = { deleteTargetId = item.id },
                         )
                     }
                 }
@@ -285,7 +291,7 @@ fun MemoryScreen(
                 item {
                     Spacer(Modifier.height(ReetuSpacing.sm))
                     Text(
-                        text = "Stored on this device only. Memory is editable and deletable anytime.",
+                        text = "Stored locally on this device. Cloud memory sync is off by default and only uses a Firebase project you configure. Memories are editable and deletable anytime.",
                         style = type.bodySmall,
                         color = ReetuColors.textMuted,
                         modifier = Modifier.padding(horizontal = ReetuSpacing.xxs, vertical = ReetuSpacing.xs),
@@ -300,57 +306,58 @@ fun MemoryScreen(
         MemoryEditorDialog(
             title = "Add memory",
             initialFact = "",
-            initialCategory = "about_you",
+            initialCategory = "general",
+            categories = editorCategories,
             onDismiss = { showAddDialog = false },
             onSave = { fact, category ->
-                val clean = fact.trim()
+                val clean = fact.trim().take(400)
                 val docId = MemoryEngine.stableDocId(clean)
-                if (state.memories.any { it.docId == docId }) {
-                    banner = "Already remembered."
+                val duplicate = state.memories.any { it.docId == docId }
+                if (duplicate || clean.isEmpty()) {
+                    false
                 } else {
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            app.memoryRepository.saveFact(fact = clean, category = category, source = "manual")
-                        }
-                        settingsViewModel.load()
-                        banner = "Memory saved on this device."
-                    }
+                    settingsViewModel.addMemory(clean, category)
+                    showAddDialog = false
+                    true
                 }
-                showAddDialog = false
             },
         )
     }
 
-    editTarget?.let { item ->
+    val editTarget = state.memories.firstOrNull { it.id == editTargetId }
+    if (editTarget != null) {
         MemoryEditorDialog(
             title = "Edit memory",
-            initialFact = item.fact,
-            initialCategory = normalizeCategoryKey(item.category),
-            onDismiss = { editTarget = null },
+            initialFact = editTarget.fact,
+            initialCategory = normalizeMemoryCategory(editTarget.category),
+            categories = editorCategories,
+            onDismiss = { editTargetId = -1L },
             onSave = { fact, category ->
-                val clean = fact.trim()
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        app.memoryRepository.delete(item.id)
-                        app.memoryRepository.saveFact(fact = clean, category = category, source = "manual")
-                    }
-                    settingsViewModel.load()
-                    banner = "Memory updated."
+                val clean = fact.trim().take(400)
+                val newDocId = MemoryEngine.stableDocId(clean)
+                val duplicate = state.memories.any { it.docId == newDocId && it.id != editTarget.id }
+                if (duplicate || clean.isEmpty()) {
+                    false
+                } else {
+                    settingsViewModel.updateMemory(editTarget.id, clean, category)
+                    editTargetId = -1L
+                    true
                 }
-                editTarget = null
             },
         )
     }
 
-    deleteTarget?.let { item ->
+    val deleteTarget = state.memories.firstOrNull { it.id == deleteTargetId }
+    if (deleteTarget != null) {
         ConfirmSheet(
             title = "Delete memory?",
-            detail = item.fact,
+            detail = deleteTarget.fact,
             confirmLabel = "Delete",
             destructive = true,
-            onDismiss = { deleteTarget = null },
+            onDismiss = { deleteTargetId = -1L },
             onConfirm = {
-                settingsViewModel.deleteMemory(item.id)
+                settingsViewModel.deleteMemory(deleteTarget.id)
+                deleteTargetId = -1L
             },
         )
     }
@@ -363,11 +370,8 @@ fun MemoryScreen(
             destructive = true,
             onDismiss = { confirmClearAll = false },
             onConfirm = {
-                scope.launch {
-                    withContext(Dispatchers.IO) { app.memoryRepository.clearAll() }
-                    settingsViewModel.load()
-                    banner = "All memories cleared."
-                }
+                settingsViewModel.clearAllMemories()
+                confirmClearAll = false
             },
         )
     }
@@ -454,12 +458,19 @@ private fun MemoryEditorDialog(
     title: String,
     initialFact: String,
     initialCategory: String,
+    categories: List<String>,
     onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit,
+    /** Returns true when accepted (dialog closes), false when the edit is rejected as a duplicate. */
+    onSave: (String, String) -> Boolean,
 ) {
     val type = LocalReetuTypography.current
-    var fact by remember { mutableStateOf(initialFact) }
-    var category by remember { mutableStateOf(initialCategory) }
+    var fact by rememberSaveable(initialFact, initialCategory) { mutableStateOf(initialFact) }
+    var category by rememberSaveable(initialFact, initialCategory) { mutableStateOf(initialCategory) }
+    var duplicateError by remember(initialFact, initialCategory) { mutableStateOf(false) }
+
+    val allCategories = remember(categories, initialCategory) {
+        (categories + normalizeMemoryCategory(initialCategory)).distinct()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -470,7 +481,10 @@ private fun MemoryEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = fact,
-                    onValueChange = { fact = it },
+                    onValueChange = {
+                        fact = it
+                        duplicateError = false
+                    },
                     label = { Text("Fact to remember") },
                     placeholder = { Text("e.g. Office starts at 10 AM") },
                     minLines = 2,
@@ -496,20 +510,34 @@ private fun MemoryEditorDialog(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    memoryCategories.forEach { (key, label) ->
+                    allCategories.forEach { key ->
                         QuickChip(
-                            label = label,
-                            selected = category == key,
-                            onClick = { category = key },
+                            label = categoryDisplayLabel(key),
+                            selected = normalizeMemoryCategory(category) == normalizeMemoryCategory(key),
+                            onClick = {
+                                category = key
+                                duplicateError = false
+                            },
                         )
                     }
+                }
+                if (duplicateError) {
+                    Text(
+                        text = "That fact is already saved. Edit the existing memory instead.",
+                        style = type.meta,
+                        color = ReetuColors.danger,
+                    )
                 }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (fact.isNotBlank()) onSave(fact.trim(), category)
+                    val clean = fact.trim()
+                    if (clean.isNotBlank()) {
+                        val accepted = onSave(clean, normalizeMemoryCategory(category))
+                        if (!accepted) duplicateError = true
+                    }
                 },
                 enabled = fact.isNotBlank(),
             ) { Text("Save", color = ReetuColors.accent) }
@@ -520,14 +548,28 @@ private fun MemoryEditorDialog(
     )
 }
 
-private fun normalizeCategoryKey(raw: String): String = when (raw.lowercase()) {
-    "about_you", "preference", "routine", "general" -> raw.lowercase()
-    else -> "general"
-}
+private fun normalizeMemoryCategory(raw: String): String =
+    raw.trim().lowercase().ifBlank { "general" }
 
-private fun categoryDisplayLabel(raw: String): String = when (raw.lowercase()) {
-    "about_you" -> "About you"
+private fun categoryDisplayLabel(raw: String): String = when (val key = normalizeMemoryCategory(raw)) {
+    "about" -> "About you"
+    "about_you" -> "About you (legacy)"
+    "people" -> "People"
     "preference" -> "Preferences"
     "routine" -> "Routines"
-    else -> "General"
+    "reet" -> "Reet"
+    "relationship" -> "Relationship"
+    "general" -> "General"
+    else -> key.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.uppercase() }
+}
+
+private fun categorySortRank(key: String): Int = when (normalizeMemoryCategory(key)) {
+    "about", "about_you" -> 0
+    "people" -> 1
+    "preference" -> 2
+    "routine" -> 3
+    "reet" -> 4
+    "relationship" -> 5
+    "general" -> 99
+    else -> 50
 }

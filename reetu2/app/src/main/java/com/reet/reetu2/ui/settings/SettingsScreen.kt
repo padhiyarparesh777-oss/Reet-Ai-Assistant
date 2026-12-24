@@ -68,7 +68,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,6 +123,13 @@ private enum class SettingsPage {
 
 enum class SettingsStartPage { ROOT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES }
 
+private fun pageForStart(startPage: SettingsStartPage): SettingsPage = when (startPage) {
+    SettingsStartPage.ROOT -> SettingsPage.ROOT
+    SettingsStartPage.PROVIDERS -> SettingsPage.PROVIDERS
+    SettingsStartPage.WEB_IMAGE -> SettingsPage.WEB_IMAGE
+    SettingsStartPage.SPECIAL_FEATURES -> SettingsPage.PERSONA_AGENT
+}
+
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -140,19 +149,16 @@ fun SettingsScreen(
     val animations = LocalAnimationsEnabled.current
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    var page by remember(startPage) {
-        mutableStateOf(
-            when (startPage) {
-                SettingsStartPage.ROOT -> SettingsPage.ROOT
-                SettingsStartPage.PROVIDERS -> SettingsPage.PROVIDERS
-                SettingsStartPage.WEB_IMAGE -> SettingsPage.WEB_IMAGE
-                SettingsStartPage.SPECIAL_FEATURES -> SettingsPage.PERSONA_AGENT
-            },
-        )
-    }
-    var editingProviderId by remember { mutableStateOf<String?>(null) }
-    var confirmClear by remember { mutableStateOf(false) }
+    // Saved as a String so rotation restores the current subpage reliably.
+    var pageName by rememberSaveable(startPage) { mutableStateOf(pageForStart(startPage).name) }
+    val page = SettingsPage.entries.firstOrNull { it.name == pageName } ?: SettingsPage.ROOT
+    var editingProviderId by rememberSaveable { mutableStateOf("") }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
     var perms by remember { mutableStateOf(PermissionHub.snapshot(context)) }
+
+    fun navigateTo(target: SettingsPage) {
+        pageName = target.name
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -176,7 +182,7 @@ fun SettingsScreen(
     if (confirmClear) {
         ConfirmSheet(
             title = "Clear all local data?",
-            detail = "Every chat, message, library item, and usage counter on this device will be deleted. API keys stay encrypted in Keystore.",
+            detail = "Every chat, message, project, library item, saved memory, note, reminder, and usage counter on this device will be deleted. Provider settings and API keys are kept (keys stay encrypted in Android Keystore).",
             confirmLabel = "Clear data",
             destructive = true,
             onDismiss = { confirmClear = false },
@@ -184,7 +190,7 @@ fun SettingsScreen(
         )
     }
 
-    BackHandler(enabled = page != SettingsPage.ROOT) { page = SettingsPage.ROOT }
+    BackHandler(enabled = page != SettingsPage.ROOT) { navigateTo(SettingsPage.ROOT) }
 
     AnimatedContent(
         targetState = page,
@@ -210,7 +216,7 @@ fun SettingsScreen(
                 state = state,
                 permsSummary = perms.coreSummary(),
                 onBack = onBack,
-                onPage = { page = it },
+                onPage = { navigateTo(it) },
                 onOpenPermissions = onOpenPermissions,
                 onOpenMemory = onOpenMemory,
                 onOpenAbout = onOpenAbout,
@@ -243,16 +249,16 @@ fun SettingsScreen(
             SettingsPage.PROVIDERS -> ProvidersScreen(
                 state = state,
                 viewModel = viewModel,
-                editingProviderId = editingProviderId,
-                onEditProvider = { editingProviderId = it },
-                onBack = { page = SettingsPage.ROOT },
+                editingProviderId = editingProviderId.ifBlank { null },
+                onEditProvider = { editingProviderId = it.orEmpty() },
+                onBack = { navigateTo(SettingsPage.ROOT) },
             )
 
             SettingsPage.VOICE -> VoiceSettingsScreen(
                 state = state,
                 viewModel = viewModel,
                 onUpdate = viewModel::updateSettings,
-                onBack = { page = SettingsPage.ROOT },
+                onBack = { navigateTo(SettingsPage.ROOT) },
             )
 
             SettingsPage.PERSONA_AGENT -> PersonaAgentScreen(
@@ -260,24 +266,24 @@ fun SettingsScreen(
                 onUpdate = viewModel::updateSettings,
                 onOpenMemory = onOpenMemory,
                 onOpenPermissions = onOpenPermissions,
-                onBack = { page = SettingsPage.ROOT },
+                onBack = { navigateTo(SettingsPage.ROOT) },
             )
 
             SettingsPage.WEB_IMAGE -> WebSearchProxyPage(
                 state = state,
                 viewModel = viewModel,
-                onBack = { page = SettingsPage.ROOT },
+                onBack = { navigateTo(SettingsPage.ROOT) },
             )
 
             SettingsPage.DISPLAY -> DisplaySettingsPage(
                 state = state,
                 onUpdate = viewModel::updateSettings,
-                onBack = { page = SettingsPage.ROOT },
+                onBack = { navigateTo(SettingsPage.ROOT) },
             )
 
             SettingsPage.DATA -> DataPage(
                 state = state,
-                onBack = { page = SettingsPage.ROOT },
+                onBack = { navigateTo(SettingsPage.ROOT) },
                 onExport = viewModel::exportAllChats,
                 onClear = { confirmClear = true },
             )
@@ -285,11 +291,11 @@ fun SettingsScreen(
             SettingsPage.SECURITY -> SecurityPage(
                 state = state,
                 onUpdate = viewModel::updateSettings,
-                onBack = { page = SettingsPage.ROOT },
+                onBack = { navigateTo(SettingsPage.ROOT) },
             )
 
             SettingsPage.LABS -> LabsPage(
-                onBack = { page = SettingsPage.ROOT },
+                onBack = { navigateTo(SettingsPage.ROOT) },
                 onOpenExplore = onOpenExplore,
                 onOpenLibrary = onOpenLibrary,
                 onOpenProjects = onOpenProjects,
@@ -314,9 +320,9 @@ private fun SettingsRoot(
     onDismissMessage: () -> Unit,
 ) {
     val settings = state.settings
-    val activeModel = remember(state.providers, settings.activeModelKey) {
-        val enabledModels = state.providers.filter { it.config.enabled }.flatMap { ModelCatalog.modelsFor(it.config) }
-        ModelCatalog.resolveActive(enabledModels, settings.activeModelKey)
+    val usableModels = remember(state.providers, settings) { state.usableModels() }
+    val activeModel = remember(usableModels, settings.activeModelKey) {
+        ModelCatalog.resolveActive(usableModels, settings.activeModelKey)
     }
 
     Box(
@@ -352,7 +358,7 @@ private fun SettingsRoot(
                 SettingsGroup {
                     SettingRow(
                         title = "AI providers & models",
-                        subtitle = providerSummary(state.providers),
+                        subtitle = providerSummary(state.providers, settings),
                         value = activeModel?.label,
                         icon = Icons.Outlined.Psychology,
                         showChevron = true,
@@ -382,7 +388,7 @@ private fun SettingsRoot(
 
                 SectionHeader("Persona & Agent")
                 SettingsGroup {
-                    val personaLabel = if (settings.reetPersonaEnabled) "Warm Reetu" else "Crisp Jarvis"
+                    val personaLabel = settings.reetuStyle.label
                     SettingRow(
                         title = "Persona & instructions",
                         subtitle = "$personaLabel · ${settings.responseStyle.label} · ${settings.language}",
@@ -496,10 +502,8 @@ private fun SettingsRoot(
     }
 }
 
-private fun providerSummary(providers: List<ProviderUiState>): String {
-    val connected = providers.count {
-        it.config.enabled && it.config.baseUrl.isNotBlank() && (it.hasKey || !it.config.type.requiresKey)
-    }
+private fun providerSummary(providers: List<ProviderUiState>, settings: AppSettings): String {
+    val connected = providers.count { it.isUsable(settings) }
     return when {
         providers.isEmpty() -> "No provider configured"
         connected == 0 -> "${providers.size} configured, none ready"
@@ -515,12 +519,20 @@ private fun WebSearchProxyPage(
 ) {
     val type = LocalReetuTypography.current
     val settings = state.settings
+    // Typed secrets stay in plain remember (not saved instance state).
     var searchKey by remember { mutableStateOf("") }
     var imageKey by remember { mutableStateOf("") }
     var proxyToken by remember { mutableStateOf("") }
-    val searchMasked = remember(state.loaded, state.message) { viewModel.searchKeyMasked() }
-    val imageMasked = remember(state.loaded, state.message) { viewModel.imageKeyMasked() }
-    val proxyMasked = remember(state.loaded, state.message) { viewModel.proxyTokenMasked() }
+    // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
+    val searchMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.searchKeyMasked()
+    }
+    val imageMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.imageKeyMasked()
+    }
+    val proxyMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.proxyTokenMasked()
+    }
 
     SettingsPageScaffold(title = "Web search & proxy", onBack = onBack) {
         state.message?.let { msg ->
@@ -556,7 +568,7 @@ private fun WebSearchProxyPage(
                     value = searchKey,
                     onValueChange = { searchKey = it },
                     label = { Text("Search API key") },
-                    placeholder = { Text(if (searchMasked.isBlank()) "Not set" else "Saved: $searchMasked") },
+                    placeholder = { Text(savedKeyPlaceholder(searchMasked, "Not set")) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
@@ -576,7 +588,12 @@ private fun WebSearchProxyPage(
                             }
                         },
                     ) { Text("Save search key", color = ReetuColors.accent) }
-                    if (searchMasked.isNotBlank()) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                    if (searchMasked?.isNotBlank() == true) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                }
+                if (searchMasked?.isNotBlank() == true) {
+                    TextButton(onClick = viewModel::clearSearchKey) {
+                        Text("Clear saved search key", color = ReetuColors.danger)
+                    }
                 }
             }
         }
@@ -610,7 +627,7 @@ private fun WebSearchProxyPage(
                     value = imageKey,
                     onValueChange = { imageKey = it },
                     label = { Text("Image API key") },
-                    placeholder = { Text(if (imageMasked.isBlank()) "Not set" else "Saved: $imageMasked") },
+                    placeholder = { Text(savedKeyPlaceholder(imageMasked, "Not set")) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
@@ -630,7 +647,12 @@ private fun WebSearchProxyPage(
                             }
                         },
                     ) { Text("Save image key", color = ReetuColors.accent) }
-                    if (imageMasked.isNotBlank()) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                    if (imageMasked?.isNotBlank() == true) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                }
+                if (imageMasked?.isNotBlank() == true) {
+                    TextButton(onClick = viewModel::clearImageKey) {
+                        Text("Clear saved image key", color = ReetuColors.danger)
+                    }
                 }
             }
         }
@@ -663,7 +685,7 @@ private fun WebSearchProxyPage(
                     value = proxyToken,
                     onValueChange = { proxyToken = it },
                     label = { Text("Client token (optional)") },
-                    placeholder = { Text(if (proxyMasked.isBlank()) "Not set" else "Saved: $proxyMasked") },
+                    placeholder = { Text(savedKeyPlaceholder(proxyMasked, "Not set")) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
@@ -671,17 +693,25 @@ private fun WebSearchProxyPage(
                     colors = reetuTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                TextButton(
-                    onClick = {
-                        if (proxyToken.isNotBlank()) {
-                            viewModel.setProxyToken(proxyToken)
-                            proxyToken = ""
-                            viewModel.notify("Proxy token saved.")
-                        } else {
-                            viewModel.notify("Type a token first.")
-                        }
-                    },
-                ) { Text("Save token", color = ReetuColors.accent) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            if (proxyToken.isNotBlank()) {
+                                viewModel.setProxyToken(proxyToken)
+                                proxyToken = ""
+                                viewModel.notify("Proxy token saved.")
+                            } else {
+                                viewModel.notify("Type a token first.")
+                            }
+                        },
+                    ) { Text("Save token", color = ReetuColors.accent) }
+                    if (proxyMasked?.isNotBlank() == true) StatusPill("Token saved", tone = StatusTone.SUCCESS)
+                }
+                if (proxyMasked?.isNotBlank() == true) {
+                    TextButton(onClick = viewModel::clearProxyToken) {
+                        Text("Clear saved proxy token", color = ReetuColors.danger)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(ReetuSpacing.lg))
@@ -743,7 +773,7 @@ private fun DataPage(
     val type = LocalReetuTypography.current
     SettingsPageScaffold(title = "Data & usage", onBack = onBack) {
         InlineBanner(
-            message = "Chats, attachments, and usage counters stay on this device only.",
+            message = "Chats, attachments, saved memories, notes, reminders, and usage counters are stored locally in this app unless you enable cloud sync.",
             tone = StatusTone.ACCENT,
         )
         SectionHeader("Usage")
@@ -772,13 +802,13 @@ private fun DataPage(
         SettingsGroup {
             SettingRow(
                 title = "Clear all local data",
-                subtitle = "Deletes chats, library items, and usage counters",
+                subtitle = "Deletes chats, messages, projects, library items, memories, notes, reminders, and usage counters",
                 icon = Icons.Outlined.Delete,
                 onClick = onClear,
             )
         }
         Text(
-            text = "Token counts are measured from provider responses or estimated locally.",
+            text = "Provider settings and API keys are kept (keys stay encrypted in Android Keystore). Token counts are measured from provider responses or estimated locally.",
             style = type.meta,
             color = ReetuColors.textMuted,
             modifier = Modifier.padding(top = 4.dp),
@@ -809,7 +839,7 @@ private fun SecurityPage(
 ) {
     val settings = state.settings
     val context = LocalContext.current
-    var message by remember { mutableStateOf<String?>(null) }
+    var message by rememberSaveable { mutableStateOf<String?>(null) }
     val available = remember {
         BiometricManager.from(context).canAuthenticate(
             BiometricManager.Authenticators.BIOMETRIC_WEAK,
@@ -846,8 +876,23 @@ private fun SecurityPage(
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
-                title = "Local-first",
-                subtitle = "No account, no analytics, allowBackup=false",
+                title = "Local-first storage",
+                subtitle = "No Reetu account, ads, or analytics. Local data has allowBackup=false.",
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingRow(
+                title = "Default Free AI",
+                subtitle = "Without your own provider key, prompts are sent over the internet to a public third-party endpoint (currently text.pollinations.ai). Add a key or configure your own proxy for control.",
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingRow(
+                title = "Free Neural voice",
+                subtitle = "Default Free Neural TTS sends reply text to a third-party Hugging Face Space. Switch Voice → Device Android TTS for offline speech.",
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingRow(
+                title = "Cloud memory sync",
+                subtitle = "Off by default. If enabled, memories sync only to the Firebase project you configure.",
             )
         }
     }
@@ -947,7 +992,7 @@ internal fun ReetuSelectionRow(
     onSelect: (String) -> Unit,
 ) {
     val type = LocalReetuTypography.current
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     Box {
         Row(
             modifier = Modifier
@@ -1000,6 +1045,13 @@ internal fun ReetuSelectionRow(
             }
         }
     }
+}
+
+/** Shared placeholder text while a Keystore-backed key mask loads asynchronously. */
+internal fun savedKeyPlaceholder(masked: String?, emptyHint: String): String = when {
+    masked == null -> "Checking saved key…"
+    masked.isBlank() -> emptyHint
+    else -> "Saved: $masked"
 }
 
 @Composable

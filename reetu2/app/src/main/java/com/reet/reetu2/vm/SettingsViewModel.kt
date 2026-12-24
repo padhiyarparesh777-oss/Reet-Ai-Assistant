@@ -3,9 +3,12 @@ package com.reet.reetu2.vm
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.ChatRequest
 import com.reet.reetu2.ai.ChatTurn
+import com.reet.reetu2.ai.MemoryEngine
+import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.ai.PhoneActionCall
 import com.reet.reetu2.ai.ProviderFactory
 import com.reet.reetu2.ai.ProviderReply
@@ -13,11 +16,15 @@ import com.reet.reetu2.ai.ProxyConfig
 import com.reet.reetu2.cloud.FirebaseConfigParser
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.MemoryItem
+import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.core.ReetuStyle
+import com.reet.reetu2.core.ReminderItem
 import com.reet.reetu2.core.TranscriptionProviderType
 import com.reet.reetu2.core.TtsProviderType
 import com.reet.reetu2.core.UsageSummary
+import com.reet.reetu2.data.ReminderScheduler
 import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.util.ShareUtils
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +43,24 @@ data class ProviderUiState(
     val testing: Boolean = false,
     val testResult: String? = null,
     val testOk: Boolean = false,
-)
+) {
+    /**
+     * Mirrors ChatEngine.isUsable so pickers only offer providers that can
+     * actually answer: Free AI when enabled with a base URL, key-requiring
+     * providers only with a saved key (or a build-time preset Groq key), and
+     * any enabled provider when the backend proxy is active.
+     */
+    fun isUsable(settings: AppSettings): Boolean {
+        if (!config.enabled) return false
+        if (settings.proxyEnabled && settings.proxyUrl.isNotBlank()) return true
+        return if (config.type.requiresKey) {
+            val hasPresetGroq = config.type == ProviderType.GROQ && BuildConfig.PRESET_GROQ_KEY.isNotBlank()
+            config.baseUrl.isNotBlank() && (hasKey || hasPresetGroq)
+        } else {
+            config.baseUrl.isNotBlank()
+        }
+    }
+}
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
@@ -47,7 +71,13 @@ data class SettingsUiState(
     val firebaseAuthBusy: Boolean = false,
     val loaded: Boolean = false,
     val message: String? = null,
-)
+    /** Bumped whenever a Keystore secret may have changed so masked previews reload off the main thread. */
+    val secretsVersion: Int = 0,
+) {
+    /** Models offered by pickers, from providers that are actually usable right now. */
+    fun usableModels(): List<ModelSpec> =
+        providers.filter { it.isUsable(settings) }.flatMap { ModelCatalog.modelsFor(it.config) }
+}
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -112,11 +142,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                                 config = config,
                                 hasKey = hasKey,
                                 testResult = null,
+                                testOk = false,
                             )
                         } else {
                             provider
                         }
                     },
+                    secretsVersion = current.secretsVersion + 1,
                     message = "${config.label} saved.",
                 )
             }
@@ -153,38 +185,144 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _state.update { current ->
                 current.copy(
                     providers = current.providers.filterNot { it.config.id == config.id },
+                    secretsVersion = current.secretsVersion + 1,
                     message = "${config.label} removed.",
                 )
             }
         }
     }
 
+    /**
+     * Removes the user-saved API key for a provider from Android Keystore
+     * without deleting its configuration. Built-in preset keys (such as a
+     * build-time Groq key) may be restored by ProviderRepository.ensureDefaults().
+     */
+    fun clearProviderKey(config: ProviderConfig) {
+        viewModelScope.launch {
+            val hasKey = withContext(Dispatchers.IO) {
+                app.providerRepository.setApiKey(config, "")
+                // ensureDefaults() can re-apply a build-time preset (e.g. Groq).
+                app.providerRepository.all()
+                app.providerRepository.apiKey(config).isNotBlank()
+            }
+            val presetNote = if (config.type == ProviderType.GROQ && hasKey) {
+                " Built-in preset Groq key may still be used."
+            } else {
+                ""
+            }
+            _state.update { current ->
+                current.copy(
+                    providers = current.providers.map { provider ->
+                        if (provider.config.id == config.id) {
+                            provider.copy(hasKey = hasKey, testResult = null, testOk = false)
+                        } else {
+                            provider
+                        }
+                    },
+                    secretsVersion = current.secretsVersion + 1,
+                    message = "${config.label} saved key cleared.$presetNote",
+                )
+            }
+        }
+    }
+
     fun setSearchKey(key: String) {
-        viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setSearchKey(key.trim()) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setSearchKey(key.trim()) }
+            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
+        }
+    }
+
+    fun clearSearchKey() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setSearchKey("") }
+            _state.update {
+                it.copy(secretsVersion = it.secretsVersion + 1, message = "Saved search key cleared.")
+            }
+        }
     }
 
     fun setImageKey(key: String) {
-        viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setImageKey(key.trim()) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setImageKey(key.trim()) }
+            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
+        }
+    }
+
+    fun clearImageKey() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setImageKey("") }
+            _state.update {
+                it.copy(secretsVersion = it.secretsVersion + 1, message = "Saved image key cleared.")
+            }
+        }
     }
 
     fun setTranscriptionKey(key: String) {
-        viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setTranscriptionKey(key.trim()) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setTranscriptionKey(key.trim()) }
+            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
+        }
+    }
+
+    fun clearTranscriptionKey() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setTranscriptionKey("") }
+            _state.update {
+                it.copy(secretsVersion = it.secretsVersion + 1, message = "Saved transcription key cleared.")
+            }
+        }
     }
 
     fun setElevenLabsKey(key: String) {
-        viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setElevenLabsKey(key.trim()) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setElevenLabsKey(key.trim()) }
+            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
+        }
+    }
+
+    fun clearElevenLabsKey() {
+        viewModelScope.launch {
+            val hasKey = withContext(Dispatchers.IO) {
+                app.providerRepository.setElevenLabsKey("")
+                app.providerRepository.all()
+                app.providerRepository.elevenLabsKey().isNotBlank()
+            }
+            _state.update {
+                it.copy(
+                    secretsVersion = it.secretsVersion + 1,
+                    message = if (hasKey) {
+                        "Saved ElevenLabs key cleared. Built-in preset ElevenLabs key may still be used."
+                    } else {
+                        "Saved ElevenLabs key cleared."
+                    },
+                )
+            }
+        }
     }
 
     fun setProxyToken(token: String) {
-        viewModelScope.launch(Dispatchers.IO) { app.providerRepository.setProxyToken(token.trim()) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setProxyToken(token.trim()) }
+            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
+        }
     }
 
-    fun searchKeyMasked(): String = app.providerRepository.searchKey().let(::mask)
-    fun imageKeyMasked(): String = app.providerRepository.imageKey().let(::mask)
-    fun transcriptionKeyMasked(): String = app.providerRepository.transcriptionKey().let(::mask)
-    fun groqKeyMasked(): String = app.providerRepository.groqKey().let(::mask)
-    fun elevenLabsKeyMasked(): String = app.providerRepository.elevenLabsKey().let(::mask)
-    fun proxyTokenMasked(): String = app.providerRepository.proxyToken().let(::mask)
+    fun clearProxyToken() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setProxyToken("") }
+            _state.update {
+                it.copy(secretsVersion = it.secretsVersion + 1, message = "Saved proxy token cleared.")
+            }
+        }
+    }
+
+    suspend fun searchKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.searchKey()) }
+    suspend fun imageKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.imageKey()) }
+    suspend fun transcriptionKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.transcriptionKey()) }
+    suspend fun groqKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.groqKey()) }
+    suspend fun elevenLabsKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.elevenLabsKey()) }
+    suspend fun proxyTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.proxyToken()) }
 
     fun savePresetKeys(
         groqKey: String,
@@ -233,30 +371,97 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
             load()
             notify("Preset API keys encrypted in Android Keystore.")
         }
     }
 
     fun testVoice(tts: com.reet.reetu2.voice.TtsPlayer, sampleText: String) {
-        tts.speak(sampleText, _state.value.settings, app.providerRepository.elevenLabsKey())
+        viewModelScope.launch {
+            val elevenLabsKey = withContext(Dispatchers.IO) { app.providerRepository.elevenLabsKey() }
+            tts.speak(sampleText, _state.value.settings, elevenLabsKey)
+        }
     }
-    fun providerKeyMasked(config: ProviderConfig): String = mask(app.providerRepository.apiKey(config))
-    fun firebaseApiKeyMasked(): String = app.cloudMemorySync.firebaseApiKey().let(::mask)
-    fun firebaseDbSecretMasked(): String = app.cloudMemorySync.firebaseDbSecret().let(::mask)
+    suspend fun providerKeyMasked(config: ProviderConfig): String =
+        withContext(Dispatchers.IO) { mask(app.providerRepository.apiKey(config)) }
+    suspend fun firebaseApiKeyMasked(): String =
+        withContext(Dispatchers.IO) { mask(app.cloudMemorySync.firebaseApiKey()) }
+    suspend fun firebaseDbSecretMasked(): String =
+        withContext(Dispatchers.IO) { mask(app.cloudMemorySync.firebaseDbSecret()) }
 
     // -- Special Features: Memories & Cloud Sync --------------------------
 
-    fun addMemory(fact: String, category: String = "reet") {
+    fun addMemory(fact: String, category: String = "general") {
         val clean = fact.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                app.memoryRepository.saveFact(fact = clean, category = category, source = "manual")
+            val normalized = clean.take(400)
+            val docId = MemoryEngine.stableDocId(normalized)
+            val saved = withContext(Dispatchers.IO) {
+                val existing = app.memoryRepository.list()
+                if (existing.any { it.docId == docId }) {
+                    false
+                } else {
+                    app.memoryRepository.saveFact(fact = normalized, category = category, source = "manual")
+                    true
+                }
             }
             val updated = withContext(Dispatchers.IO) { app.memoryRepository.list() }
-            _state.update { it.copy(memories = updated, message = "Saved permanently: $clean") }
-            if (_state.value.settings.cloudSyncEnabled) syncMemoriesNow()
+            if (saved) {
+                _state.update { it.copy(memories = updated, message = "Saved permanently: $normalized") }
+                if (_state.value.settings.cloudSyncEnabled) syncMemoriesNow()
+            } else {
+                _state.update { it.copy(memories = updated, message = "That fact is already remembered.") }
+            }
+        }
+    }
+
+    /**
+     * Updates an existing memory without silently deleting the source row or
+     * overwriting a different fact that has the same dedupe key. Duplicate
+     * edits are rejected with a clear message instead.
+     */
+    fun updateMemory(id: Long, newFact: String, newCategory: String) {
+        val clean = newFact.trim()
+        if (clean.isEmpty() || id <= 0L) return
+        viewModelScope.launch {
+            val (resultMessage, changed) = withContext(Dispatchers.IO) {
+                val normalized = clean.take(400)
+                val newDocId = MemoryEngine.stableDocId(normalized)
+                val all = app.memoryRepository.list()
+                val source = all.firstOrNull { it.id == id }
+                if (source == null) {
+                    return@withContext "Memory no longer exists." to false
+                }
+                if (all.any { it.docId == newDocId && it.id != id }) {
+                    return@withContext "That fact already exists. Edit that memory instead." to false
+                }
+                val category = newCategory.ifBlank { source.category }
+                if (newDocId == source.docId) {
+                    // Same dedupe key: update the row in place.
+                    app.memoryRepository.saveFact(
+                        fact = normalized,
+                        category = category,
+                        source = source.source.ifBlank { "manual" },
+                    )
+                } else {
+                    // Different dedupe key, confirmed absent above: create the new
+                    // entry first, then remove the old row so a failure cannot lose it.
+                    app.memoryRepository.saveFact(
+                        fact = normalized,
+                        category = category,
+                        source = "manual",
+                    )
+                    app.memoryRepository.delete(id)
+                }
+                "Memory updated." to true
+            }
+            val updated = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            _state.update { it.copy(memories = updated, message = resultMessage) }
+            if (changed && _state.value.settings.cloudSyncEnabled) {
+                syncMemoriesNow()
+            }
         }
     }
 
@@ -268,11 +473,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun clearAllMemories() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.memoryRepository.clearAll() }
+            _state.update { it.copy(memories = emptyList(), message = "All memories cleared.") }
+        }
+    }
+
     fun resetDefaultReetMemories() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { app.memoryRepository.seedDefaultReetFacts() }
             val updated = withContext(Dispatchers.IO) { app.memoryRepository.list() }
-            updateSettings { it.copy(reetBackstorySeeded = true, reetPersonaEnabled = true) }
+            updateSettings { it.copy(reetBackstorySeeded = true, reetuStyle = ReetuStyle.WARM) }
             _state.update { it.copy(memories = updated, message = "Default Reet profile & memories restored.") }
         }
     }
@@ -470,8 +682,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             val settings = app.settingsRepository.current()
-            val key = pendingKey.ifBlank { app.providerRepository.apiKey(config) }
-            val proxy = ProxyConfig(settings.proxyEnabled, settings.proxyUrl, app.providerRepository.proxyToken())
+            val (key, proxy) = withContext(Dispatchers.IO) {
+                val resolvedKey = pendingKey.ifBlank { app.providerRepository.apiKey(config) }
+                val token = app.providerRepository.proxyToken()
+                resolvedKey to ProxyConfig(settings.proxyEnabled, settings.proxyUrl, token)
+            }
             val provider = ProviderFactory.create(config, key, proxy)
             val reply = if (provider == null) {
                 ProviderReply.Failure("Add a base URL before testing this provider.")
@@ -525,11 +740,32 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Clears all local user data through one path used by the Settings and
+     * About reset actions: conversations/messages, projects/files, library
+     * items, saved memories, notes, reminders (and their alarms), and usage
+     * counters. Provider/settings preferences and Keystore API keys are kept.
+     */
     fun clearAllData() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.database.clearAllData() }
-            _state.update { it.copy(usage = UsageSummary()) }
-            notify("Chats, library items and usage counters were cleared on this device.")
+            withContext(Dispatchers.IO) {
+                val pendingReminders = runCatching { app.reminderRepository.list(includeFired = false) }
+                    .getOrDefault(emptyList<ReminderItem>())
+                pendingReminders.forEach { reminder ->
+                    runCatching { ReminderScheduler.cancel(app, app.reminderRepository, reminder.id) }
+                }
+                app.database.clearAllData()
+                app.memoryRepository.clearAll()
+            }
+            val usage = withContext(Dispatchers.IO) { app.usageRepository.summary() }
+            val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+            _state.update {
+                it.copy(
+                    usage = usage,
+                    memories = memories,
+                    message = "Chats, messages, projects, library items, memories, notes, reminders, and usage counters were cleared on this device.",
+                )
+            }
         }
     }
 

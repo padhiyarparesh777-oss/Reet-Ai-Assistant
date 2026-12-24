@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,11 +74,17 @@ fun VoiceSettingsScreen(
     val settings = state.settings
     val tts = remember { TtsPlayer(context) }
 
+    // Typed key inputs are secrets: keep them in plain remember, not saved instance state.
     var speaking by remember { mutableStateOf(false) }
     var transcriptionKey by remember { mutableStateOf("") }
     var elevenLabsKey by remember { mutableStateOf("") }
-    val transcriptionMasked = remember(state.loaded, state.message) { viewModel.transcriptionKeyMasked() }
-    val elevenLabsMasked = remember(state.loaded, state.message) { viewModel.elevenLabsKeyMasked() }
+    // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
+    val transcriptionMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.transcriptionKeyMasked()
+    }
+    val elevenLabsMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.elevenLabsKeyMasked()
+    }
 
     DisposableEffect(Unit) {
         tts.onSpeakingChanged = { speaking = it }
@@ -178,7 +185,7 @@ fun VoiceSettingsScreen(
                                 onValueChange = { elevenLabsKey = it },
                                 label = { Text("ElevenLabs API key") },
                                 placeholder = {
-                                    Text(if (elevenLabsMasked.isNotBlank()) "Saved: $elevenLabsMasked" else "Paste xi-api-key")
+                                    Text(savedKeyPlaceholder(elevenLabsMasked, "Paste xi-api-key"))
                                 },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
@@ -199,7 +206,19 @@ fun VoiceSettingsScreen(
                                         }
                                     },
                                 ) { Text("Save ElevenLabs key", color = ReetuColors.accent) }
-                                if (elevenLabsMasked.isNotBlank()) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                                if (elevenLabsMasked?.isNotBlank() == true) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                            }
+                            if (elevenLabsMasked?.isNotBlank() == true) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { viewModel.clearElevenLabsKey() }) {
+                                        Text("Clear saved key", color = ReetuColors.danger)
+                                    }
+                                    Text(
+                                        text = "A built-in preset ElevenLabs key may still work if present.",
+                                        style = type.meta,
+                                        color = ReetuColors.textMuted,
+                                    )
+                                }
                             }
                         }
                     }
@@ -357,12 +376,14 @@ fun VoiceSettingsScreen(
                             label = { Text("Transcription API key") },
                             placeholder = {
                                 Text(
-                                    when {
-                                        transcriptionMasked.isNotBlank() -> "Saved: $transcriptionMasked"
-                                        settings.transcriptionProvider == TranscriptionProviderType.GROQ ->
+                                    savedKeyPlaceholder(
+                                        transcriptionMasked,
+                                        if (settings.transcriptionProvider == TranscriptionProviderType.GROQ) {
                                             "Optional (uses Groq key if set)"
-                                        else -> "Not set"
-                                    },
+                                        } else {
+                                            "Not set"
+                                        },
+                                    ),
                                 )
                             },
                             singleLine = true,
@@ -384,7 +405,12 @@ fun VoiceSettingsScreen(
                                     }
                                 },
                             ) { Text("Save key", color = ReetuColors.accent) }
-                            if (transcriptionMasked.isNotBlank()) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                            if (transcriptionMasked?.isNotBlank() == true) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                        }
+                        if (transcriptionMasked?.isNotBlank() == true) {
+                            TextButton(onClick = viewModel::clearTranscriptionKey) {
+                                Text("Clear saved transcription key", color = ReetuColors.danger)
+                            }
                         }
                     }
                 }
