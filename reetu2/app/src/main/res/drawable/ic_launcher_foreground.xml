@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Original Reetu2.0 mark: a rounded speech bubble with an R-shaped spark. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,30 h40 a10,10 0 0 1 10,10 v22 a10,10 0 0 1 -10,10 h-18 l-12,10 v-10 h-10 a10,10 0 0 1 -10,-10 v-22 a10,10 0 0 1 10,-10 z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M46,42 h11 a8,8 0 0 1 0,16 h-4 l9,12 h-7 l-9,-12 v-5 h6 a3,3 0 0 0 0,-6 h-6 z" />
+</vector>

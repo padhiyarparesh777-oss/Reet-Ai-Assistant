@@ -1,0 +1,226 @@
+package com.reet.reetu2.settings
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.reet.reetu2.ai.ModelCatalog
+import com.reet.reetu2.core.AccentColor
+import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.ImageProviderType
+import com.reet.reetu2.core.ResponseStyle
+import com.reet.reetu2.core.SearchProviderType
+import com.reet.reetu2.core.ThemeMode
+import com.reet.reetu2.core.TranscriptionProviderType
+import com.reet.reetu2.core.TtsProviderType
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.reetSettingsDataStore by preferencesDataStore(name = "reet_ai_settings")
+
+/** Persistent app settings backed by Jetpack DataStore. */
+class SettingsRepository(context: Context) {
+
+    private val dataStore = context.applicationContext.reetSettingsDataStore
+
+    val settings: Flow<AppSettings> = dataStore.data.map { it.toSettings() }
+
+    suspend fun current(): AppSettings = settings.first()
+
+    suspend fun save(settings: AppSettings) {
+        dataStore.edit { prefs -> prefs.write(settings) }
+    }
+
+    suspend fun update(transform: (AppSettings) -> AppSettings) {
+        val current = current()
+        save(transform(current))
+    }
+
+    private fun Preferences.toSettings(): AppSettings = AppSettings(
+        userName = this[Keys.USER_NAME].orEmpty(),
+        userAvatarUri = this[Keys.USER_AVATAR].orEmpty(),
+        customInstructions = this[Keys.CUSTOM_INSTRUCTIONS].orEmpty(),
+        responseStyle = this[Keys.RESPONSE_STYLE].toEnum(ResponseStyle.BALANCED),
+        language = this[Keys.LANGUAGE] ?: "auto",
+        themeMode = run {
+            val migrated = this[Keys.BLACK_DEFAULT_MIGRATED] ?: false
+            val stored = this[Keys.THEME_MODE]
+            if (!migrated && stored != ThemeMode.LIGHT.name) {
+                ThemeMode.DARK
+            } else {
+                stored.toEnum(ThemeMode.DARK)
+            }
+        },
+        accent = this[Keys.ACCENT].toEnum(AccentColor.BLUE),
+        fontScale = (this[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.3f),
+        animations = this[Keys.ANIMATIONS] ?: true,
+        voiceSpeed = (this[Keys.VOICE_SPEED] ?: 1.0f).coerceIn(0.6f, 1.6f),
+        speechLanguage = this[Keys.SPEECH_LANGUAGE] ?: "en-IN",
+        autoPlayResponses = this[Keys.AUTO_PLAY] ?: false,
+        notificationsEnabled = this[Keys.NOTIFICATIONS] ?: false,
+        biometricLock = this[Keys.BIOMETRIC_LOCK] ?: false,
+        webSearchEnabled = this[Keys.WEB_SEARCH] ?: false,
+        searchProvider = this[Keys.SEARCH_PROVIDER].toEnum(SearchProviderType.NONE),
+        searchEndpoint = this[Keys.SEARCH_ENDPOINT].orEmpty(),
+        imageProvider = this[Keys.IMAGE_PROVIDER].toEnum(ImageProviderType.NONE),
+        imageEndpoint = this[Keys.IMAGE_ENDPOINT].orEmpty(),
+        transcriptionProvider = this[Keys.TRANSCRIPTION_PROVIDER].toEnum(TranscriptionProviderType.NONE),
+        transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
+        transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
+        ttsProvider = this[Keys.TTS_PROVIDER].toEnum(TtsProviderType.EDGE_FREE),
+        edgeVoice = this[Keys.EDGE_VOICE] ?: "hi-IN-SwaraNeural - hi-IN (Female)",
+        elevenLabsVoiceId = this[Keys.ELEVENLABS_VOICE_ID] ?: "cjdvj1xfq4kI74qe4wz1",
+        elevenLabsModel = this[Keys.ELEVENLABS_MODEL] ?: "eleven_multilingual_v2",
+        speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
+        proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
+        proxyUrl = this[Keys.PROXY_URL].orEmpty(),
+        activeModelKey = run {
+            val migrated = this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] ?: false
+            val stored = this[Keys.ACTIVE_MODEL].orEmpty()
+            if (!migrated) {
+                ModelCatalog.DEFAULT_GROQ_MODEL_KEY
+            } else {
+                stored.ifBlank { ModelCatalog.DEFAULT_GROQ_MODEL_KEY }
+            }
+        },
+        fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
+        onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
+        phoneControlEnabled = this[Keys.PHONE_CONTROL] ?: true,
+        autoExecuteActions = this[Keys.AUTO_EXECUTE] ?: true,
+        youtubeAutoPlay = this[Keys.YOUTUBE_AUTO_PLAY] ?: true,
+        voiceAutoExecute = this[Keys.VOICE_AUTO_EXECUTE] ?: true,
+        allowAiPhoneActions = this[Keys.ALLOW_AI_ACTIONS] ?: true,
+        multiStepAgent = this[Keys.MULTI_STEP_AGENT] ?: true,
+        phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
+        floatingPetEnabled = this[Keys.FLOATING_PET] ?: false,
+        reetPersonaEnabled = this[Keys.REET_PERSONA] ?: true,
+        autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
+        reetBackstorySeeded = this[Keys.REET_BACKSTORY_SEEDED] ?: false,
+        cloudSyncEnabled = this[Keys.CLOUD_SYNC] ?: false,
+        firebaseProjectId = this[Keys.FIREBASE_PROJECT_ID].orEmpty(),
+        firebaseAppId = this[Keys.FIREBASE_APP_ID].orEmpty(),
+        firebaseDbUrl = this[Keys.FIREBASE_DB_URL].orEmpty(),
+        firebaseUserEmail = this[Keys.FIREBASE_USER_EMAIL].orEmpty(),
+        firebaseUserId = this[Keys.FIREBASE_USER_ID].orEmpty(),
+        lastCloudSyncAt = this[Keys.LAST_CLOUD_SYNC_AT] ?: 0L,
+    )
+
+    private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
+        this[Keys.USER_NAME] = settings.userName
+        this[Keys.USER_AVATAR] = settings.userAvatarUri
+        this[Keys.CUSTOM_INSTRUCTIONS] = settings.customInstructions
+        this[Keys.RESPONSE_STYLE] = settings.responseStyle.name
+        this[Keys.LANGUAGE] = settings.language
+        this[Keys.THEME_MODE] = settings.themeMode.name
+        this[Keys.BLACK_DEFAULT_MIGRATED] = true
+        this[Keys.ACCENT] = settings.accent.name
+        this[Keys.FONT_SCALE] = settings.fontScale
+        this[Keys.ANIMATIONS] = settings.animations
+        this[Keys.VOICE_SPEED] = settings.voiceSpeed
+        this[Keys.SPEECH_LANGUAGE] = settings.speechLanguage
+        this[Keys.AUTO_PLAY] = settings.autoPlayResponses
+        this[Keys.NOTIFICATIONS] = settings.notificationsEnabled
+        this[Keys.BIOMETRIC_LOCK] = settings.biometricLock
+        this[Keys.WEB_SEARCH] = settings.webSearchEnabled
+        this[Keys.SEARCH_PROVIDER] = settings.searchProvider.name
+        this[Keys.SEARCH_ENDPOINT] = settings.searchEndpoint
+        this[Keys.IMAGE_PROVIDER] = settings.imageProvider.name
+        this[Keys.IMAGE_ENDPOINT] = settings.imageEndpoint
+        this[Keys.TRANSCRIPTION_PROVIDER] = settings.transcriptionProvider.name
+        this[Keys.TRANSCRIPTION_ENDPOINT] = settings.transcriptionEndpoint
+        this[Keys.TRANSCRIPTION_MODEL] = settings.transcriptionModel
+        this[Keys.TTS_PROVIDER] = settings.ttsProvider.name
+        this[Keys.EDGE_VOICE] = settings.edgeVoice
+        this[Keys.ELEVENLABS_VOICE_ID] = settings.elevenLabsVoiceId
+        this[Keys.ELEVENLABS_MODEL] = settings.elevenLabsModel
+        this[Keys.SPEAK_INLINE_VOICE] = settings.speakInlineVoiceReplies
+        this[Keys.PROXY_ENABLED] = settings.proxyEnabled
+        this[Keys.PROXY_URL] = settings.proxyUrl
+        this[Keys.ACTIVE_MODEL] = settings.activeModelKey
+        this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] = true
+        this[Keys.FALLBACK_MODEL] = settings.fallbackModelKey
+        this[Keys.ONBOARDING_DONE] = settings.onboardingDone
+        this[Keys.PHONE_CONTROL] = settings.phoneControlEnabled
+        this[Keys.AUTO_EXECUTE] = settings.autoExecuteActions
+        this[Keys.YOUTUBE_AUTO_PLAY] = settings.youtubeAutoPlay
+        this[Keys.VOICE_AUTO_EXECUTE] = settings.voiceAutoExecute
+        this[Keys.ALLOW_AI_ACTIONS] = settings.allowAiPhoneActions
+        this[Keys.MULTI_STEP_AGENT] = settings.multiStepAgent
+        this[Keys.PHONE_AGENT_STEPS] = settings.phoneAgentMaxSteps.coerceIn(1, 12)
+        this[Keys.FLOATING_PET] = settings.floatingPetEnabled
+        this[Keys.REET_PERSONA] = settings.reetPersonaEnabled
+        this[Keys.AUTO_SAVE_MEMORIES] = settings.autoSaveMemories
+        this[Keys.REET_BACKSTORY_SEEDED] = settings.reetBackstorySeeded
+        this[Keys.CLOUD_SYNC] = settings.cloudSyncEnabled
+        this[Keys.FIREBASE_PROJECT_ID] = settings.firebaseProjectId
+        this[Keys.FIREBASE_APP_ID] = settings.firebaseAppId
+        this[Keys.FIREBASE_DB_URL] = settings.firebaseDbUrl
+        this[Keys.FIREBASE_USER_EMAIL] = settings.firebaseUserEmail
+        this[Keys.FIREBASE_USER_ID] = settings.firebaseUserId
+        this[Keys.LAST_CLOUD_SYNC_AT] = settings.lastCloudSyncAt
+    }
+
+    private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
+        this?.let { raw -> enumValues<T>().firstOrNull { it.name == raw } } ?: fallback
+
+    private object Keys {
+        val USER_NAME = stringPreferencesKey("user_name")
+        val USER_AVATAR = stringPreferencesKey("user_avatar")
+        val CUSTOM_INSTRUCTIONS = stringPreferencesKey("custom_instructions")
+        val RESPONSE_STYLE = stringPreferencesKey("response_style")
+        val LANGUAGE = stringPreferencesKey("language")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val BLACK_DEFAULT_MIGRATED = booleanPreferencesKey("black_default_migrated")
+        val ACCENT = stringPreferencesKey("accent")
+        val FONT_SCALE = floatPreferencesKey("font_scale")
+        val ANIMATIONS = booleanPreferencesKey("animations")
+        val VOICE_SPEED = floatPreferencesKey("voice_speed")
+        val SPEECH_LANGUAGE = stringPreferencesKey("speech_language")
+        val AUTO_PLAY = booleanPreferencesKey("auto_play")
+        val NOTIFICATIONS = booleanPreferencesKey("notifications")
+        val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
+        val WEB_SEARCH = booleanPreferencesKey("web_search")
+        val SEARCH_PROVIDER = stringPreferencesKey("search_provider")
+        val SEARCH_ENDPOINT = stringPreferencesKey("search_endpoint")
+        val IMAGE_PROVIDER = stringPreferencesKey("image_provider")
+        val IMAGE_ENDPOINT = stringPreferencesKey("image_endpoint")
+        val TRANSCRIPTION_PROVIDER = stringPreferencesKey("transcription_provider")
+        val TRANSCRIPTION_ENDPOINT = stringPreferencesKey("transcription_endpoint")
+        val TRANSCRIPTION_MODEL = stringPreferencesKey("transcription_model")
+        val TTS_PROVIDER = stringPreferencesKey("tts_provider")
+        val EDGE_VOICE = stringPreferencesKey("edge_voice")
+        val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
+        val ELEVENLABS_MODEL = stringPreferencesKey("elevenlabs_model")
+        val SPEAK_INLINE_VOICE = booleanPreferencesKey("speak_inline_voice")
+        val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
+        val PROXY_URL = stringPreferencesKey("proxy_url")
+        val ACTIVE_MODEL = stringPreferencesKey("active_model")
+        val GROQ_OSS_20B_DEFAULT_MIGRATED = booleanPreferencesKey("groq_oss_20b_default_migrated")
+        val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
+        val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        val PHONE_CONTROL = booleanPreferencesKey("phone_control_enabled")
+        val AUTO_EXECUTE = booleanPreferencesKey("auto_execute_actions")
+        val YOUTUBE_AUTO_PLAY = booleanPreferencesKey("youtube_auto_play")
+        val VOICE_AUTO_EXECUTE = booleanPreferencesKey("voice_auto_execute")
+        val ALLOW_AI_ACTIONS = booleanPreferencesKey("allow_ai_phone_actions")
+        val MULTI_STEP_AGENT = booleanPreferencesKey("multi_step_agent")
+        val PHONE_AGENT_STEPS = intPreferencesKey("phone_agent_max_steps")
+        val FLOATING_PET = booleanPreferencesKey("floating_pet_enabled")
+        val REET_PERSONA = booleanPreferencesKey("reet_persona_enabled")
+        val AUTO_SAVE_MEMORIES = booleanPreferencesKey("auto_save_memories")
+        val REET_BACKSTORY_SEEDED = booleanPreferencesKey("reet_backstory_seeded")
+        val CLOUD_SYNC = booleanPreferencesKey("cloud_sync_enabled")
+        val FIREBASE_PROJECT_ID = stringPreferencesKey("firebase_project_id")
+        val FIREBASE_APP_ID = stringPreferencesKey("firebase_app_id")
+        val FIREBASE_DB_URL = stringPreferencesKey("firebase_db_url")
+        val FIREBASE_USER_EMAIL = stringPreferencesKey("firebase_user_email")
+        val FIREBASE_USER_ID = stringPreferencesKey("firebase_user_id")
+        val LAST_CLOUD_SYNC_AT = longPreferencesKey("last_cloud_sync_at")
+    }
+}

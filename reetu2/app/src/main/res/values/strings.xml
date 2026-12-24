@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reetu2.0</string>
+    <string name="tagline">Ask anything. Create anything.</string>
+    <string name="greeting">What can I help you with?</string>
+    <string name="accessibility_cd_send">Send message</string>
+    <string name="accessibility_cd_stop">Stop generating</string>
+    <string name="accessibility_cd_menu">Open navigation menu</string>
+    <string name="accessibility_cd_voice">Voice input</string>
+    <string name="accessibility_service_description">Allows Reetu2.0 to tap buttons, touch/scroll the screen, type into active input fields (including Gboard targets), and open/close apps when you command it.</string>
+    <string name="device_admin_description">Allows Reetu2.0 to lock your phone screen immediately when you ask it.</string>
+</resources>
