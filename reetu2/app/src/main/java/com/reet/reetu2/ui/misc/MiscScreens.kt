@@ -2,26 +2,28 @@ package com.reet.reetu2.ui.misc
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,156 +33,124 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.reet.reetu2.ui.components.SimpleTopBar
-
-// ---------------------------------------------------------------------------
-// Help center
-// ---------------------------------------------------------------------------
+import com.reet.reetu2.ui.components.TopBar
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
 
 private data class Faq(val question: String, val answer: String)
 
 private val faqs = listOf(
     Faq(
-        "How do I connect a model?",
-        "Free AI (No Key) is ready by default for instant chat. You can also open Settings → AI providers, " +
-            "pick OpenAI, Google Gemini, Anthropic, Groq or a custom endpoint, paste the base URL, the exact " +
-            "model id and your API key, then tap Test connection. Models appear in the picker at the top of the chat.",
+        "How do I connect an AI model?",
+        "Free AI (No Key) works out of the box, or open Settings → AI providers & models to configure Groq, OpenAI, Google Gemini, Anthropic, or a custom OpenAI-compatible endpoint.",
     ),
     Faq(
-        "Why does Reetu2.0 show a setup message instead of replying?",
-        "Reetu2.0 never simulates answers. If you disable Free AI without configuring another provider, or " +
-            "lack a search/image key for those features, the app explains what is missing instead of inventing a response.",
+        "How does Voice HUD work?",
+        "Tap the orb or mic button on the Home HUD to speak in Hinglish, Hindi, or English. Direct device commands (brightness, torch, open app, battery) run fast; complex questions go to your AI model.",
     ),
     Faq(
-        "Where are my API keys stored?",
-        "Keys are encrypted with an AES-GCM key held by the Android Keystore and excluded from backups. " +
-            "They are only sent to the provider base URL you configure, or to your proxy if you enable it.",
+        "Why do some phone controls need extra permissions?",
+        "Android restricts screen reading, tapping, brightness, DND, and overlays to user-granted permissions. Open Permissions Center anytime to view live status and grant only what you need.",
     ),
     Faq(
-        "Do my chats survive an app restart?",
-        "Yes. Conversations, messages, attachments and library entries are stored in a local SQLite " +
-            "database. Chats are grouped by Today, Yesterday, Previous 7 days and so on in the sidebar.",
+        "Where are my API keys and memories stored?",
+        "API keys are encrypted with AES-GCM in Android Keystore. Chats and memories stay in local SQLite on your device with allowBackup=false.",
+    ),
+    Faq(
+        "How do I use the floating orb or Quick Settings tile?",
+        "Enable Floating orb overlay in Settings (requires Display over other apps). You can also add the 'Reetu' tile in your Android Quick Settings shade to launch Voice HUD from any app.",
     ),
     Faq(
         "How do attachments work?",
-        "Images are sent to vision-capable models. PDF, DOCX, CSV, XLSX and text files have their text " +
-            "extracted locally and added to your message. Audio files are transcribed automatically when you " +
-            "configure Whisper or a transcription endpoint in Settings → Voice; otherwise an honest note is sent.",
-    ),
-    Faq(
-        "How do I export a conversation?",
-        "Open the ⋮ menu in the chat header for Share, Export as TXT or Export as PDF. Individual replies " +
-            "can be copied, shared or exported from the action row below the message.",
-    ),
-    Faq(
-        "Is there a subscription?",
-        "No. Built-in Free AI works with no API key (subject to upstream rate limits), or you can connect " +
-            "your own provider keys and pay that provider directly. Settings → Data controls tracks your " +
-            "local requests and token usage on this device.",
-    ),
-    Faq(
-        "Voice input does not work",
-        "Grant microphone permission, make sure the device has a speech recognition service, and check " +
-            "that network access is available. You can change the recognition language inside Voice mode.",
-    ),
-    Faq(
-        "How do I use my own backend?",
-        "Run the bundled proxy (see the repository's backend folder) with provider keys on the server, then " +
-            "enable Settings → Web & image → Use my backend proxy and enter its base URL and optional token.",
-    ),
-    Faq(
-        "How do Special Features, Phone Control, and Cloud Memory work?",
-        "Open Settings → Special Features to toggle hands-free Phone Control, enable Accessibility Service " +
-            "(screen touch, scrolling, app closing, and typing into active Gboard fields), activate Device Admin " +
-            "(instant screen lock), configure Reet companion memories, and connect Firebase or the backend proxy " +
-            "for permanent cloud sync.",
+        "In Chat, tap + to attach photos (for vision models), PDFs/DOCX/CSV/TXT (text extracted locally), or audio files (transcribed when Whisper is configured in Settings → Voice).",
     ),
 )
 
 @Composable
 fun HelpScreen(onBack: () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        SimpleTopBar(title = "Help center", onBack = onBack)
+    val type = LocalReetuTypography.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReetuColors.bg),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp),
+                .widthIn(max = ReetuSpacing.maxContentWidth),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Outlined.HelpOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(10.dp))
+            TopBar(title = "Help", onBack = onBack)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    "Quick answers and setup",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "Local voice commands, device controls, and chat history work on this device. AI replies use your selected provider.",
+                    style = type.bodySmall,
+                    color = ReetuColors.textSecondary,
+                    modifier = Modifier.padding(bottom = 4.dp),
                 )
+                faqs.forEach { faq ->
+                    FaqRow(faq)
+                }
+                Spacer(Modifier.height(ReetuSpacing.lg))
             }
-            Text(
-                "Chats, settings and the library work offline. Chat, web search and image generation need " +
-                    "the provider you configure.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-            )
-            faqs.forEach { faq ->
-                FaqRow(faq)
-            }
-            Spacer(Modifier.height(24.dp))
-            Text(
-                "Still stuck? Include your device model, Android version and the exact error text from the app " +
-                    "when you report a problem to the developer.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(30.dp))
         }
     }
 }
 
 @Composable
 private fun FaqRow(faq: Faq) {
+    val type = LocalReetuTypography.current
     var open by remember { mutableStateOf(false) }
     val rotation by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(ReetuRadius.md),
+        color = ReetuColors.surface1,
+        border = BorderStroke(1.dp, ReetuColors.hairline),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(ReetuRadius.md))
             .clickable { open = !open },
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(ReetuSpacing.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    faq.question,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
+                    text = faq.question,
+                    style = type.body,
+                    color = ReetuColors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
-                    Icons.Outlined.ExpandMore,
-                    contentDescription = null,
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = if (open) "Collapse" else "Expand",
                     modifier = Modifier
                         .size(20.dp)
                         .rotate(rotation),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = ReetuColors.textSecondary,
                 )
             }
             AnimatedVisibility(visible = open) {
                 Column {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        thickness = 1.dp,
+                        color = ReetuColors.hairline,
+                    )
                     Text(
-                        faq.answer,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = faq.answer,
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
                     )
                 }
             }

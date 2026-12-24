@@ -1,0 +1,390 @@
+package com.reet.reetu2.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.TranscriptionProviderType
+import com.reet.reetu2.core.TtsProviderType
+import com.reet.reetu2.ui.components.InlineBanner
+import com.reet.reetu2.ui.components.SectionHeader
+import com.reet.reetu2.ui.components.SettingToggleRow
+import com.reet.reetu2.ui.components.SettingsGroup
+import com.reet.reetu2.ui.components.StatusPill
+import com.reet.reetu2.ui.components.StatusTone
+import com.reet.reetu2.ui.components.TopBar
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
+import com.reet.reetu2.vm.SettingsUiState
+import com.reet.reetu2.vm.SettingsViewModel
+import com.reet.reetu2.voice.NeuralTtsUtils
+import com.reet.reetu2.voice.TtsPlayer
+
+private val speechLanguages = listOf(
+    "en-IN" to "English (India)",
+    "hi-IN" to "हिन्दी (India)",
+    "en-US" to "English (US)",
+    "en-GB" to "English (UK)",
+    "mr-IN" to "मराठी (India)",
+    "ta-IN" to "தமிழ் (India)",
+    "bn-IN" to "বাংলা (India)",
+)
+
+@Composable
+fun VoiceSettingsScreen(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val type = LocalReetuTypography.current
+    val settings = state.settings
+    val tts = remember { TtsPlayer(context) }
+
+    var speaking by remember { mutableStateOf(false) }
+    var transcriptionKey by remember { mutableStateOf("") }
+    var elevenLabsKey by remember { mutableStateOf("") }
+    val transcriptionMasked = remember(state.loaded, state.message) { viewModel.transcriptionKeyMasked() }
+    val elevenLabsMasked = remember(state.loaded, state.message) { viewModel.elevenLabsKeyMasked() }
+
+    DisposableEffect(Unit) {
+        tts.onSpeakingChanged = { speaking = it }
+        tts.onError = { err -> viewModel.notify(err) }
+        onDispose { tts.shutdown() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReetuColors.bg),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = ReetuSpacing.maxContentWidth),
+        ) {
+            TopBar(title = "Voice & speech", onBack = onBack)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(ReetuSpacing.sm),
+            ) {
+                state.message?.let { msg ->
+                    InlineBanner(
+                        message = msg,
+                        tone = StatusTone.ACCENT,
+                        onDismiss = viewModel::dismissMessage,
+                    )
+                }
+
+                SectionHeader("Voice output")
+                SettingsGroup {
+                    Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
+                        ReetuSelectionRow(
+                            label = "TTS engine",
+                            value = settings.ttsProvider.label,
+                            options = TtsProviderType.entries.map { it.name to it.label },
+                            onSelect = { name ->
+                                onUpdate { it.copy(ttsProvider = TtsProviderType.valueOf(name)) }
+                            },
+                        )
+                        if (settings.ttsProvider == TtsProviderType.EDGE_FREE) {
+                            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                            ReetuSelectionRow(
+                                label = "Voice",
+                                value = NeuralTtsUtils.edgeVoiceLabel(settings.edgeVoice),
+                                options = NeuralTtsUtils.EDGE_FEMALE_VOICES,
+                                onSelect = { picked -> onUpdate { it.copy(edgeVoice = picked) } },
+                            )
+                        }
+                    }
+
+                    if (settings.ttsProvider == TtsProviderType.ELEVENLABS) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ReetuSelectionRow(
+                                label = "Preset",
+                                value = NeuralTtsUtils.elevenLabsVoiceLabel(settings.elevenLabsVoiceId),
+                                options = NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES,
+                                onSelect = { id -> onUpdate { it.copy(elevenLabsVoiceId = id) } },
+                            )
+                            OutlinedTextField(
+                                value = settings.elevenLabsVoiceId,
+                                onValueChange = { value -> onUpdate { it.copy(elevenLabsVoiceId = value) } },
+                                label = { Text("Voice ID") },
+                                singleLine = true,
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.elevenLabsModel,
+                                onValueChange = { value -> onUpdate { it.copy(elevenLabsModel = value) } },
+                                label = { Text("Model id") },
+                                singleLine = true,
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = elevenLabsKey,
+                                onValueChange = { elevenLabsKey = it },
+                                label = { Text("ElevenLabs API key") },
+                                placeholder = {
+                                    Text(if (elevenLabsMasked.isNotBlank()) "Saved: $elevenLabsMasked" else "Paste xi-api-key")
+                                },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        if (elevenLabsKey.isNotBlank()) {
+                                            viewModel.setElevenLabsKey(elevenLabsKey)
+                                            elevenLabsKey = ""
+                                            viewModel.notify("ElevenLabs key saved.")
+                                        } else {
+                                            viewModel.notify("Enter your ElevenLabs API key first.")
+                                        }
+                                    },
+                                ) { Text("Save ElevenLabs key", color = ReetuColors.accent) }
+                                if (elevenLabsMasked.isNotBlank()) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+
+                    Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Speaking speed", style = type.body, color = ReetuColors.textPrimary)
+                            Text(
+                                "${String.format("%.2f", settings.voiceSpeed)}×",
+                                style = type.mono,
+                                color = ReetuColors.accent,
+                            )
+                        }
+                        Slider(
+                            value = settings.voiceSpeed,
+                            onValueChange = { value -> onUpdate { it.copy(voiceSpeed = value) } },
+                            valueRange = 0.6f..1.6f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ReetuColors.accent,
+                                activeTrackColor = ReetuColors.accent,
+                                inactiveTrackColor = ReetuColors.surface3,
+                            ),
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            onClick = {
+                                viewModel.testVoice(
+                                    tts,
+                                    "Namaste, main Reetu hoon. Aaj main aapki kya madad kar sakti hoon?",
+                                )
+                            },
+                        ) {
+                            Text("Test voice", color = ReetuColors.accent)
+                        }
+                        if (speaking) {
+                            TextButton(onClick = { tts.pauseOrStop() }) {
+                                Text("Stop", color = ReetuColors.danger)
+                            }
+                        }
+                    }
+                }
+
+                SectionHeader("Speech recognition & playback")
+                SettingsGroup {
+                    Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
+                        val langLabel = speechLanguages.firstOrNull { it.first == settings.speechLanguage }?.second
+                            ?: settings.speechLanguage
+                        ReetuSelectionRow(
+                            label = "Speech language",
+                            value = langLabel,
+                            options = speechLanguages,
+                            onSelect = { code -> onUpdate { it.copy(speechLanguage = code) } },
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Speak voice replies",
+                        subtitle = "Read outcomes aloud after voice commands",
+                        checked = settings.speakInlineVoiceReplies,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(speakInlineVoiceReplies = enabled) } },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Auto-play all replies",
+                        subtitle = "Speak every typed chat reply automatically",
+                        checked = settings.autoPlayResponses,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(autoPlayResponses = enabled) } },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Wake word ('Hey Reetu') · Beta",
+                        subtitle = "Off in P0: requires an offline keyword spotter not bundled yet. Use the Floating orb or Quick Settings tile.",
+                        checked = false,
+                        enabled = false,
+                        onCheckedChange = {},
+                    )
+                }
+
+                SectionHeader("Audio transcription (attachments)")
+                SettingsGroup {
+                    Column(
+                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ReetuSelectionRow(
+                            label = "Provider",
+                            value = settings.transcriptionProvider.label,
+                            options = TranscriptionProviderType.entries.map { it.name to it.label },
+                            onSelect = { name ->
+                                val picked = TranscriptionProviderType.valueOf(name)
+                                onUpdate {
+                                    val nextModel = when (picked) {
+                                        TranscriptionProviderType.GROQ ->
+                                            if (it.transcriptionModel.isBlank() || it.transcriptionModel == "whisper-1") {
+                                                "whisper-large-v3-turbo"
+                                            } else {
+                                                it.transcriptionModel
+                                            }
+                                        TranscriptionProviderType.OPENAI ->
+                                            if (it.transcriptionModel.isBlank() || it.transcriptionModel == "whisper-large-v3-turbo") {
+                                                "whisper-1"
+                                            } else {
+                                                it.transcriptionModel
+                                            }
+                                        else -> it.transcriptionModel
+                                    }
+                                    it.copy(transcriptionProvider = picked, transcriptionModel = nextModel)
+                                }
+                            },
+                        )
+                        OutlinedTextField(
+                            value = settings.transcriptionEndpoint,
+                            onValueChange = { value -> onUpdate { it.copy(transcriptionEndpoint = value) } },
+                            label = { Text("Endpoint URL") },
+                            placeholder = {
+                                Text(
+                                    when (settings.transcriptionProvider) {
+                                        TranscriptionProviderType.OPENAI -> "https://api.openai.com/v1/audio/transcriptions"
+                                        TranscriptionProviderType.GROQ -> "https://api.groq.com/openai/v1/audio/transcriptions"
+                                        else -> "https://your-endpoint.example/v1/audio/transcriptions"
+                                    },
+                                )
+                            },
+                            singleLine = true,
+                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = reetuTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = settings.transcriptionModel,
+                            onValueChange = { value -> onUpdate { it.copy(transcriptionModel = value) } },
+                            label = { Text("Model id") },
+                            singleLine = true,
+                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = reetuTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = transcriptionKey,
+                            onValueChange = { transcriptionKey = it },
+                            label = { Text("Transcription API key") },
+                            placeholder = {
+                                Text(
+                                    when {
+                                        transcriptionMasked.isNotBlank() -> "Saved: $transcriptionMasked"
+                                        settings.transcriptionProvider == TranscriptionProviderType.GROQ ->
+                                            "Optional (uses Groq key if set)"
+                                        else -> "Not set"
+                                    },
+                                )
+                            },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = reetuTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    if (transcriptionKey.isNotBlank()) {
+                                        viewModel.setTranscriptionKey(transcriptionKey)
+                                        transcriptionKey = ""
+                                        viewModel.notify("Transcription key saved.")
+                                    } else {
+                                        viewModel.notify("Enter a key first.")
+                                    }
+                                },
+                            ) { Text("Save key", color = ReetuColors.accent) }
+                            if (transcriptionMasked.isNotBlank()) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(ReetuSpacing.lg))
+            }
+        }
+    }
+}
