@@ -11,6 +11,8 @@ import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.delay
+import java.util.Locale
 
 class ReetAccessibilityService : AccessibilityService() {
 
@@ -211,6 +213,9 @@ class ReetAccessibilityService : AccessibilityService() {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                 ?: findEditableNode(root, depth = 0)
                 ?: return "No active text box / keyboard target found on screen."
+            if (focused.isPassword) {
+                return "Blocked: cannot type into password fields for security."
+            }
             focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -236,6 +241,170 @@ class ReetAccessibilityService : AccessibilityService() {
             } else {
                 "No Send button or IME action found on current screen."
             }
+        }
+
+        data class QuickTileAttempt(
+            val serviceEnabled: Boolean,
+            val tileFound: Boolean,
+            val tapped: Boolean,
+            val preStateOn: Boolean?,
+            val postStateOn: Boolean?,
+            val tileLabel: String = "",
+            val message: String = "",
+        )
+
+        /**
+         * Guided Quick Settings tile toggle: opens Quick Settings, finds tile by label,
+         * checks state, taps if needed, and reads back verified post-tap state.
+         */
+        suspend fun toggleQuickSettingsTile(
+            candidateLabels: List<String>,
+            desiredOn: Boolean? = null,
+        ): QuickTileAttempt {
+            val svc = instance ?: return QuickTileAttempt(
+                serviceEnabled = false,
+                tileFound = false,
+                tapped = false,
+                preStateOn = null,
+                postStateOn = null,
+                message = notEnabledMessage(),
+            )
+            val opened = svc.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            if (!opened) {
+                return QuickTileAttempt(
+                    serviceEnabled = true,
+                    tileFound = false,
+                    tapped = false,
+                    preStateOn = null,
+                    postStateOn = null,
+                    message = "Could not open Quick Settings shade.",
+                )
+            }
+            delay(650L)
+
+            var root = svc.rootInActiveWindow
+            var tile = root?.let { findQuickTileNode(it, candidateLabels) }
+            if (tile == null) {
+                delay(450L)
+                root = svc.rootInActiveWindow
+                tile = root?.let { findQuickTileNode(it, candidateLabels) }
+            }
+
+            if (tile == null) {
+                svc.performGlobalAction(GLOBAL_ACTION_BACK)
+                return QuickTileAttempt(
+                    serviceEnabled = true,
+                    tileFound = false,
+                    tapped = false,
+                    preStateOn = null,
+                    postStateOn = null,
+                    message = "Tile not found in Quick Settings.",
+                )
+            }
+
+            val label = (tile.text ?: tile.contentDescription)?.toString()?.trim().orEmpty()
+            val preState = readQuickTileStateOn(tile)
+            if (desiredOn != null && preState == desiredOn) {
+                svc.performGlobalAction(GLOBAL_ACTION_BACK)
+                return QuickTileAttempt(
+                    serviceEnabled = true,
+                    tileFound = true,
+                    tapped = false,
+                    preStateOn = preState,
+                    postStateOn = preState,
+                    tileLabel = label,
+                    message = "Already in requested state.",
+                )
+            }
+
+            val clickable = findClickableAncestor(tile)
+            var clicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            if (!clicked) {
+                val rect = Rect()
+                tile.getBoundsInScreen(rect)
+                if (!rect.isEmpty) {
+                    val path = Path().apply { moveTo(rect.exactCenterX().coerceAtLeast(1f), rect.exactCenterY().coerceAtLeast(1f)) }
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+                    clicked = svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+                }
+            }
+
+            if (!clicked) {
+                svc.performGlobalAction(GLOBAL_ACTION_BACK)
+                return QuickTileAttempt(
+                    serviceEnabled = true,
+                    tileFound = true,
+                    tapped = false,
+                    preStateOn = preState,
+                    postStateOn = preState,
+                    tileLabel = label,
+                    message = "Found tile '$label' but could not tap it.",
+                )
+            }
+
+            delay(650L)
+            val afterRoot = svc.rootInActiveWindow
+            val afterTile = afterRoot?.let { findQuickTileNode(it, candidateLabels) }
+            val postState = afterTile?.let(::readQuickTileStateOn)
+            val verifiedChanged = when {
+                desiredOn != null && postState != null -> postState == desiredOn
+                desiredOn == null && postState != null && preState != null -> postState != preState
+                else -> false
+            }
+            if (verifiedChanged) {
+                svc.performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+
+            return QuickTileAttempt(
+                serviceEnabled = true,
+                tileFound = true,
+                tapped = true,
+                preStateOn = preState,
+                postStateOn = postState,
+                tileLabel = label,
+                message = if (verifiedChanged) "Toggled '$label'." else "Tapped '$label', state unverified.",
+            )
+        }
+
+        private fun findQuickTileNode(
+            node: AccessibilityNodeInfo,
+            candidateLabels: List<String>,
+            depth: Int = 0,
+        ): AccessibilityNodeInfo? {
+            if (depth > 16 || node.isPassword) return null
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val matched = candidateLabels.any { query ->
+                text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)
+            }
+            if (matched) return node
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                val found = findQuickTileNode(child, candidateLabels, depth + 1)
+                if (found != null) return found
+            }
+            return null
+        }
+
+        private fun readQuickTileStateOn(node: AccessibilityNodeInfo): Boolean? {
+            val candidates = listOfNotNull(
+                node.stateDescription?.toString(),
+                node.contentDescription?.toString(),
+                node.text?.toString(),
+                node.parent?.stateDescription?.toString(),
+                node.parent?.contentDescription?.toString(),
+            )
+            for (raw in candidates) {
+                val lower = raw.lowercase(Locale.ROOT)
+                when {
+                    Regex("""\b(?:on|connected|enabled|active)\b""").containsMatchIn(lower) -> return true
+                    Regex("""\b(?:off|disconnected|disabled|inactive)\b""").containsMatchIn(lower) -> return false
+                }
+            }
+            if (node.isCheckable) return node.isChecked
+            val parent = node.parent
+            if (parent != null && parent.isCheckable) return parent.isChecked
+            return null
         }
 
         fun dismissRecentsCard(): String {
@@ -365,6 +534,21 @@ class ReetAccessibilityService : AccessibilityService() {
             depth: Int,
         ) {
             if (depth > 16 || out.size >= maxItems) return
+            if (node.isPassword) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (!rect.isEmpty) {
+                    out.add(
+                        IndexedNode(
+                            roleTag = "password",
+                            label = "[password hidden]",
+                            centerX = rect.exactCenterX(),
+                            centerY = rect.exactCenterY(),
+                        ),
+                    )
+                }
+                return
+            }
             val label = sequenceOf(
                 node.text?.toString(),
                 node.contentDescription?.toString(),
@@ -404,7 +588,7 @@ class ReetAccessibilityService : AccessibilityService() {
             query: String,
             depth: Int,
         ): AccessibilityNodeInfo? {
-            if (depth > 16) return null
+            if (depth > 16 || node.isPassword) return null
             val text = node.text?.toString().orEmpty()
             val desc = node.contentDescription?.toString().orEmpty()
             if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {

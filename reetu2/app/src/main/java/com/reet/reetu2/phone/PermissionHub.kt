@@ -1,6 +1,7 @@
 package com.reet.reetu2.phone
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -8,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.os.Process
@@ -33,6 +35,7 @@ data class PermissionSnapshot(
     val mediaGranted: Boolean = false,
     val locationGranted: Boolean = false,
     val activeInputMethodLabel: String = "",
+    val exactAlarmGranted: Boolean = false,
 ) {
     val allStates: List<Boolean>
         get() = listOf(
@@ -81,6 +84,12 @@ object PermissionHub {
             }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val alarmMgr = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val exactAlarm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { alarmMgr.canScheduleExactAlarms() }.getOrDefault(false)
+        } else {
+            true
+        }
 
         return PermissionSnapshot(
             accessibilityOn = ReetAccessibilityService.isEnabled() || isAccessibilitySettingOn(context),
@@ -101,6 +110,7 @@ object PermissionHub {
                 hasPermission(context, Manifest.permission.READ_MEDIA_AUDIO),
             locationGranted = hasPermission(context, Manifest.permission.ACCESS_FINE_LOCATION),
             activeInputMethodLabel = imeLabel,
+            exactAlarmGranted = exactAlarm,
         )
     }
 
@@ -194,6 +204,19 @@ object PermissionHub {
             context,
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
         )
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { launch(context, intent) }
+                .onFailure { openAppDetailsSettings(context) }
+        } else {
+            openAppDetailsSettings(context)
+        }
     }
 
     private fun launch(context: Context, intent: Intent) {
