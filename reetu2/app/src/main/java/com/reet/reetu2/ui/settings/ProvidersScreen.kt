@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -83,9 +82,6 @@ fun ProvidersScreen(
     val settings = state.settings
     val usableModels = remember(state.providers, settings) { state.usableModels() }
     val activeModel = ModelCatalog.resolveActive(usableModels, settings.activeModelKey)
-    val fallbackLabel = usableModels.firstOrNull { it.key == settings.fallbackModelKey }
-        ?.let { "${it.label} · ${it.providerLabel}" }
-        ?: "None"
 
     var showPresetKeys by rememberSaveable { mutableStateOf(false) }
     // Typed secrets stay in plain remember (not saved instance state).
@@ -144,7 +140,6 @@ fun ProvidersScreen(
                                 options = usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
                                 onSelect = { key -> viewModel.updateSettings { it.copy(activeModelKey = key) } },
                             )
-                            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                         } else {
                             Text(
                                 text = "No usable provider yet. Enable Free AI or add a key below so models appear in this picker.",
@@ -152,18 +147,11 @@ fun ProvidersScreen(
                                 color = ReetuColors.textMuted,
                                 modifier = Modifier.padding(vertical = 10.dp),
                             )
-                            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                         }
-                        ReetuSelectionRow(
-                            label = "Fallback model",
-                            value = fallbackLabel,
-                            options = listOf("" to "None") + usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
-                            onSelect = { key -> viewModel.updateSettings { it.copy(fallbackModelKey = key) } },
-                        )
                     }
                 }
                 Text(
-                    text = "Only enabled providers that are actually usable (Free AI, or providers with a saved/preset key) are listed. Fallback is used only when the primary model fails before emitting text.",
+                    text = "Only enabled providers that are actually usable (Free AI, or providers with a saved/preset key) are listed. If one fails before replying, Reetu automatically tries the next usable provider.",
                     style = type.meta,
                     color = ReetuColors.textMuted,
                     modifier = Modifier.padding(horizontal = ReetuSpacing.xxs),

@@ -24,18 +24,22 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.BuildConfig
-import com.reet.reetu2.ReetApp
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.ui.components.ConfirmSheet
 import com.reet.reetu2.ui.components.InlineBanner
@@ -51,9 +55,6 @@ import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.SettingsViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 fun AboutScreen(
@@ -63,14 +64,31 @@ fun AboutScreen(
     onOpenHelp: () -> Unit,
 ) {
     val context = LocalContext.current
-    val app = context.applicationContext as ReetApp
-    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val type = LocalReetuTypography.current
+    val state by settingsViewModel.state.collectAsStateWithLifecycle()
 
-    val perms = remember { PermissionHub.snapshot(context) }.coreSummary()
+    var perms by remember { mutableStateOf(PermissionHub.snapshot(context)) }
+    val permsSummary = perms.coreSummary()
     var legalDialog by remember { mutableStateOf<String?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
     var banner by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                perms = PermissionHub.snapshot(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(state.message) {
+        val msg = state.message ?: return@LaunchedEffect
+        banner = msg
+        settingsViewModel.dismissMessage()
+    }
 
     Box(
         modifier = Modifier
@@ -133,8 +151,28 @@ fun AboutScreen(
                 SettingsGroup {
                     SettingRow(
                         title = "Local-first storage",
-                        subtitle = "Chats and memories stay on this device. No account, no telemetry. API keys are encrypted in Android Keystore. allowBackup=false.",
+                        subtitle = "Chats, attachments, memories, notes, reminders, and settings stay on this device with allowBackup=false. No Reetu account, ads, or analytics SDKs.",
                         icon = Icons.Outlined.Lock,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "API keys",
+                        subtitle = "Encrypted with Android Keystore AES-GCM and excluded from backups.",
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Default Free AI",
+                        subtitle = "Without your own provider key, prompts are sent over the internet to a public third-party endpoint (currently text.pollinations.ai). Add your own provider key or configure a custom endpoint/proxy to use the provider you select.",
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Free Neural voice",
+                        subtitle = "Default Free Neural TTS sends reply text to a third-party Hugging Face Space. Switch Voice → Device Android TTS for offline speech.",
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Cloud memory sync",
+                        subtitle = "Off by default. If enabled, memories sync only to the Firebase project you configure.",
                     )
                 }
 
@@ -143,7 +181,7 @@ fun AboutScreen(
                     SettingRow(
                         title = "Permissions Center",
                         subtitle = "Accessibility, overlay, microphone, system settings",
-                        value = "${perms.readyCount}/${perms.totalCount} ready",
+                        value = "${permsSummary.readyCount}/${permsSummary.totalCount} ready",
                         icon = Icons.Outlined.Security,
                         showChevron = true,
                         onClick = onOpenPermissions,
@@ -187,7 +225,7 @@ fun AboutScreen(
                 SettingsGroup {
                     SettingRow(
                         title = "Reset local data",
-                        subtitle = "Delete all chats, memories, library items, and usage counters",
+                        subtitle = "Delete all chats, messages, projects, library items, memories, notes, reminders, and usage counters",
                         icon = Icons.Outlined.Delete,
                         onClick = { confirmReset = true },
                     )
@@ -224,9 +262,14 @@ fun AboutScreen(
                 Text(
                     when (kind) {
                         "Privacy" ->
-                            "Reetu2.0 stores chats, memories, attachments, and settings locally on this device. " +
-                                "Messages sent to AI providers go only to the endpoint you configure. " +
-                                "There are no accounts, ads, or analytics SDKs. API keys are encrypted in Android Keystore."
+                            "Reetu2.0 stores chats, attachments, memories, notes, reminders, and settings locally on this device, " +
+                                "and API keys are encrypted with AES-GCM in Android Keystore. Cloud memory sync is off by default; " +
+                                "if you enable it, memories sync only to the Firebase project you configure. " +
+                                "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
+                                "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
+                                "requests go to that provider or proxy you configured. The default Free Neural voice also sends reply text to a " +
+                                "third-party Hugging Face Space — switch to Device Android TTS for offline speech. " +
+                                "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->
                             "Built with AndroidX / Jetpack Compose (Apache 2.0), Kotlin Coroutines (Apache 2.0), " +
                                 "Coil (Apache 2.0), PDFBox-Android (Apache 2.0), and Android platform APIs."
@@ -248,20 +291,11 @@ fun AboutScreen(
     if (confirmReset) {
         ConfirmSheet(
             title = "Reset local data?",
-            detail = "This deletes all chats, saved memories, library items, and usage counters on this device. API keys stay encrypted in Keystore.",
+            detail = "This deletes all chats, messages, projects, library items, saved memories, notes, reminders, and usage counters on this device. Settings, provider configs, and API keys stay (keys encrypted in Android Keystore).",
             confirmLabel = "Reset",
             destructive = true,
             onDismiss = { confirmReset = false },
-            onConfirm = {
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        app.database.clearAllData()
-                        app.memoryRepository.clearAll()
-                    }
-                    settingsViewModel.load()
-                    banner = "Local chats, memories, and counters cleared."
-                }
-            },
+            onConfirm = { settingsViewModel.clearAllData() },
         )
     }
 }
