@@ -113,7 +113,10 @@ fun ChatScreen(
         inlineSpeech.onFinal = { spoken ->
             voicePartial = ""
             isVoiceListening = false
-            viewModel.sendVoiceCommand(spoken)
+            inlineSpeech.stop()
+            if (!state.isStreaming) {
+                viewModel.sendVoiceCommand(spoken)
+            }
         }
         inlineSpeech.onError = { err ->
             isVoiceListening = false
@@ -131,7 +134,7 @@ fun ChatScreen(
             voicePartial = ""
             inlineSpeech.start(state.speechLanguage)
         } else {
-            viewModel.notify("Microphone permission is needed for voice input.")
+            viewModel.notify("Microphone permission off hai — Permissions Center me allow karein ya yahan type karein.")
         }
     }
 

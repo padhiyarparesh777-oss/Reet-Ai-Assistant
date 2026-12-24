@@ -1,6 +1,7 @@
 package com.reet.reetu2.ui.hud
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -58,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -125,7 +125,9 @@ fun VoiceHudScreen(
     var partialTranscript by remember { mutableStateOf("") }
     var lastCommand by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var speechUnavailable by remember { mutableStateOf(false) }
     var permissionBlockerMessage by remember { mutableStateOf<String?>(null) }
+    var micDeniedNeedsSettings by remember { mutableStateOf(false) }
     var showRecentReply by remember { mutableStateOf(false) }
 
     var localActing by remember { mutableStateOf(false) }
@@ -137,6 +139,7 @@ fun VoiceHudScreen(
     var handledStopBusSeq by remember { mutableIntStateOf(stopBusSeq) }
 
     val latestSettings by rememberUpdatedState(settings)
+    val latestChatState by rememberUpdatedState(chatState)
 
     fun isRingerSilent(): Boolean {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
@@ -145,8 +148,11 @@ fun VoiceHudScreen(
 
     fun refreshPermissions() {
         perms = PermissionHub.snapshot(context)
-        if (perms.micGranted && permissionBlockerMessage?.contains("Microphone", ignoreCase = true) == true) {
-            permissionBlockerMessage = null
+        if (perms.micGranted) {
+            micDeniedNeedsSettings = false
+            if (permissionBlockerMessage?.contains("Microphone", ignoreCase = true) == true) {
+                permissionBlockerMessage = null
+            }
         }
         if (perms.accessibilityOn && permissionBlockerMessage?.contains("Accessibility", ignoreCase = true) == true) {
             permissionBlockerMessage = null
@@ -170,12 +176,13 @@ fun VoiceHudScreen(
 
     fun dispatchCommand(rawText: String) {
         val clean = rawText.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() || latestChatState.isStreaming) return
         errorMessage = null
+        speechUnavailable = false
         permissionBlockerMessage = null
         lastCommand = clean
         showRecentReply = true
-        baselineMessageId = chatState.messages.lastOrNull()?.id ?: 0L
+        baselineMessageId = latestChatState.messages.lastOrNull()?.id ?: 0L
 
         val direct = PhoneActionProtocol.matchDirectCommand(clean)
         if (direct != null) {
@@ -188,11 +195,16 @@ fun VoiceHudScreen(
 
     fun startSpeechNow() {
         if (!speech.isAvailable()) {
-            errorMessage = "Speech recognition is not available on this device."
+            listening = false
+            rmsLevel = 0f
+            localActing = false
+            speechUnavailable = true
+            errorMessage = SpeechInput.UNAVAILABLE_MESSAGE
             return
         }
         chatViewModel.stopSpeaking()
         errorMessage = null
+        speechUnavailable = false
         permissionBlockerMessage = null
         partialTranscript = ""
         speech.start(latestSettings.speechLanguage)
@@ -203,9 +215,18 @@ fun VoiceHudScreen(
     ) { granted ->
         refreshPermissions()
         if (granted) {
+            micDeniedNeedsSettings = false
             startSpeechNow()
         } else {
-            permissionBlockerMessage = "Microphone permission chahiye sunne ke liye."
+            val activity = context as? Activity
+            val canAskAgain = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+            micDeniedNeedsSettings = !canAskAgain
+            permissionBlockerMessage = if (micDeniedNeedsSettings) {
+                "Microphone permission blocked hai — Permissions Center ya App Info me allow karein."
+            } else {
+                "Microphone permission chahiye sunne ke liye."
+            }
         }
     }
 
@@ -216,6 +237,9 @@ fun VoiceHudScreen(
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
             startSpeechNow()
+        } else if (micDeniedNeedsSettings) {
+            permissionBlockerMessage = "Microphone permission blocked hai — Permissions Center me allow karein."
+            onOpenPermissions()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -231,6 +255,7 @@ fun VoiceHudScreen(
         speech.onFinal = { finalText ->
             partialTranscript = ""
             listening = false
+            rmsLevel = 0f
             speech.stop()
             dispatchCommand(finalText)
         }
@@ -238,7 +263,9 @@ fun VoiceHudScreen(
             listening = false
             rmsLevel = 0f
             partialTranscript = ""
+            localActing = false
             errorMessage = err
+            speechUnavailable = err == SpeechInput.UNAVAILABLE_MESSAGE
             if (err.contains("permission", ignoreCase = true)) {
                 permissionBlockerMessage = "Microphone permission missing hai — Permissions Center kholen."
             }
@@ -265,6 +292,9 @@ fun VoiceHudScreen(
         if (stopBusSeq > handledStopBusSeq) {
             handledStopBusSeq = stopBusSeq
             speech.stop()
+            listening = false
+            rmsLevel = 0f
+            partialTranscript = ""
             chatViewModel.stopSpeaking()
             chatViewModel.stop()
             localActing = false
@@ -349,12 +379,20 @@ fun VoiceHudScreen(
             OrbState.IDLE -> beginListeningOrRequestMic()
             OrbState.LISTENING -> {
                 speech.stop()
+                listening = false
+                rmsLevel = 0f
                 partialTranscript = ""
+                localActing = false
+                errorMessage = null
             }
-            OrbState.SPEAKING -> chatViewModel.stopSpeaking()
+            OrbState.SPEAKING -> {
+                chatViewModel.stopSpeaking()
+                errorMessage = null
+            }
             OrbState.THINKING, OrbState.ACTING -> {
                 chatViewModel.stop()
                 localActing = false
+                errorMessage = null
             }
         }
     }
@@ -487,7 +525,21 @@ fun VoiceHudScreen(
                 InlineBanner(
                     message = errorMessage.orEmpty(),
                     tone = StatusTone.DANGER,
-                    onDismiss = { errorMessage = null },
+                    actionLabel = if (speechUnavailable) "Open Chat" else null,
+                    onAction = if (speechUnavailable) {
+                        {
+                            speech.stop()
+                            errorMessage = null
+                            speechUnavailable = false
+                            onOpenChat()
+                        }
+                    } else {
+                        null
+                    },
+                    onDismiss = {
+                        errorMessage = null
+                        speechUnavailable = false
+                    },
                     modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
                 )
             } else if (chatState.banner != null) {

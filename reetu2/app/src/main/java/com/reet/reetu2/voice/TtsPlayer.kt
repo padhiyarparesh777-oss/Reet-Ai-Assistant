@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Unified voice playback for Reetu2.0:
- * - Free Neural Female Hindi+English voice (Swara / Neerja via Edge-TTS Gradio)
+ * - Free Neural Hindi+English voice (Swara / Neerja via Edge-TTS Gradio; falls back to Device TTS on failure)
  * - ElevenLabs Multilingual v2 female voices (with user API key)
  * - Offline Android TextToSpeech fallback
  */
@@ -34,7 +34,10 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
     private val engine: TextToSpeech = TextToSpeech(appContext, this)
     private val utteranceSeq = AtomicInteger(0)
 
+    @Volatile
     private var ready = false
+    @Volatile
+    private var initFailed = false
     private var pendingDeviceSpeak: Triple<String, Float, String>? = null
     private var synthesisJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
@@ -44,8 +47,21 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
     var onError: ((String) -> Unit)? = null
 
     override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
+        if (status != TextToSpeech.SUCCESS) {
+            ready = false
+            initFailed = true
+            val hadPending = pendingDeviceSpeak != null
+            pendingDeviceSpeak = null
+            if (hadPending) {
+                mainHandler.post {
+                    onSpeakingChanged?.invoke(false)
+                    onError?.invoke("Device text-to-speech engine is unavailable.")
+                }
+            }
+            return
+        }
         ready = true
+        initFailed = false
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 mainHandler.post { onSpeakingChanged?.invoke(true) }
@@ -57,6 +73,14 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                mainHandler.post { onSpeakingChanged?.invoke(false) }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                mainHandler.post { onSpeakingChanged?.invoke(false) }
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
                 mainHandler.post { onSpeakingChanged?.invoke(false) }
             }
         })
@@ -76,6 +100,7 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
             return
         }
 
+        val allowDeviceFallback = settings.ttsProvider == TtsProviderType.EDGE_FREE
         synthesisJob = scope.launch {
             onSpeakingChanged?.invoke(true)
             val result = runCatching {
@@ -83,14 +108,22 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
             }
             result.fold(
                 onSuccess = { mp3File ->
-                    playMp3File(mp3File, settings.voiceSpeed)
+                    playMp3File(
+                        file = mp3File,
+                        speed = settings.voiceSpeed,
+                        onFallbackToDevice = if (allowDeviceFallback) {
+                            { speakDeviceQueued(clean, settings.voiceSpeed, settings.speechLanguage) }
+                        } else {
+                            null
+                        },
+                    )
                 },
                 onFailure = { error ->
                     if (error is CancellationException) {
                         onSpeakingChanged?.invoke(false)
                         return@fold
                     }
-                    if (settings.ttsProvider == TtsProviderType.ELEVENLABS) {
+                    if (!allowDeviceFallback) {
                         onSpeakingChanged?.invoke(false)
                         onError?.invoke(error.message ?: "ElevenLabs synthesis failed.")
                     } else {
@@ -122,6 +155,7 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
     }
 
     private fun stopPlaybackOnly() {
+        pendingDeviceSpeak = null
         synthesisJob?.cancel()
         synthesisJob = null
         runCatching { engine.stop() }
@@ -136,7 +170,11 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
         currentAudioFile = null
     }
 
-    private fun playMp3File(file: File, speed: Float) {
+    private fun playMp3File(
+        file: File,
+        speed: Float,
+        onFallbackToDevice: (() -> Unit)? = null,
+    ) {
         releaseMediaPlayer()
         currentAudioFile = file
         runCatching {
@@ -161,8 +199,12 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
                 }
                 setOnErrorListener { _, _, _ ->
                     releaseMediaPlayer()
-                    onSpeakingChanged?.invoke(false)
-                    onError?.invoke("Audio playback failed.")
+                    if (onFallbackToDevice != null) {
+                        onFallbackToDevice()
+                    } else {
+                        onSpeakingChanged?.invoke(false)
+                        onError?.invoke("Audio playback failed.")
+                    }
                     true
                 }
                 prepareAsync()
@@ -170,40 +212,57 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
             mediaPlayer = player
         }.onFailure { err ->
             releaseMediaPlayer()
-            onSpeakingChanged?.invoke(false)
-            onError?.invoke("Could not play audio: ${err.message ?: "error"}")
+            if (onFallbackToDevice != null) {
+                onFallbackToDevice()
+            } else {
+                onSpeakingChanged?.invoke(false)
+                onError?.invoke("Could not play audio: ${err.message ?: "error"}")
+            }
         }
     }
 
     private fun speakDeviceQueued(text: String, speed: Float, languageTag: String) {
+        if (initFailed) {
+            onSpeakingChanged?.invoke(false)
+            onError?.invoke("Device text-to-speech engine is unavailable.")
+            return
+        }
         if (!ready) {
             pendingDeviceSpeak = Triple(text, speed, languageTag)
+            onSpeakingChanged?.invoke(true)
             return
         }
         speakDevice(text, speed, languageTag)
     }
 
     private fun speakDevice(text: String, speed: Float, languageTag: String) {
-        val locale = runCatching { Locale.forLanguageTag(languageTag) }.getOrElse { Locale.forLanguageTag("hi-IN") }
-        val availability = runCatching { engine.setLanguage(locale) }.getOrNull()
-        if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale.forLanguageTag("hi-IN"))
-        }
-        // Prefer an installed Indian female voice if the local TTS engine exposes one.
         runCatching {
-            val femaleCandidate = engine.voices?.firstOrNull { v ->
-                val name = v.name.lowercase(Locale.ROOT)
-                (v.locale.language == "hi" || v.locale.country == "IN") &&
-                    (name.contains("female") || name.contains("swara") || name.contains("neerja") || name.contains("-in-x-hia") || name.contains("-in-x-end"))
+            val locale = runCatching { Locale.forLanguageTag(languageTag) }.getOrElse { Locale.forLanguageTag("hi-IN") }
+            val availability = runCatching { engine.setLanguage(locale) }.getOrNull()
+            if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(Locale.forLanguageTag("hi-IN"))
             }
-            if (femaleCandidate != null) engine.voice = femaleCandidate
-        }
-        engine.setSpeechRate(speed.coerceIn(0.6f, 1.6f))
-        val id = "reetu_${utteranceSeq.incrementAndGet()}"
-        val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
-        if (res == TextToSpeech.ERROR) {
+            // Prefer an installed Indian female voice if the local TTS engine exposes one.
+            runCatching {
+                val femaleCandidate = engine.voices?.firstOrNull { v ->
+                    val name = v.name.lowercase(Locale.ROOT)
+                    (v.locale.language == "hi" || v.locale.country == "IN") &&
+                        (name.contains("female") || name.contains("swara") || name.contains("neerja") || name.contains("-in-x-hia") || name.contains("-in-x-end"))
+                }
+                if (femaleCandidate != null) engine.voice = femaleCandidate
+            }
+            engine.setSpeechRate(speed.coerceIn(0.6f, 1.6f))
+            val id = "reetu_${utteranceSeq.incrementAndGet()}"
+            val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            if (res == TextToSpeech.ERROR) {
+                onSpeakingChanged?.invoke(false)
+                onError?.invoke("Could not start speech playback.")
+            } else {
+                onSpeakingChanged?.invoke(true)
+            }
+        }.onFailure {
             onSpeakingChanged?.invoke(false)
-            onError?.invoke("Could not start speech playback.")
+            onError?.invoke("Device speech playback failed.")
         }
     }
 }

@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,8 +22,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -45,8 +49,10 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,6 +92,9 @@ fun PermissionsScreen(
 
     var perms by remember { mutableStateOf(PermissionHub.snapshot(context)) }
     var showGrantAll by remember { mutableStateOf(false) }
+    var showSideloadGuide by remember(perms.accessibilityOn, perms.overlayGranted, perms.batteryUnrestricted) {
+        mutableStateOf(!perms.accessibilityOn || !perms.overlayGranted || !perms.batteryUnrestricted)
+    }
     var showOptional by remember { mutableStateOf(false) }
     var banner by remember { mutableStateOf<String?>(null) }
 
@@ -108,7 +117,7 @@ fun PermissionsScreen(
     ) { granted ->
         refresh()
         if (!granted) {
-            banner = "Permission denied. You can also allow it from App Info if Android stopped prompting."
+            banner = "Permission denied. App Info → Permissions me jakar allow kar sakte hain."
         }
     }
 
@@ -227,12 +236,24 @@ fun PermissionsScreen(
                     }
                 }
 
+                SideloadOnboardingCard(
+                    expanded = showSideloadGuide,
+                    needsAttention = !perms.accessibilityOn || !perms.overlayGranted || !perms.batteryUnrestricted,
+                    onToggle = { showSideloadGuide = !showSideloadGuide },
+                    onOpenAppInfo = { PermissionHub.openAppDetailsSettings(context) },
+                    onOpenAccessibility = { PermissionHub.openAccessibilitySettings(context) },
+                    onOpenBattery = { PermissionHub.openBatteryOptimizationSettings(context) },
+                    onOpenOverlay = { PermissionHub.openOverlaySettings(context) },
+                )
+
                 SectionHeader("P0 Essentials")
                 PermissionSectionCard {
                     PermissionRow(
                         title = "Accessibility Service",
                         purpose = "Screen padhna, tap, scroll aur text type karne ke liye.",
-                        hint = "Settings me 'Reetu2.0 Phone Assistant' choose karke ON karein.",
+                        hint = "Restricted setting (Android 13+): Agar toggle grey ho, pehle App Info → ⋮ → Allow restricted settings karein. Phir Settings → Accessibility → Downloaded apps → Reetu2.0 → ON (aur ColorOS Recents me Lock karein).",
+                        secondaryActionLabel = "Open App Info",
+                        onSecondaryAction = { PermissionHub.openAppDetailsSettings(context) },
                         granted = perms.accessibilityOn,
                         icon = Icons.Outlined.TouchApp,
                         actionLabel = "Open",
@@ -242,7 +263,7 @@ fun PermissionsScreen(
                     PermissionRow(
                         title = "Display over other apps",
                         purpose = "Floating Reetu orb ko dusre apps ke upar dikhane ke liye.",
-                        hint = "Overlay list me Reetu2.0 allow karein.",
+                        hint = "Display over other apps → Reetu2.0 → ON.",
                         granted = perms.overlayGranted,
                         icon = Icons.Outlined.Layers,
                         actionLabel = "Allow",
@@ -299,7 +320,9 @@ fun PermissionsScreen(
                     PermissionRow(
                         title = "Battery unrestricted",
                         purpose = "ColorOS background me voice aur floating orb band na kare.",
-                        hint = "ColorOS: Battery settings me 'Allow background activity' ON karein.",
+                        hint = "ColorOS: App Info → Battery usage me Allow auto-launch, Allow background activity, Battery → Unrestricted ON karein, aur Recents me Reetu Lock karein.",
+                        secondaryActionLabel = "Open App Info",
+                        onSecondaryAction = { PermissionHub.openAppDetailsSettings(context) },
                         granted = perms.batteryUnrestricted,
                         icon = Icons.Outlined.BatteryFull,
                         actionLabel = "Allow",
@@ -501,6 +524,7 @@ fun PermissionsScreen(
         GrantAllSheet(
             snapshot = perms,
             onRequestRuntimeBatch = { requestMissingRuntimeBatch() },
+            onOpenAppInfo = { PermissionHub.openAppDetailsSettings(context) },
             onOpenAccessibility = { PermissionHub.openAccessibilitySettings(context) },
             onOpenOverlay = { PermissionHub.openOverlaySettings(context) },
             onOpenBattery = { PermissionHub.openBatteryOptimizationSettings(context) },
@@ -511,5 +535,135 @@ fun PermissionsScreen(
             },
             onDismiss = { showGrantAll = false },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SideloadOnboardingCard(
+    expanded: Boolean,
+    needsAttention: Boolean,
+    onToggle: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onOpenAccessibility: () -> Unit,
+    onOpenBattery: () -> Unit,
+    onOpenOverlay: () -> Unit,
+) {
+    val type = LocalReetuTypography.current
+    Surface(
+        shape = RoundedCornerShape(ReetuRadius.md),
+        color = ReetuColors.surface1,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (needsAttention) ReetuColors.warning.copy(alpha = 0.45f) else ReetuColors.hairline,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = ReetuSpacing.md, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (needsAttention) ReetuColors.warning else ReetuColors.success),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Sideload setup · Zaroori steps (Realme / ColorOS)",
+                        style = type.body.copy(color = ReetuColors.textPrimary),
+                    )
+                    Text(
+                        text = if (expanded) {
+                            "Restricted settings unlock, Accessibility, Battery & Overlay"
+                        } else {
+                            "Tap to view ColorOS / Android 13+ sideload steps"
+                        },
+                        style = type.meta,
+                        color = ReetuColors.textSecondary,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Collapse sideload setup" else "Expand sideload setup",
+                    tint = ReetuColors.textSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = ReetuSpacing.md, end = ReetuSpacing.md, bottom = ReetuSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+
+                    OnboardingStepBlock(
+                        title = "1. Restricted settings (Android 13+)",
+                        detail = "Agar Accessibility toggle greyed / 'Restricted setting' dikhe: App Info → ⋮ (top-right) → Allow restricted settings karein, phir wapas aayein.",
+                        buttonLabel = "Open App Info",
+                        onClick = onOpenAppInfo,
+                    )
+
+                    OnboardingStepBlock(
+                        title = "2. Accessibility ON karein",
+                        detail = "Settings → Accessibility → Downloaded apps → Reetu2.0 → ON.",
+                        buttonLabel = "Open Accessibility",
+                        onClick = onOpenAccessibility,
+                    )
+
+                    OnboardingStepBlock(
+                        title = "3. ColorOS reliability (background kill rokein)",
+                        detail = "Allow auto-launch, Allow background activity, Battery → Unrestricted ON karein, aur Recents me Reetu card Lock (padlock) karein.",
+                        buttonLabel = "Battery settings",
+                        onClick = onOpenBattery,
+                    )
+
+                    OnboardingStepBlock(
+                        title = "4. Floating orb overlay",
+                        detail = "Display over other apps → Reetu2.0 → ON.",
+                        buttonLabel = "Open Overlay",
+                        onClick = onOpenOverlay,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingStepBlock(
+    title: String,
+    detail: String,
+    buttonLabel: String,
+    onClick: () -> Unit,
+) {
+    val type = LocalReetuTypography.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = title,
+            style = type.label.copy(color = ReetuColors.textPrimary),
+        )
+        Text(
+            text = detail,
+            style = type.bodySmall,
+            color = ReetuColors.textSecondary,
+        )
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(ReetuRadius.sm),
+            border = BorderStroke(1.dp, ReetuColors.accent.copy(alpha = 0.55f)),
+            modifier = Modifier.sizeIn(minHeight = 38.dp),
+        ) {
+            Text(text = buttonLabel, style = type.label, color = ReetuColors.accent)
+        }
     }
 }

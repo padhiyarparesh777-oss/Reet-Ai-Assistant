@@ -3,6 +3,8 @@ package com.reet.reetu2.ui.permissions
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +18,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,13 +45,16 @@ data class GuidedPermissionStep(
     val actionLabel: String,
     val granted: Boolean,
     val launch: () -> Unit,
+    val secondaryLabel: String? = null,
+    val secondaryLaunch: (() -> Unit)? = null,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GrantAllSheet(
     snapshot: PermissionSnapshot,
     onRequestRuntimeBatch: () -> Unit,
+    onOpenAppInfo: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
     onOpenBattery: () -> Unit,
@@ -82,29 +88,33 @@ fun GrantAllSheet(
         GuidedPermissionStep(
             id = "accessibility",
             title = "Accessibility Service",
-            why = "Screen padhne, button tap karne, scroll aur type karne ke liye zaroori hai.",
-            hint = "Settings → Accessibility → Downloaded apps → 'Reetu2.0 Phone Assistant' ON karein.",
+            why = "Screen padhne, tap, scroll aur type karne ke liye zaroori hai.",
+            hint = "Sideloaded APK: Agar toggle grey / 'Restricted setting' ho to pehle App Info → ⋮ (top-right) → Allow restricted settings karein. Phir Settings → Accessibility → Downloaded apps → Reetu2.0 → ON karein.",
             actionLabel = "Open Accessibility",
             granted = snapshot.accessibilityOn,
             launch = onOpenAccessibility,
+            secondaryLabel = "Open App Info",
+            secondaryLaunch = onOpenAppInfo,
         ),
         GuidedPermissionStep(
             id = "overlay",
             title = "Display over other apps",
             why = "Floating voice orb ko dusre apps ke upar dikhane ke liye.",
-            hint = "List me Reetu2.0 chunein aur 'Allow display over other apps' ON karein.",
+            hint = "Display over other apps → Reetu2.0 → ON karein.",
             actionLabel = "Open Overlay",
             granted = snapshot.overlayGranted,
             launch = onOpenOverlay,
         ),
         GuidedPermissionStep(
             id = "battery",
-            title = "Battery unrestricted",
-            why = "Background me voice aur floating orb ko ColorOS band na kare.",
-            hint = "ColorOS / Realme: 'Allow background activity' / 'Don't optimize' chunein.",
+            title = "Battery & ColorOS reliability",
+            why = "ColorOS background me voice aur Accessibility band na kare.",
+            hint = "Allow auto-launch, Allow background activity, Battery → Unrestricted ON karein, aur Recents me Reetu card Lock (padlock) karein.",
             actionLabel = "Open Battery",
             granted = snapshot.batteryUnrestricted,
             launch = onOpenBattery,
+            secondaryLabel = "Open App Info",
+            secondaryLaunch = onOpenAppInfo,
         ),
         GuidedPermissionStep(
             id = "write_settings",
@@ -245,16 +255,30 @@ fun GrantAllSheet(
 
                     Spacer(Modifier.height(ReetuSpacing.lg))
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(ReetuSpacing.sm, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(ReetuSpacing.xs, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(ReetuSpacing.xs),
                     ) {
                         TextButton(
                             onClick = { skippedIds = skippedIds + currentStep.id },
                             modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
                         ) {
                             Text("Skip", style = type.label, color = ReetuColors.textSecondary)
+                        }
+                        if (!currentStep.secondaryLabel.isNullOrBlank() && currentStep.secondaryLaunch != null) {
+                            OutlinedButton(
+                                onClick = currentStep.secondaryLaunch,
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                border = BorderStroke(1.dp, ReetuColors.hairline),
+                                modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                            ) {
+                                Text(
+                                    text = currentStep.secondaryLabel,
+                                    style = type.label,
+                                    color = ReetuColors.textPrimary,
+                                )
+                            }
                         }
                         Button(
                             onClick = currentStep.launch,

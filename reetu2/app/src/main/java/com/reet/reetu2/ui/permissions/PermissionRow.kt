@@ -54,6 +54,8 @@ fun PermissionRow(
     modifier: Modifier = Modifier,
     isEssential: Boolean = true,
     hint: String? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     grantedActionLabel: String = "Open system settings",
     onGrantedAction: (() -> Unit)? = onAction,
 ) {
@@ -153,6 +155,18 @@ fun PermissionRow(
                         style = type.meta,
                         color = ReetuColors.textMuted,
                     )
+                }
+                if (!granted && !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+                    TextButton(
+                        onClick = onSecondaryAction,
+                        modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                    ) {
+                        Text(
+                            text = secondaryActionLabel,
+                            style = type.label,
+                            color = ReetuColors.accent,
+                        )
+                    }
                 }
                 if (granted && onGrantedAction != null) {
                     TextButton(
