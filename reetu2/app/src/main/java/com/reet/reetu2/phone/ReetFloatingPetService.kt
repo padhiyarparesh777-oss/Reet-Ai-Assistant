@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -47,6 +48,7 @@ import com.reet.reetu2.R
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.ui.hud.OrbCaptionBus
+import com.reet.reetu2.ui.hud.OrbCaptionPolicy
 import com.reet.reetu2.ui.hud.OrbCaptionState
 import com.reet.reetu2.ui.hud.OrbState
 import com.reet.reetu2.ui.hud.ReetuOrbStateBus
@@ -56,6 +58,7 @@ import com.reet.reetu2.vm.ChatViewModel
 import com.reet.reetu2.voice.SpeechInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -69,7 +72,8 @@ import kotlin.math.abs
 /**
  * Floating Reetu orb overlay running inside a foreground service over other apps.
  *
- * Tap starts voice listening; long-press opens a compact 3-item menu (Talk / Open Reetu / Hide).
+ * Tap starts in-place background voice listening when possible (otherwise opens Reetu's voice HUD);
+ * long-press opens a compact 3-item menu (Talk / Open Reetu / Hide).
  * While Reetu is in the background the service also:
  *  - listens for voice commands (restarting Android's one-shot recognizer with backoff),
  *  - mirrors live microphone text + streamed/final replies in a touch-through caption card,
@@ -95,10 +99,20 @@ class ReetFloatingPetService : Service() {
 
     private var backgroundLoopsStarted = false
     private var settingsLoaded = false
+    @Volatile
     private var stopping = false
+
+    @Volatile
+    private var latestStartId = 0
+
+    @Volatile
+    private var startGeneration = 0
+    private var hideJob: Job? = null
+    private var openFallbackToken = 0
     private var lastSettings: AppSettings = AppSettings()
     private var headlessState: ChatUiState = ChatUiState()
     private var previousHeadlessSpeaking = false
+    private var previousHeadlessSpeechPending = false
     private var headlessSpeech: SpeechInput? = null
     private var headlessListening = false
     private var headlessTranscribing = false
@@ -146,6 +160,7 @@ class ReetFloatingPetService : Service() {
                 else -> isScreenInteractive()
             }
             if (!screenInteractive) stopHeadlessListening()
+            updateOrbAnimations()
             publishHeadlessOrbState()
             refreshCaptionOverlay()
         }
@@ -154,58 +169,77 @@ class ReetFloatingPetService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
+        startGeneration++
         when (intent?.action) {
             ACTION_STOP -> {
                 // Notification actions are delivered via getForegroundService(), so satisfy the
-                // startForeground contract only when this process wasn't already foreground.
+                // startForeground contract even when tearing down immediately.
                 if (!foregroundStarted) {
                     ensureForegroundNotification(ReetuOrbStateBus.state.value)
                 }
-                hideAndStop()
+                hideAndStop(startId)
                 return START_NOT_STICKY
             }
             ACTION_STOP_ACTIVE -> {
-                ReetuOrbStateBus.requestStop()
+                if (!foregroundStarted) {
+                    ensureForegroundNotification(ReetuOrbStateBus.state.value)
+                }
+                cancelHideForRestart()
+                stopActiveTurn()
                 if (!Settings.canDrawOverlays(this)) {
+                    stopForegroundAndSelf(startId)
+                    return START_NOT_STICKY
+                }
+                return startOverlayOrStop(startId)
+            }
+            else -> {
+                cancelHideForRestart()
+                if (!Settings.canDrawOverlays(this)) {
+                    // Still honour the startForegroundService() contract before stopping.
                     if (!foregroundStarted) {
                         ensureForegroundNotification(ReetuOrbStateBus.state.value)
                     }
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    foregroundStarted = false
-                    stopSelf()
+                    stopForegroundAndSelf(startId)
                     return START_NOT_STICKY
                 }
-                return startOverlayOrStop()
-            }
-            else -> {
-                if (!Settings.canDrawOverlays(this)) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    foregroundStarted = false
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                return startOverlayOrStop()
+                return startOverlayOrStop(startId)
             }
         }
     }
 
-    private fun startOverlayOrStop(): Int {
+    private fun stopForegroundAndSelf(startId: Int) {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        foregroundStarted = false
+        stopSelfResult(startId)
+    }
+
+    private fun cancelHideForRestart() {
+        hideJob?.cancel()
+        hideJob = null
+        val wasStopping = stopping
+        stopping = false
+        if (FloatingOrbLifecyclePolicy.shouldRestoreOverlayOnRestart(wasStopping, rootLayout != null)) {
+            rootLayout?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun startOverlayOrStop(startId: Int = latestStartId): Int {
         if (!ensureForegroundNotification(ReetuOrbStateBus.state.value)) {
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            foregroundStarted = false
-            stopSelf()
+            stopForegroundAndSelf(startId)
             return START_NOT_STICKY
         }
         if (rootLayout == null) {
             val attached = runCatching { attachOrbOverlay() }.isSuccess && rootLayout != null
             if (attached) observeOrbState()
+        } else {
+            rootLayout?.visibility = View.VISIBLE
         }
         if (rootLayout == null) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            foregroundStarted = false
-            stopSelf()
+            stopForegroundAndSelf(startId)
             return START_NOT_STICKY
         }
+        updateOrbAnimations()
         startBackgroundEngine()
         return START_STICKY
     }
@@ -229,28 +263,53 @@ class ReetFloatingPetService : Service() {
         }
     }
 
-    private fun hideAndStop() {
+    private fun hideAndStop(startId: Int = latestStartId) {
         if (stopping) return
         stopping = true
+        val hideGeneration = startGeneration
         foregroundStarted = false
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        hideJob?.cancel()
+        hideJob = serviceScope.launch {
+            withContext(Dispatchers.IO) {
+                val stillCurrent = {
+                    FloatingOrbLifecyclePolicy.isHideStillCurrent(
+                        hideGeneration = hideGeneration,
+                        currentGeneration = startGeneration,
+                        hideStartId = startId,
+                        latestStartId = latestStartId,
+                    )
+                }
+                if (!stillCurrent()) return@withContext
+                runCatching {
+                    val repo = (application as ReetApp).settingsRepository
+                    val cur = repo.current()
+                    if (cur.floatingPetEnabled && stillCurrent()) {
+                        repo.save(cur.copy(floatingPetEnabled = false))
+                    }
+                }
+            }
+            // A newer ACTION_START arrived while the settings write was in flight:
+            // do not kill the freshly restarted overlay.
+            if (FloatingOrbLifecyclePolicy.isHideStillCurrent(
+                    hideGeneration = hideGeneration,
+                    currentGeneration = startGeneration,
+                    hideStartId = startId,
+                    latestStartId = latestStartId,
+                )
+            ) {
+                stopSelfResult(startId)
+            }
+        }
         stopHeadlessListening()
+        headlessAwaitingReply = false
         runCatching { headlessVm?.stopSpeaking() }
         runCatching { headlessVm?.stop() }
         OrbCaptionBus.clear()
         rootLayout?.visibility = View.GONE
         captionRoot?.visibility = View.GONE
         captionVisible = false
-        serviceScope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val repo = (application as ReetApp).settingsRepository
-                    val cur = repo.current()
-                    if (cur.floatingPetEnabled) repo.save(cur.copy(floatingPetEnabled = false))
-                }
-            }
-            stopSelf()
-        }
+        orbView?.stopAnimations()
     }
 
     private fun currentScreenBounds(wm: WindowManager): Rect {
@@ -262,6 +321,7 @@ class ReetFloatingPetService : Service() {
         serviceScope.launch {
             ReetuOrbStateBus.state.collect { state ->
                 orbView?.setOrbState(state)
+                updateOrbAnimations()
                 refreshNotification(state)
             }
         }
@@ -269,6 +329,10 @@ class ReetFloatingPetService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        startGeneration++
+        hideJob?.cancel()
+        hideJob = null
+        openFallbackToken++
         serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         cancelStartWatchdog()
@@ -312,6 +376,109 @@ class ReetFloatingPetService : Service() {
     private fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+
+    /** On Android 14+ background microphone use requires an accepted microphone FGS type. */
+    private fun isMicForegroundTypeReady(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || micForegroundTypeEnabled
+
+    private fun updateOrbAnimations() {
+        val powerSave = (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.isPowerSaveMode ?: false
+        val idle = ReetuOrbStateBus.state.value == OrbState.IDLE &&
+            (ReetForegroundBus.isForeground.value || !headlessListening)
+        val enabled = lastSettings.animations &&
+            screenInteractive &&
+            !isDeviceLocked() &&
+            !(powerSave && idle)
+        orbView?.setAnimationsEnabled(enabled)
+        orbView?.refreshAnimationGate()
+    }
+
+    private fun isAudioBusy(ownSessionActive: Boolean): Boolean {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        if (audioManager.mode != AudioManager.MODE_NORMAL) return true
+        val sources = runCatching {
+            audioManager.activeRecordingConfigurations.map { it.clientAudioSource }
+        }.getOrDefault(emptyList())
+        return BackgroundListeningPolicy.recordingConflicts(
+            clientSources = sources,
+            ownSessionActive = ownSessionActive,
+        )
+    }
+
+    private fun stopActiveTurn() {
+        val foreground = ReetForegroundBus.isForeground.value
+        stopHeadlessListening()
+        headlessAwaitingReply = false
+        listenNotBeforeElapsed = 0L
+        consecutiveSpeechErrors = 0
+        runCatching { headlessVm?.stop() }
+        runCatching { headlessVm?.stopSpeaking() }
+        OrbCaptionBus.publishStatus("Ruk gaya.")
+        if (foreground) {
+            ReetuOrbStateBus.requestStop()
+        } else {
+            publishHeadlessOrbState(force = true)
+        }
+        refreshCaptionOverlay()
+    }
+
+    /**
+     * Orb tap: background tap starts/restarts an in-place one-shot listen (interrupting
+     * TTS or an in-flight turn); when Reetu is already on screen it opens the voice HUD.
+     */
+    private fun onOrbTapped() {
+        if (ReetForegroundBus.isForeground.value) {
+            openMain(openVoice = true)
+            return
+        }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (headlessListening && !headlessTranscribing && !headlessStartPending) {
+            return
+        }
+        val canTryBackgroundMic = hasMicPermission() &&
+            isMicForegroundTypeReady() &&
+            screenInteractive &&
+            !isDeviceLocked()
+        if (!canTryBackgroundMic) {
+            if (!hasMicPermission() || !isMicForegroundTypeReady()) {
+                // The OS will not grant background microphone use; open the voice HUD.
+                openMain(openVoice = true)
+            } else {
+                OrbCaptionBus.publishStatus(
+                    if (isDeviceLocked()) "Screen unlock karke orb tap karein."
+                    else "Abhi call ya recording chal rahi hai — baad me bolein.",
+                )
+                lastCaptionVisibleElapsed = nowElapsed
+                refreshCaptionOverlay()
+            }
+            return
+        }
+        if (isAudioBusy(ownSessionActive = true)) {
+            OrbCaptionBus.publishStatus("Abhi call ya recording chal rahi hai — baad me bolein.")
+            lastCaptionVisibleElapsed = nowElapsed
+            refreshCaptionOverlay()
+            return
+        }
+        stopHeadlessListening()
+        headlessAwaitingReply = false
+        runCatching { headlessVm?.stop() }
+        listenNotBeforeElapsed = 0L
+        consecutiveSpeechErrors = 0
+        maybeEvaluateBackgroundListening(
+            nowElapsed = nowElapsed,
+            ignoreCooldown = true,
+            interrupting = true,
+        )
+        if (headlessStartPending || headlessListening) {
+            OrbCaptionBus.publishStatus("Sun rahi hoon…")
+            lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
+            refreshCaptionOverlay()
+        } else {
+            // Recognizer unavailable / gate blocked: fall back to opening Reetu's voice HUD.
+            openMain(openVoice = true)
+        }
+    }
 
     private fun ensureForegroundNotification(state: OrbState): Boolean {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -477,6 +644,10 @@ class ReetFloatingPetService : Service() {
         registerScreenReceiver()
 
         val vm = headlessViewModel()
+        val startForeground = ReetForegroundBus.isForeground.value
+        vm.orbCaptionPublishingEnabled = !startForeground
+        vm.ttsPlaybackAllowed = !startForeground
+        updateOrbAnimations()
         val initialCaption = OrbCaptionBus.state.value
         lastCaptionSeqSeen = initialCaption.seq
         val captionAge = (System.currentTimeMillis() - initialCaption.updatedAtMs).coerceAtLeast(0L)
@@ -498,6 +669,7 @@ class ReetFloatingPetService : Service() {
                 if (ReetForegroundBus.isForeground.value) {
                     maybeUpgradeForegroundMic()
                 }
+                updateOrbAnimations()
                 publishHeadlessOrbState()
             }
         }
@@ -505,15 +677,18 @@ class ReetFloatingPetService : Service() {
         serviceScope.launch {
             vm.state.collect { state ->
                 val wasSpeaking = previousHeadlessSpeaking
+                val wasSpeechPending = previousHeadlessSpeechPending
                 previousHeadlessSpeaking = state.speaking
+                previousHeadlessSpeechPending = state.speechPending
                 headlessState = state
                 if (state.isStreaming || state.requestInFlight || state.pendingConfirmation != null) {
                     headlessAwaitingReply = false
                 }
-                if (state.speaking && !wasSpeaking) {
+                val speakingNow = state.speaking || state.speechPending
+                if (speakingNow && !(wasSpeaking || wasSpeechPending)) {
                     stopHeadlessListening()
                 }
-                if (state.speaking && ReetForegroundBus.isForeground.value) {
+                if (speakingNow && ReetForegroundBus.isForeground.value) {
                     // The Compose HUD owns spoken output while Reetu is on screen.
                     runCatching { vm.stopSpeaking() }
                 }
@@ -532,11 +707,31 @@ class ReetFloatingPetService : Service() {
             ReetForegroundBus.isForeground.collect { foreground ->
                 if (foreground) {
                     stopHeadlessListening()
-                    runCatching { headlessVm?.stopSpeaking() }
+                    headlessAwaitingReply = false
+                    runCatching {
+                        headlessVm?.let { vm ->
+                            vm.orbCaptionPublishingEnabled = false
+                            vm.ttsPlaybackAllowed = false
+                            // Cancel any in-flight headless stream + TTS so it cannot
+                            // speak or overwrite captions over the foreground app.
+                            vm.stop()
+                        }
+                    }
+                    OrbCaptionBus.clear()
+                    runCatching {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        nm.cancel(FALLBACK_OPEN_NOTIFICATION_ID)
+                    }
                     maybeUpgradeForegroundMic()
                     // The HUD publishes its own orb state while MainActivity is started.
                     lastOrbPublished = null
                 } else {
+                    runCatching {
+                        headlessVm?.let { vm ->
+                            vm.orbCaptionPublishingEnabled = true
+                            vm.ttsPlaybackAllowed = true
+                        }
+                    }
                     lastOrbPublished = null
                     listenNotBeforeElapsed = maxOf(
                         listenNotBeforeElapsed,
@@ -544,6 +739,7 @@ class ReetFloatingPetService : Service() {
                     )
                     publishHeadlessOrbState(force = true)
                 }
+                updateOrbAnimations()
                 refreshCaptionOverlay()
             }
         }
@@ -573,19 +769,37 @@ class ReetFloatingPetService : Service() {
                 ) {
                     headlessAwaitingReply = false
                 }
-                if (ReetForegroundBus.isForeground.value) {
+                val foreground = ReetForegroundBus.isForeground.value
+                val locked = isDeviceLocked()
+                if (foreground) {
                     maybeUpgradeForegroundMic()
                 }
+                updateOrbAnimations()
                 maybeRunProactiveCheckin(nowWall)
                 maybeEvaluateBackgroundListening(nowElapsed)
-                val caption = OrbCaptionBus.state.value
-                val orbActive = if (ReetForegroundBus.isForeground.value) {
-                    ReetuOrbStateBus.state.value != OrbState.IDLE
-                } else {
-                    computeHeadlessOrbState() != OrbState.IDLE
+                var caption = OrbCaptionBus.state.value
+                if (locked && !caption.isEmpty) {
+                    OrbCaptionBus.clear()
+                    caption = OrbCaptionBus.state.value
                 }
-                if (!caption.isEmpty && (caption.streaming || orbActive)) {
-                    lastCaptionVisibleElapsed = nowElapsed
+                if (!caption.isEmpty && !foreground) {
+                    val keepsAlive = OrbCaptionPolicy.keepsAlive(
+                        caption = caption,
+                        orbState = computeHeadlessOrbState(),
+                        transcribing = headlessTranscribing,
+                        awaitingReply = headlessAwaitingReply || headlessState.requestInFlight,
+                    )
+                    if (keepsAlive) {
+                        lastCaptionVisibleElapsed = nowElapsed
+                    } else if (OrbCaptionPolicy.isExpired(
+                            caption = caption,
+                            nowElapsedMs = nowElapsed,
+                            lastVisibleElapsedMs = lastCaptionVisibleElapsed,
+                            keepsAlive = keepsAlive,
+                        )
+                    ) {
+                        OrbCaptionBus.clear()
+                    }
                 }
                 refreshCaptionOverlay()
                 delay(SERVICE_TICK_MS)
@@ -766,39 +980,56 @@ class ReetFloatingPetService : Service() {
         else -> 8_000L
     }
 
-    private fun maybeEvaluateBackgroundListening(nowElapsed: Long) {
-        if (stopping || !settingsLoaded) return
-        val settings = lastSettings
-        val locked = isDeviceLocked()
+    private fun maybeEvaluateBackgroundListening(
+        nowElapsed: Long,
+        ignoreCooldown: Boolean = false,
+        interrupting: Boolean = false,
+    ) {
         val activeOrPending = headlessListening || headlessTranscribing || headlessStartPending
-        val hardBlocked = ReetForegroundBus.isForeground.value ||
-            !screenInteractive ||
-            locked ||
-            !hasMicPermission() ||
-            !settings.floatingPetEnabled ||
-            !settings.backgroundListeningEnabled ||
-            headlessState.speaking ||
-            headlessState.speechPending ||
-            headlessState.isStreaming ||
-            headlessState.requestInFlight ||
-            headlessAwaitingReply
-        if (hardBlocked) {
-            if (activeOrPending) stopHeadlessListening()
-            return
+        val settings = lastSettings
+        val action = BackgroundListeningPolicy.decide(
+            stopping = stopping,
+            settingsLoaded = settingsLoaded,
+            foreground = ReetForegroundBus.isForeground.value,
+            screenInteractive = screenInteractive,
+            deviceLocked = isDeviceLocked(),
+            hasMicPermission = hasMicPermission(),
+            micForegroundTypeReady = isMicForegroundTypeReady(),
+            floatingPetEnabled = settings.floatingPetEnabled,
+            backgroundListeningEnabled = settings.backgroundListeningEnabled,
+            speaking = headlessState.speaking,
+            speechPending = headlessState.speechPending,
+            streaming = headlessState.isStreaming,
+            requestInFlight = headlessState.requestInFlight,
+            awaitingReply = headlessAwaitingReply,
+            activeOrPending = activeOrPending,
+            nowElapsed = nowElapsed,
+            notBeforeElapsed = listenNotBeforeElapsed,
+            audioBusy = isAudioBusy(activeOrPending || interrupting),
+            ignoreCooldown = ignoreCooldown,
+            interrupting = interrupting,
+        )
+        when (action) {
+            BackgroundListeningAction.IGNORE, BackgroundListeningAction.WAIT -> return
+            BackgroundListeningAction.PAUSE -> {
+                if (activeOrPending) stopHeadlessListening()
+                return
+            }
+            BackgroundListeningAction.START -> {
+                if (activeOrPending) stopHeadlessListening()
+                val speech = ensureHeadlessSpeech()
+                if (!speech.isAvailable()) {
+                    listenNotBeforeElapsed = nowElapsed + 15_000L
+                    return
+                }
+                headlessTranscribing = false
+                headlessStartPending = true
+                headlessListening = false
+                scheduleStartWatchdog()
+                publishHeadlessOrbState()
+                speech.start(settings.speechLanguage)
+            }
         }
-        if (activeOrPending) return
-        if (nowElapsed < listenNotBeforeElapsed) return
-        val speech = ensureHeadlessSpeech()
-        if (!speech.isAvailable()) {
-            listenNotBeforeElapsed = nowElapsed + 15_000L
-            return
-        }
-        headlessTranscribing = false
-        headlessStartPending = true
-        headlessListening = false
-        scheduleStartWatchdog()
-        publishHeadlessOrbState()
-        speech.start(settings.speechLanguage)
     }
 
     private suspend fun maybeRunProactiveCheckin(nowWallMs: Long) {
@@ -946,10 +1177,23 @@ class ReetFloatingPetService : Service() {
 
     private fun shouldShowCaption(): Boolean {
         if (stopping) return false
+        // The overlay caption is background-only; foreground HUD/Screens own their UI.
+        if (ReetForegroundBus.isForeground.value) return false
+        if (isDeviceLocked() || !screenInteractive) return false
         val caption = OrbCaptionBus.state.value
         if (caption.isEmpty) return false
-        if (ReetForegroundBus.isForeground.value && ReetForegroundBus.hudVisible.value) return false
-        return SystemClock.elapsedRealtime() - lastCaptionVisibleElapsed < CAPTION_IDLE_HIDE_MS
+        val keepsAlive = OrbCaptionPolicy.keepsAlive(
+            caption = caption,
+            orbState = computeHeadlessOrbState(),
+            transcribing = headlessTranscribing,
+            awaitingReply = headlessAwaitingReply || headlessState.requestInFlight,
+        )
+        return OrbCaptionPolicy.shouldShow(
+            caption = caption,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            lastVisibleElapsedMs = lastCaptionVisibleElapsed,
+            keepsAlive = keepsAlive,
+        )
     }
 
     private fun refreshCaptionOverlay() {
@@ -1037,7 +1281,7 @@ class ReetFloatingPetService : Service() {
         menu.addView(
             makeMenuRow(label = "Talk", textColorHex = "#FFFFC83D", fillHex = "#FF2A2110") {
                 setMenuExpanded(false)
-                openMain(openVoice = true)
+                onOrbTapped()
             },
         )
         menu.addView(
@@ -1103,7 +1347,7 @@ class ReetFloatingPetService : Service() {
                         if (menu.visibility == View.VISIBLE) {
                             setMenuExpanded(false)
                         } else {
-                            openMain(openVoice = true)
+                            onOrbTapped()
                         }
                     }
                     true
@@ -1224,36 +1468,56 @@ class ReetFloatingPetService : Service() {
             if (openVoice) putExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        runCatching {
-            startActivity(intent)
-        }.onFailure {
-            runCatching {
-                val pi = PendingIntent.getActivity(
-                    this,
-                    if (openVoice) 505 else 506,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Reetu Voice Orb",
-                    NotificationManager.IMPORTANCE_LOW,
-                )
-                manager.createNotificationChannel(channel)
-                val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.ic_stat_reet)
-                    .setContentTitle(if (openVoice) "Tap to talk to Reetu" else "Tap to open Reetu")
-                    .setContentText("Background launch was blocked by system settings.")
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setAutoCancel(true)
-                    .setContentIntent(pi)
-                    .build()
-                manager.notify(FALLBACK_OPEN_NOTIFICATION_ID, fallback)
-            }
+        val token = ++openFallbackToken
+        val launched = runCatching { startActivity(intent) }.isSuccess
+        if (!launched) {
+            postOpenFallbackNotification(intent, openVoice)
             runCatching {
                 Toast.makeText(this, "Tap the Reetu notification to open.", Toast.LENGTH_SHORT).show()
             }
+            return
+        }
+        if (ReetForegroundBus.isForeground.value) return
+        // Android/ColorOS can silently drop background activity launches without throwing.
+        // If MainActivity did not come to foreground shortly after, surface a tappable fallback.
+        mainHandler.postDelayed({
+            if (token == openFallbackToken && !ReetForegroundBus.isForeground.value) {
+                postOpenFallbackNotification(intent, openVoice)
+                runCatching {
+                    Toast.makeText(
+                        this,
+                        "System ne background open roka — notification se kholen (ColorOS: background pop-up allow karein).",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }, OPEN_FALLBACK_CHECK_MS)
+    }
+
+    private fun postOpenFallbackNotification(intent: Intent, openVoice: Boolean) {
+        runCatching {
+            val pi = PendingIntent.getActivity(
+                this,
+                if (openVoice) 505 else 506,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Reetu Voice Orb",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            manager.createNotificationChannel(channel)
+            val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_reet)
+                .setContentTitle(if (openVoice) "Tap to talk to Reetu" else "Tap to open Reetu")
+                .setContentText("Background open blocked. Tap here, or allow background pop-up / auto-launch in system settings.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            manager.notify(FALLBACK_OPEN_NOTIFICATION_ID, fallback)
         }
     }
 
@@ -1266,7 +1530,7 @@ class ReetFloatingPetService : Service() {
         private const val FALLBACK_OPEN_NOTIFICATION_ID = 4109
 
         private const val SERVICE_TICK_MS = 350L
-        private const val CAPTION_IDLE_HIDE_MS = 10_000L
+        private const val OPEN_FALLBACK_CHECK_MS = 1_500L
         private const val CHECKIN_NOTIFICATION_MS = 15_000L
         private const val AWAITING_REPLY_TIMEOUT_MS = 3_000L
         private const val START_WATCHDOG_MS = 6_000L

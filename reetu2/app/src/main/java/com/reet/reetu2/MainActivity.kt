@@ -65,6 +65,7 @@ import com.reet.reetu2.ui.about.AboutScreen
 import com.reet.reetu2.ui.chat.ChatScreen
 import com.reet.reetu2.ui.components.ReetuMark
 import com.reet.reetu2.ui.explore.ExploreScreen
+import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.ui.hud.ReetuOrbStateBus
 import com.reet.reetu2.ui.hud.VoiceHudScreen
 import com.reet.reetu2.ui.hud.reduceOrbState
@@ -225,7 +226,10 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
         val previous = lastBiometricLock
         lastBiometricLock = settings.biometricLock
         if (settings.biometricLock) {
-            if (previous == null) locked = true
+            if (previous == null) {
+                locked = true
+                OrbCaptionBus.clear()
+            }
         } else {
             locked = false
             lockError = null
@@ -275,14 +279,10 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                 if (settings.biometricLock && !changingConfigurations) {
                     locked = true
                     lockError = null
+                    OrbCaptionBus.clear()
                 }
-                if (!changingConfigurations &&
-                    settings.floatingPetEnabled &&
-                    Settings.canDrawOverlays(context)
-                ) {
-                    // Bring the orb overlay on top and resume background listening as the app leaves.
-                    ReetFloatingPetService.start(context)
-                }
+                // The overlay service is already started on ON_RESUME / settings enable; do not
+                // call startForegroundService from ON_STOP where Android 12+ may block it.
             }
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (settings.biometricLock && locked && lockError != null) {

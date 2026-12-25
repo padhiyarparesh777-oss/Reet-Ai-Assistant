@@ -436,7 +436,7 @@ private fun SettingsRoot(
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
                         title = "Floating orb overlay",
-                        subtitle = "56dp orb over other apps · tap to talk, long-press for menu",
+                        subtitle = "56dp orb over other apps · tap to talk in place, long-press for menu",
                         checked = settings.floatingPetEnabled,
                         onCheckedChange = onToggleFloatingOrb,
                         icon = Icons.Outlined.Layers,

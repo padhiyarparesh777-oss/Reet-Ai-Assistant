@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,8 +28,6 @@ import androidx.compose.ui.unit.sp
 import com.reet.reetu2.ui.theme.ReetuColors
 import kotlinx.coroutines.delay
 
-private const val CAPTION_IDLE_HIDE_MS = 10_000L
-
 /**
  * Transient Obsidian Gold caption card for the HUD: live spoken text (gold),
  * streamed/final reply (white) and a muted status line. It never stays on
@@ -41,26 +40,48 @@ fun OrbCaptionCard(
     active: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val idleHideMs = OrbCaptionPolicy.IDLE_HIDE_MS
     var visible by remember { mutableStateOf(false) }
     var lastActiveWallMs by remember { mutableLongStateOf(0L) }
+    var lastShownSeq by remember { mutableIntStateOf(-1) }
 
     LaunchedEffect(caption.seq, caption.updatedAtMs, caption.isEmpty, active) {
         if (caption.isEmpty) {
             visible = false
             lastActiveWallMs = 0L
+            lastShownSeq = -1
             return@LaunchedEffect
         }
+        val now = System.currentTimeMillis()
+        val isNewCaption = lastShownSeq != caption.seq
+        if (!active && isNewCaption) {
+            // Fresh composition (navigation/rotation): never resurrect a caption that
+            // already outlived its idle window just because the card was recreated.
+            val remaining = OrbCaptionPolicy.remainingMs(caption, now, keepsAlive = false, idleHideMs = idleHideMs)
+            if (remaining <= 0L) {
+                visible = false
+                lastActiveWallMs = 0L
+                if (OrbCaptionBus.state.value.seq == caption.seq) OrbCaptionBus.clear()
+                return@LaunchedEffect
+            }
+            lastActiveWallMs = now - (idleHideMs - remaining)
+        } else {
+            if (isNewCaption || active) lastActiveWallMs = now
+        }
+        lastShownSeq = caption.seq
         visible = true
-        lastActiveWallMs = System.currentTimeMillis()
         val shownSeq = caption.seq
         while (true) {
             if (active) lastActiveWallMs = System.currentTimeMillis()
             val idleFor = (System.currentTimeMillis() - lastActiveWallMs).coerceAtLeast(0L)
-            if (!active && idleFor >= CAPTION_IDLE_HIDE_MS) break
-            val waitMs = if (active) 500L else (CAPTION_IDLE_HIDE_MS - idleFor).coerceAtLeast(150L)
+            if (!active && idleFor >= idleHideMs) break
+            val waitMs = if (active) 500L else (idleHideMs - idleFor).coerceAtLeast(150L)
             delay(waitMs)
         }
-        if (caption.seq == shownSeq) visible = false
+        if (caption.seq == shownSeq) {
+            visible = false
+            if (OrbCaptionBus.state.value.seq == shownSeq) OrbCaptionBus.clear()
+        }
     }
 
     if (!visible || caption.isEmpty) return

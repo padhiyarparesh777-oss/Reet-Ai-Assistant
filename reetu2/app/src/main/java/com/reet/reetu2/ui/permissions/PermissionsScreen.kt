@@ -358,7 +358,7 @@ fun PermissionsScreen(
                     PermissionRow(
                         title = "Display over other apps",
                         purpose = "Floating Reetu orb ko dusre apps ke upar dikhane ke liye.",
-                        hint = "Display over other apps → Reetu2.0 → ON.",
+                        hint = "Display over other apps → Reetu2.0 → ON. ColorOS/Realme: Settings → Apps → Reetu2.0 → Battery me Allow background activity / Allow auto-launch ON karein aur 'Display pop-up windows while running in background' allow karein (warna orb tap par app background se nahi khulega).",
                         granted = perms.overlayGranted,
                         icon = Icons.Outlined.Layers,
                         actionLabel = "Allow",
@@ -425,7 +425,7 @@ fun PermissionsScreen(
                     PermissionRow(
                         title = "Battery unrestricted",
                         purpose = "ColorOS background me voice aur floating orb band na kare.",
-                        hint = "ColorOS: App Info → Battery usage me Allow auto-launch, Allow background activity, Battery → Unrestricted ON karein, aur Recents me Reetu Lock karein.",
+                        hint = "ColorOS/Realme: App Info → Battery usage me Allow auto-launch, Allow background activity, aur Allow background pop-up/Display pop-up windows while running in background ON karein; Battery → Unrestricted ON karein aur Recents me Reetu Lock karein.",
                         secondaryActionLabel = "Open App Info",
                         onSecondaryAction = {
                             openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }

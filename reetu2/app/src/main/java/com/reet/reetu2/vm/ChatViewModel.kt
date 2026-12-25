@@ -43,6 +43,7 @@ import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.phone.ReetAccessibilityService
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.util.FileIngest
+import com.reet.reetu2.voice.SpeechRequestGate
 import com.reet.reetu2.util.Notifier
 import com.reet.reetu2.util.ShareUtils
 import com.reet.reetu2.voice.TtsPlayer
@@ -104,7 +105,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val requestGuard = RequestSessionGuard()
     private var streamingJob: Job? = null
+    private var speechJob: Job? = null
+    private val speechGate = SpeechRequestGate()
     private var settings: AppSettings = AppSettings()
+
+    /** Headless background VM turns these off while the foreground HUD owns voice/captions. */
+    var orbCaptionPublishingEnabled: Boolean = true
+    var ttsPlaybackAllowed: Boolean = true
 
     private var ttsPlayer: TtsPlayer? = null
 
@@ -121,7 +128,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { current ->
                 current.copy(banner = message, speechPending = false)
             }
-            OrbCaptionBus.publishStatus(message)
+            publishCaptionStatus(message)
         }
     }.also { ttsPlayer = it }
 
@@ -606,7 +613,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (shouldSpeakOutput(settings, pending.speakAfter)) {
                 speakText("Theek hai, cancel kar diya.", settings)
             }
-            OrbCaptionBus.publishReply("Theek hai, cancel kar diya.", streaming = false)
+            publishCaptionReply("Theek hai, cancel kar diya.", streaming = false)
         }
     }
 
@@ -629,7 +636,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isEmpty() && attachments.isEmpty()) return
 
         stopSpeaking()
-        if (voiceText != null) OrbCaptionBus.beginTurn(text)
+        if (voiceText != null) beginCaptionTurn(text)
 
         if (attachments.any { it.kind == AttachmentKind.IMAGE } &&
             snapshot.activeModel?.supportsImages == false
@@ -749,9 +756,33 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun ensureActiveConversation(seedTitle: String, currentSettings: AppSettings): Long {
-        val snapshot = _state.value
+        var snapshot = _state.value
         val existingId = snapshot.activeConversationId
-        if (existingId != null) return existingId
+        if (existingId != null) {
+            val exists = withContext(Dispatchers.IO) {
+                runCatching { app.chatRepository.conversation(existingId) }.getOrNull() != null
+            }
+            if (exists) return existingId
+            // Active conversation was deleted or the database was cleared: never
+            // write orphan messages under the stale id, start a fresh conversation.
+            _state.update {
+                it.copy(
+                    activeConversationId = null,
+                    activeTitle = "",
+                    activeAssistantId = null,
+                    activeProjectId = null,
+                    activeProjectName = "",
+                    messages = emptyList(),
+                    currentActionSteps = emptyList(),
+                    messageActionSteps = emptyMap(),
+                    pendingConfirmation = null,
+                    streamingMessageId = null,
+                    isStreaming = false,
+                    requestInFlight = false,
+                )
+            }
+            snapshot = _state.value
+        }
 
         val title = if (seedTitle.isNotBlank()) {
             ChatRepository.deriveTitle(seedTitle)
@@ -968,15 +999,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshConversations()
-        OrbCaptionBus.publishReply(content, streaming = false)
+        publishCaptionReply(content, streaming = false)
         if (shouldSpeakOutput(currentSettings, speakOverride)) {
             speakText(AgentLoopRunner.conciseSpokenText(speakTextIfEnabled), currentSettings)
         }
     }
 
+    private fun publishCaptionStatus(status: String) {
+        if (orbCaptionPublishingEnabled) OrbCaptionBus.publishStatus(status)
+    }
+
+    private fun publishCaptionReply(reply: String, streaming: Boolean) {
+        if (orbCaptionPublishingEnabled) OrbCaptionBus.publishReply(reply, streaming = streaming)
+    }
+
+    private fun beginCaptionTurn(utterance: String) {
+        if (orbCaptionPublishingEnabled) OrbCaptionBus.beginTurn(utterance)
+    }
+
     private fun shouldSpeakOutput(currentSettings: AppSettings, speakOverride: Boolean): Boolean =
-        currentSettings.autoPlayResponses ||
-            (speakOverride && currentSettings.speakInlineVoiceReplies && !_state.value.voiceMuted)
+        ttsPlaybackAllowed && (
+            currentSettings.autoPlayResponses ||
+                (speakOverride && currentSettings.speakInlineVoiceReplies && !_state.value.voiceMuted)
+            )
 
     private fun enrichCallForGate(call: PhoneActionCall): PhoneActionCall {
         val tool = call.tool.trim().lowercase(java.util.Locale.ROOT)
@@ -1006,7 +1051,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             onError = { t ->
                 val message = t.message?.takeIf { m -> m.isNotBlank() } ?: "Request failed"
                 _state.update { it.copy(banner = message) }
-                OrbCaptionBus.publishStatus(message)
+                publishCaptionStatus(message)
             },
             block = {
                 _state.update { it.copy(requestInFlight = true) }
@@ -1115,12 +1160,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             },
                         )
                     }
-                    OrbCaptionBus.publishReply(cleanPreview, streaming = true)
+                    publishCaptionReply(cleanPreview, streaming = true)
                 },
                 onActionStepProgress = { steps ->
                     _state.update { it.copy(currentActionSteps = steps) }
                     steps.lastOrNull()?.let { step ->
-                        OrbCaptionBus.publishStatus(step.message.ifBlank { step.title })
+                        publishCaptionStatus(step.message.ifBlank { step.title })
                     }
                 },
                 onPendingConfirmation = { pending ->
@@ -1184,7 +1229,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            OrbCaptionBus.publishReply(
+            publishCaptionReply(
                 runOutcome.assembledBody.ifBlank { runOutcome.spokenSummary },
                 streaming = false,
             )
@@ -1247,6 +1292,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stop() {
+        stopSpeaking()
         val streamingId = _state.value.streamingMessageId
         val preservedSteps = _state.value.currentActionSteps
         val preservedLabel = _state.value.lastProviderLabel
@@ -1373,30 +1419,43 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // -- voice ------------------------------------------------------------
 
     fun speakMessage(message: Message) {
-        viewModelScope.launch {
+        if (!ttsPlaybackAllowed || message.content.isBlank()) return
+        speechJob?.cancel()
+        speechJob = viewModelScope.launch {
+            if (!ttsPlaybackAllowed) return@launch
             val current = app.settingsRepository.current()
             speakText(message.content, current)
         }
     }
 
     private suspend fun speakText(text: String, current: AppSettings) {
-        if (text.isBlank()) return
+        if (text.isBlank() || !ttsPlaybackAllowed) return
+        val requestToken = speechGate.begin()
         _state.update { it.copy(speechPending = true) }
+        fun clearPendingIfCurrent() {
+            if (!speechGate.isCurrent(requestToken)) return
+            _state.update { latest ->
+                if (latest.speechPending) latest.copy(speechPending = false) else latest
+            }
+        }
         try {
             val elevenKey = withContext(Dispatchers.IO) { app.providerRepository.elevenLabsKey() }
-            val started = tts().speak(text, current, elevenKey)
-            if (!started) {
-                _state.update { latest ->
-                    if (latest.speechPending) latest.copy(speechPending = false) else latest
-                }
+            if (!speechGate.isCurrent(requestToken) || !ttsPlaybackAllowed) {
+                clearPendingIfCurrent()
+                return
             }
+            val started = tts().speak(text, current, elevenKey)
+            if (!started) clearPendingIfCurrent()
         } catch (t: Throwable) {
-            _state.update { it.copy(speechPending = false) }
+            clearPendingIfCurrent()
             throw t
         }
     }
 
     fun stopSpeaking() {
+        speechGate.cancel()
+        speechJob?.cancel()
+        speechJob = null
         _state.update { current ->
             if (current.speechPending) current.copy(speechPending = false) else current
         }
@@ -1434,6 +1493,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun notify(message: String) = _state.update { it.copy(banner = message) }
 
     override fun onCleared() {
+        speechGate.cancel()
+        speechJob?.cancel()
         ttsPlayer?.shutdown()
         requestGuard.cancelActive()
         streamingJob?.cancel()

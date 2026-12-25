@@ -503,7 +503,12 @@ fun VoiceHudScreen(
 
         OrbCaptionCard(
             caption = captionState,
-            active = orbState != OrbState.IDLE,
+            active = OrbCaptionPolicy.keepsAlive(
+                caption = captionState,
+                orbState = orbState,
+                transcribing = transcribing,
+                awaitingReply = chatState.requestInFlight,
+            ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 24.dp, vertical = 24.dp),

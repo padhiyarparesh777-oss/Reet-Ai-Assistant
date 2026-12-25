@@ -44,7 +44,7 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun lastCheckinAt(): Long =
-        dataStore.data.first()[Keys.LAST_CHECKIN_AT] ?: 0L
+        SettingsMigrationPolicy.lastCheckinAt(dataStore.data.first()[Keys.LAST_CHECKIN_AT])
 
     suspend fun markCheckinAt(timestampMs: Long) {
         dataStore.edit { prefs -> prefs[Keys.LAST_CHECKIN_AT] = timestampMs }
@@ -56,15 +56,10 @@ class SettingsRepository(context: Context) {
         customInstructions = this[Keys.CUSTOM_INSTRUCTIONS].orEmpty(),
         responseStyle = this[Keys.RESPONSE_STYLE].toEnum(ResponseStyle.BALANCED),
         language = this[Keys.LANGUAGE] ?: "auto",
-        themeMode = run {
-            val migrated = this[Keys.BLACK_DEFAULT_MIGRATED] ?: false
-            val stored = this[Keys.THEME_MODE]
-            if (!migrated && stored != ThemeMode.LIGHT.name) {
-                ThemeMode.DARK
-            } else {
-                stored.toEnum(ThemeMode.DARK)
-            }
-        },
+        themeMode = SettingsMigrationPolicy.themeMode(
+            stored = this[Keys.THEME_MODE],
+            migrated = this[Keys.BLACK_DEFAULT_MIGRATED],
+        ),
         accent = this[Keys.ACCENT].toEnum(AccentColor.BLUE),
         fontScale = (this[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.3f),
         animations = this[Keys.ANIMATIONS] ?: true,
@@ -88,15 +83,11 @@ class SettingsRepository(context: Context) {
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
-        activeModelKey = run {
-            val migrated = this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] ?: false
-            val stored = this[Keys.ACTIVE_MODEL].orEmpty()
-            if (!migrated) {
-                ModelCatalog.DEFAULT_GROQ_MODEL_KEY
-            } else {
-                stored.ifBlank { ModelCatalog.DEFAULT_GROQ_MODEL_KEY }
-            }
-        },
+        activeModelKey = SettingsMigrationPolicy.activeModelKey(
+            stored = this[Keys.ACTIVE_MODEL],
+            migrated = this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED],
+            defaultKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
+        ),
         fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
         phoneControlEnabled = this[Keys.PHONE_CONTROL] ?: true,
@@ -106,10 +97,10 @@ class SettingsRepository(context: Context) {
         allowAiPhoneActions = this[Keys.ALLOW_AI_ACTIONS] ?: true,
         multiStepAgent = this[Keys.MULTI_STEP_AGENT] ?: true,
         phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
-        floatingPetEnabled = run {
-            val migrated = this[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED] ?: false
-            if (!migrated) true else this[Keys.FLOATING_PET] ?: true
-        },
+        floatingPetEnabled = SettingsMigrationPolicy.floatingPetEnabled(
+            stored = this[Keys.FLOATING_PET],
+            migrated = this[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED],
+        ),
         backgroundListeningEnabled = this[Keys.BACKGROUND_LISTENING] ?: true,
         proactiveCheckinsEnabled = this[Keys.PROACTIVE_CHECKINS] ?: true,
         reetPersonaEnabled = false,

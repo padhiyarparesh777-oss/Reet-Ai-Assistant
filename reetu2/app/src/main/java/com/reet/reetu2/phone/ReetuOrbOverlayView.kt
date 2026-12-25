@@ -45,6 +45,7 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
     private var rotZDeg = OVERLAY_STATIC_ROT_Z
     private var lastFrameNanos = 0L
     private var animating = false
+    private var animationsEnabled = true
 
     private val density = resources.displayMetrics.density
     private val reaction = CoreReactionModel()
@@ -136,13 +137,38 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
         }
     }
 
-    private fun animationScaleEnabled(): Boolean = runCatching {
+    private fun systemAnimationScaleEnabled(): Boolean = runCatching {
         Settings.Global.getFloat(
             context.contentResolver,
             Settings.Global.ANIMATOR_DURATION_SCALE,
             1f,
         ) > 0f
     }.getOrDefault(true)
+
+    /**
+     * Combined animation gate: app Settings animation preference, system animator
+     * scale, battery saver/screen state from the service, and actual view visibility.
+     */
+    private fun canAnimate(): Boolean =
+        animationsEnabled &&
+            systemAnimationScaleEnabled() &&
+            isAttachedAndVisible()
+
+    /** Called by the overlay service with app animation prefs, power-save and screen state. */
+    fun setAnimationsEnabled(enabled: Boolean) {
+        if (animationsEnabled == enabled) return
+        animationsEnabled = enabled
+        syncAnimator()
+    }
+
+    /** Re-checks the system animator scale and view visibility without allocating a new gate. */
+    fun refreshAnimationGate() = syncAnimator()
+
+    private fun isAttachedAndVisible(): Boolean =
+        isAttachedToWindow &&
+            isShown &&
+            visibility == View.VISIBLE &&
+            windowVisibility == View.VISIBLE
 
     fun setOrbState(next: OrbState) {
         if (state == next) return
@@ -157,19 +183,31 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
         invalidate()
     }
 
+    private fun syncAnimator() {
+        if (canAnimate()) {
+            startAnimator()
+        } else {
+            stopAnimations()
+        }
+    }
+
     private fun startAnimator() {
-        stopAnimations()
-        if (!animationScaleEnabled()) {
-            reaction.settleStatic(state)
-            invalidate()
+        if (animating) return
+        if (!canAnimate()) {
+            stopAnimations()
             return
         }
+        lastFrameNanos = 0L
         animating = true
         Choreographer.getInstance().postFrameCallback(this)
     }
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!animating) return
+        if (!animationsEnabled || !isAttachedAndVisible()) {
+            stopAnimations()
+            return
+        }
         if (lastFrameNanos != 0L) {
             // VSYNC-locked frame delta; clamped so a dropped frame never jumps.
             val dt = ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
@@ -204,19 +242,34 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
     }
 
     fun stopAnimations() {
+        val wasAnimating = animating
         animating = false
         lastFrameNanos = 0L
         Choreographer.getInstance().removeFrameCallback(this)
+        if (wasAnimating) {
+            reaction.settleStatic(state)
+            invalidate()
+        }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        startAnimator()
+        syncAnimator()
     }
 
     override fun onDetachedFromWindow() {
         stopAnimations()
         super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        syncAnimator()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        syncAnimator()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
