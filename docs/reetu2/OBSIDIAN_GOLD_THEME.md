@@ -38,6 +38,7 @@ Implemented in `ui/hud/ParticleCoreGeometry.kt`, `CoreShaders.kt`, `CoreGlRender
 - **Top-right:** single minimal Settings gear (`48dp` touch target).
 - **Center:** one large real-time 3D particle core sized from `BoxWithConstraints` (`min(maxWidth - 32dp, maxHeight × 0.74)`, clamped 120–560dp); tapping it talks / stops listening / stops speaking / cancels thinking or acting.
 - **Nothing else on the HUD:** no state label, transcript line, mic button, Open-chat button, quick chips, permission pill, cards or persistent banners. Errors, permission blockers and chat banners surface as transient system `Toast`s; haptic feedback is kept. The pending-action `ConfirmSheet` remains for T2 safety confirmations.
+- **GL host & fallback (v2.0.29):** the HUD is composed directly from the root `Box` when on `Screen.HUD` (outside `AnimatedContent`/graphics layers) so `SurfaceView` hole-punching reaches the window and the GL surface behind it stays visible. `CoreEglConfigChooser` selects a window-capable ES3 RGBX_8888 (alpha 0, depth 0, stencil 0) config, and `ReetuOrb` falls back to `CompactParticleCore` if the renderer does not report a completed composite frame within 2 seconds.
 - Removed obsolete 2D renderers/components: `GalaxyCoreRenderer.kt`, `StateLabel.kt`, `TranscriptLine.kt`.
 
 ## Floating Orb Overlay
