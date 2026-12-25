@@ -31,7 +31,7 @@ private const val DEG_TO_RAD = 0.017453292f
 private val DUST_DRAW_ORDER = intArrayOf(8, 7, 9)
 private val SPIRAL_DRAW_ORDER = intArrayOf(1, 3, 5, 6, 0, 2, 4)
 
-private class ParticleBucket(
+internal class ParticleBucket(
     val color: Color,
     val paint: Paint,
     capacity: Int,
@@ -52,13 +52,13 @@ private fun newPointPaint(color: Color, widthPx: Float): Paint {
     }
 }
 
-private class CircuitTrace(
+internal class CircuitTrace(
     val path: Path,
     val nodeA: Offset,
     val nodeB: Offset,
 )
 
-private class DigitalFragment(
+internal class DigitalFragment(
     val radiusFactor: Float,
     val angleDeg: Float,
     val speedDeg: Float,
