@@ -179,16 +179,20 @@ object PermissionHub {
     }
 
     fun openDndSettings(context: Context) {
-        launch(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        runCatching { launch(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
     }
 
     fun openUsageAccessSettings(context: Context) {
-        launch(
-            context,
-            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
-                data = Uri.parse("package:${context.packageName}")
-            },
-        )
+        runCatching {
+            launch(
+                context,
+                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                },
+            )
+        }.onFailure {
+            runCatching { launch(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+        }
     }
 
     fun openAllFilesSettings(context: Context) {
@@ -201,10 +205,12 @@ object PermissionHub {
     }
 
     fun openAppDetailsSettings(context: Context) {
-        launch(
-            context,
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
-        )
+        runCatching {
+            launch(
+                context,
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+            )
+        }
     }
 
     fun openExactAlarmSettings(context: Context) {

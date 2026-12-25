@@ -601,19 +601,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun sendVoiceCommand(transcript: String) {
         val clean = transcript.trim()
         if (clean.isEmpty()) return
-        setDraft(clean)
-        sendInternal(speakOverride = true)
+        // Voice turns must not overwrite an unsent Chat draft or its staged attachments.
+        sendInternal(speakOverride = true, voiceText = clean)
     }
 
-    private fun sendInternal(speakOverride: Boolean) {
+    private fun sendInternal(speakOverride: Boolean, voiceText: String? = null) {
         val snapshot = _state.value
         if (snapshot.isStreaming || requestGuard.requestInFlight) return
-        val text = snapshot.draft.trim()
-        if (text.isEmpty() && snapshot.pendingAttachments.isEmpty()) return
+        val text = (voiceText ?: snapshot.draft).trim()
+        val attachments = if (voiceText != null) emptyList() else snapshot.pendingAttachments
+        if (text.isEmpty() && attachments.isEmpty()) return
 
         stopSpeaking()
 
-        if (snapshot.pendingAttachments.any { it.kind == AttachmentKind.IMAGE } &&
+        if (attachments.any { it.kind == AttachmentKind.IMAGE } &&
             snapshot.activeModel?.supportsImages == false
         ) {
             _state.update {
@@ -634,15 +635,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 conversationId = conversationId,
                 role = Role.USER,
                 content = text,
-                attachments = snapshot.pendingAttachments,
+                attachments = attachments,
             )
             val insertedId = withContext(Dispatchers.IO) { app.chatRepository.addMessage(userMessage) }
             val stored = userMessage.copy(id = insertedId)
             _state.update {
                 it.copy(
                     messages = it.messages + stored,
-                    draft = "",
-                    pendingAttachments = emptyList(),
+                    draft = if (voiceText == null) "" else it.draft,
+                    pendingAttachments = if (voiceText == null) emptyList() else it.pendingAttachments,
                     banner = null,
                     currentActionSteps = emptyList(),
                 )
@@ -651,7 +652,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             // 1. Check or clear active T2 confirmation.
             val pending = _state.value.pendingConfirmation
             if (pending != null) {
-                if (snapshot.pendingAttachments.isNotEmpty()) {
+                if (attachments.isNotEmpty()) {
                     _state.update { it.copy(pendingConfirmation = null) }
                 } else {
                     val intent = ActionGate.classifyConfirmation(text)
@@ -714,7 +715,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             // 3. Deterministic fast-path (works offline even if every AI provider fails).
             val directAction = if (
                 settings.phoneControlEnabled &&
-                snapshot.pendingAttachments.isEmpty()
+                attachments.isEmpty()
             ) {
                 PhoneActionProtocol.matchDirectCommand(text)
             } else {
