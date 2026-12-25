@@ -1168,6 +1168,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun phoneModelLabel(currentSettings: AppSettings): String =
+        if (currentSettings.reetuStyle == ReetuStyle.JARVIS) "Reetu · Jarvis" else "Reetu · Phone Control"
+
     private fun toToolPermissions(perms: PermissionSnapshot): Set<ToolPermission> = buildSet {
         add(ToolPermission.NONE)
         if (perms.accessibilityOn) add(ToolPermission.ACCESSIBILITY)
