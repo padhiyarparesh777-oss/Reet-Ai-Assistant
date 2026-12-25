@@ -41,6 +41,7 @@ import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.phone.ReetAccessibilityService
+import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.util.FileIngest
 import com.reet.reetu2.util.Notifier
 import com.reet.reetu2.util.ShareUtils
@@ -70,8 +71,10 @@ data class ChatUiState(
     val draft: String = "",
     val pendingAttachments: List<com.reet.reetu2.core.Attachment> = emptyList(),
     val isStreaming: Boolean = false,
+    val requestInFlight: Boolean = false,
     val streamingMessageId: Long? = null,
     val speaking: Boolean = false,
+    val speechPending: Boolean = false,
     val models: List<ModelSpec> = emptyList(),
     val activeModelKey: String = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
     val webSearchOn: Boolean = false,
@@ -106,8 +109,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var ttsPlayer: TtsPlayer? = null
 
     private fun tts(): TtsPlayer = ttsPlayer ?: TtsPlayer(app).apply {
-        onSpeakingChanged = { speaking -> _state.update { it.copy(speaking = speaking) } }
-        onError = { message -> _state.update { it.copy(banner = message) } }
+        onSpeakingChanged = { speaking ->
+            _state.update { current ->
+                current.copy(
+                    speaking = speaking,
+                    speechPending = if (speaking) false else current.speechPending,
+                )
+            }
+        }
+        onError = { message ->
+            _state.update { current ->
+                current.copy(banner = message, speechPending = false)
+            }
+            OrbCaptionBus.publishStatus(message)
+        }
     }.also { ttsPlayer = it }
 
     init {
@@ -591,6 +606,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (shouldSpeakOutput(settings, pending.speakAfter)) {
                 speakText("Theek hai, cancel kar diya.", settings)
             }
+            OrbCaptionBus.publishReply("Theek hai, cancel kar diya.", streaming = false)
         }
     }
 
@@ -613,6 +629,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isEmpty() && attachments.isEmpty()) return
 
         stopSpeaking()
+        if (voiceText != null) OrbCaptionBus.beginTurn(text)
 
         if (attachments.any { it.kind == AttachmentKind.IMAGE } &&
             snapshot.activeModel?.supportsImages == false
@@ -951,6 +968,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshConversations()
+        OrbCaptionBus.publishReply(content, streaming = false)
         if (shouldSpeakOutput(currentSettings, speakOverride)) {
             speakText(AgentLoopRunner.conciseSpokenText(speakTextIfEnabled), currentSettings)
         }
@@ -981,12 +999,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             scope = viewModelScope,
             isStreamingNow = { _state.value.isStreaming },
             onFinallyReset = {
-                _state.update { it.copy(isStreaming = false, streamingMessageId = null) }
+                _state.update {
+                    it.copy(isStreaming = false, streamingMessageId = null, requestInFlight = false)
+                }
             },
             onError = { t ->
-                _state.update { it.copy(banner = t.message?.takeIf { m -> m.isNotBlank() } ?: "Request failed") }
+                val message = t.message?.takeIf { m -> m.isNotBlank() } ?: "Request failed"
+                _state.update { it.copy(banner = message) }
+                OrbCaptionBus.publishStatus(message)
             },
-            block = block,
+            block = {
+                _state.update { it.copy(requestInFlight = true) }
+                block()
+            },
         )
         if (launched != null) {
             streamingJob = launched
@@ -1090,9 +1115,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             },
                         )
                     }
+                    OrbCaptionBus.publishReply(cleanPreview, streaming = true)
                 },
                 onActionStepProgress = { steps ->
                     _state.update { it.copy(currentActionSteps = steps) }
+                    steps.lastOrNull()?.let { step ->
+                        OrbCaptionBus.publishStatus(step.message.ifBlank { step.title })
+                    }
                 },
                 onPendingConfirmation = { pending ->
                     _state.update { it.copy(pendingConfirmation = pending) }
@@ -1154,6 +1183,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     refreshConversations()
                 }
             }
+
+            OrbCaptionBus.publishReply(
+                runOutcome.assembledBody.ifBlank { runOutcome.spokenSummary },
+                streaming = false,
+            )
 
             if (runOutcome.ok && currentSettings.notificationsEnabled) {
                 Notifier.replyReady(
@@ -1241,6 +1275,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { state ->
                 state.copy(
                     isStreaming = false,
+                    requestInFlight = false,
                     streamingMessageId = null,
                     currentActionSteps = preservedSteps,
                     messageActionSteps = if (preservedSteps.isEmpty()) {
@@ -1258,7 +1293,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         } else {
-            _state.update { it.copy(isStreaming = false) }
+            _state.update { it.copy(isStreaming = false, requestInFlight = false) }
         }
     }
 
@@ -1346,11 +1381,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun speakText(text: String, current: AppSettings) {
         if (text.isBlank()) return
-        val elevenKey = withContext(Dispatchers.IO) { app.providerRepository.elevenLabsKey() }
-        tts().speak(text, current, elevenKey)
+        _state.update { it.copy(speechPending = true) }
+        try {
+            val elevenKey = withContext(Dispatchers.IO) { app.providerRepository.elevenLabsKey() }
+            val started = tts().speak(text, current, elevenKey)
+            if (!started) {
+                _state.update { latest ->
+                    if (latest.speechPending) latest.copy(speechPending = false) else latest
+                }
+            }
+        } catch (t: Throwable) {
+            _state.update { it.copy(speechPending = false) }
+            throw t
+        }
     }
 
     fun stopSpeaking() {
+        _state.update { current ->
+            if (current.speechPending) current.copy(speechPending = false) else current
+        }
         ttsPlayer?.pauseOrStop()
     }
 

@@ -58,6 +58,7 @@ import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.Role as MessageRole
 import com.reet.reetu2.phone.PermissionHub
+import com.reet.reetu2.phone.ReetForegroundBus
 import com.reet.reetu2.ui.components.ConfirmSheet
 import com.reet.reetu2.ui.permissions.PermissionPrefs
 import com.reet.reetu2.ui.theme.ReetuColors
@@ -72,10 +73,12 @@ import kotlinx.coroutines.delay
  * - Top-left "Reet Ai" wordmark (tap opens Chat), top-right minimal Settings gear.
  * - One large real-time 3D golden-orange particle core in the center; tap it to
  *   talk / stop listening / stop speaking / cancel thinking or acting.
+ * - A transient bottom caption card shows live spoken text, streamed/final
+ *   replies and brief status hints while a voice turn is active.
  *
  * Errors and banners surface as transient system Toasts so the HUD keeps no
- * extra cards, buttons, transcript text or status labels. The pending-action
- * confirmation sheet remains unchanged for safety.
+ * persistent extra chrome. The pending-action confirmation sheet remains
+ * unchanged for safety.
  */
 @Composable
 fun VoiceHudScreen(
@@ -95,6 +98,12 @@ fun VoiceHudScreen(
     val chatState by chatViewModel.state.collectAsStateWithLifecycle()
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
+    val captionState by OrbCaptionBus.state.collectAsStateWithLifecycle()
+
+    DisposableEffect(Unit) {
+        ReetForegroundBus.setHudVisible(true)
+        onDispose { ReetForegroundBus.setHudVisible(false) }
+    }
 
     val speech = remember(context) { SpeechInput(context) }
 
@@ -236,6 +245,9 @@ fun VoiceHudScreen(
     }
 
     DisposableEffect(speech) {
+        speech.onPartial = { partial ->
+            OrbCaptionBus.publishUtterance(partial, final = false)
+        }
         speech.onListeningChanged = { active ->
             listening = active
             if (active) transcribing = false
@@ -253,6 +265,7 @@ fun VoiceHudScreen(
             listening = false
             transcribing = false
             rmsLevel = 0f
+            OrbCaptionBus.publishUtterance(finalText, final = true)
             speech.stop()
             dispatchCommand(finalText)
         }
@@ -302,6 +315,7 @@ fun VoiceHudScreen(
             chatViewModel.stopSpeaking()
             chatViewModel.stop()
             localActing = false
+            OrbCaptionBus.publishStatus("Ruk gaya.")
         }
     }
 
@@ -384,6 +398,7 @@ fun VoiceHudScreen(
                 transcribing = false
                 rmsLevel = 0f
                 localActing = false
+                OrbCaptionBus.clear()
             }
             OrbState.SPEAKING -> {
                 chatViewModel.stopSpeaking()
@@ -395,6 +410,7 @@ fun VoiceHudScreen(
                 rmsLevel = 0f
                 chatViewModel.stop()
                 localActing = false
+                OrbCaptionBus.publishStatus("Ruk gaya.")
             }
         }
     }
@@ -484,6 +500,14 @@ fun VoiceHudScreen(
                 )
             }
         }
+
+        OrbCaptionCard(
+            caption = captionState,
+            active = orbState != OrbState.IDLE,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+        )
     }
 
     chatState.pendingConfirmation?.let { pending ->

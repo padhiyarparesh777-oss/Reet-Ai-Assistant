@@ -1,16 +1,14 @@
 package com.reet.reetu2.phone
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.os.SystemClock
 import android.provider.Settings
+import android.view.Choreographer
 import android.view.View
-import android.view.animation.LinearInterpolator
 import com.reet.reetu2.audio.OrbAudioBus
 import com.reet.reetu2.ui.hud.CoreReactionModel
 import com.reet.reetu2.ui.hud.CoreParticleGeometry
@@ -38,21 +36,20 @@ private const val OVERLAY_DEG_TO_RAD = 0.017453292f
  * orbits or fixed circular HUD frames; only a soft translucent dark halo keeps
  * the particles legible over other apps.
  */
-class ReetuOrbOverlayView(context: Context) : View(context) {
+class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.FrameCallback {
 
     private var state: OrbState = OrbState.IDLE
     private var clock = OVERLAY_STATIC_TIME
     private var rotXDeg = OVERLAY_STATIC_ROT_X
     private var rotYDeg = OVERLAY_STATIC_ROT_Y
     private var rotZDeg = OVERLAY_STATIC_ROT_Z
-    private var lastTickMs = 0L
-    private var activeAnimator: ValueAnimator? = null
+    private var lastFrameNanos = 0L
     private var animating = false
 
     private val density = resources.displayMetrics.density
     private val reaction = CoreReactionModel()
     private val geometry = ParticleCoreGeometryFactory.shared
-    private val drawParticles = minOf(420, geometry.particleCount)
+    private val drawParticles = minOf(300, geometry.particleCount)
     private val maxLinkEdges = geometry.linkVertexCountFor(drawParticles, 1f) / 2
     private val linkCoords = FloatArray(maxLinkEdges * 4)
     private val bucketOf = IntArray(drawParticles)
@@ -161,61 +158,55 @@ class ReetuOrbOverlayView(context: Context) : View(context) {
     }
 
     private fun startAnimator() {
-        activeAnimator?.cancel()
-        activeAnimator = null
-        lastTickMs = 0L
+        stopAnimations()
         if (!animationScaleEnabled()) {
-            animating = false
             reaction.settleStatic(state)
             invalidate()
             return
         }
         animating = true
-        activeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1000L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                val now = SystemClock.uptimeMillis()
-                if (lastTickMs != 0L) {
-                    val dt = ((now - lastTickMs) / 1000f).coerceIn(0f, 0.05f)
-                    val snapshot = OrbAudioBus.snapshot()
-                    val live = when (state) {
-                        OrbState.LISTENING ->
-                            snapshot.source == OrbAudioBus.Source.LISTENING && snapshot.ageMs <= 400L
-                        OrbState.SPEAKING ->
-                            snapshot.source == OrbAudioBus.Source.SPEAKING && snapshot.ageMs <= 400L
-                        else -> false
-                    }
-                    val micRms = if (live && state == OrbState.LISTENING) snapshot.amplitude else 0f
-                    val frame = reaction.step(
-                        dtRaw = dt,
-                        state = state,
-                        micRms = micRms,
-                        liveAudio = live,
-                        liveAmplitude = snapshot.amplitude,
-                        liveBass = snapshot.bass,
-                        liveMid = snapshot.mid,
-                        liveTreble = snapshot.treble,
-                        timeSec = clock,
-                    )
-                    clock += dt
-                    rotXDeg = (rotXDeg + dt * frame.rotationSpeed * 27f) % 360f
-                    rotYDeg = (rotYDeg + dt * frame.rotationSpeed * 44f) % 360f
-                    rotZDeg = (rotZDeg + dt * frame.rotationSpeed * 19f) % 360f
-                }
-                lastTickMs = now
-                invalidate()
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!animating) return
+        if (lastFrameNanos != 0L) {
+            // VSYNC-locked frame delta; clamped so a dropped frame never jumps.
+            val dt = ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            val snapshot = OrbAudioBus.snapshot()
+            val live = when (state) {
+                OrbState.LISTENING ->
+                    snapshot.source == OrbAudioBus.Source.LISTENING && snapshot.ageMs <= 400L
+                OrbState.SPEAKING ->
+                    snapshot.source == OrbAudioBus.Source.SPEAKING && snapshot.ageMs <= 400L
+                else -> false
             }
-            start()
+            val micRms = if (live && state == OrbState.LISTENING) snapshot.amplitude else 0f
+            val frame = reaction.step(
+                dtRaw = dt,
+                state = state,
+                micRms = micRms,
+                liveAudio = live,
+                liveAmplitude = snapshot.amplitude,
+                liveBass = snapshot.bass,
+                liveMid = snapshot.mid,
+                liveTreble = snapshot.treble,
+                timeSec = clock,
+            )
+            clock += dt
+            rotXDeg = (rotXDeg + dt * frame.rotationSpeed * 27f) % 360f
+            rotYDeg = (rotYDeg + dt * frame.rotationSpeed * 44f) % 360f
+            rotZDeg = (rotZDeg + dt * frame.rotationSpeed * 19f) % 360f
         }
+        lastFrameNanos = frameTimeNanos
+        invalidate()
+        if (animating) Choreographer.getInstance().postFrameCallback(this)
     }
 
     fun stopAnimations() {
-        activeAnimator?.cancel()
-        activeAnimator = null
-        lastTickMs = 0L
         animating = false
+        lastFrameNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(this)
     }
 
     override fun onAttachedToWindow() {
@@ -313,7 +304,7 @@ class ReetuOrbOverlayView(context: Context) : View(context) {
         }
 
         // Glowing neighbor connections (organic links, not orbital rings).
-        val linkVerts = geometry.linkVertexCountFor(drawParticles, 0.70f)
+        val linkVerts = geometry.linkVertexCountFor(drawParticles, 0.78f)
         val edgeCount = linkVerts / 2
         if (edgeCount > 0) {
             val lv = geometry.linkVertices

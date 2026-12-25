@@ -294,7 +294,9 @@ data class AppSettings(
     val allowAiPhoneActions: Boolean = true,
     val multiStepAgent: Boolean = true,
     val phoneAgentMaxSteps: Int = 6,
-    val floatingPetEnabled: Boolean = false,
+    val floatingPetEnabled: Boolean = true,
+    val backgroundListeningEnabled: Boolean = true,
+    val proactiveCheckinsEnabled: Boolean = true,
     // Legacy fields kept only for unowned Settings UI compilation; neutralized in SettingsRepository.
     @Deprecated("Removed in Reetu2.0; always false.")
     val reetPersonaEnabled: Boolean = false,

@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.phone.ReetFloatingPetService
+import com.reet.reetu2.phone.ReetForegroundBus
 import com.reet.reetu2.phone.ReetQuickTileService
 import com.reet.reetu2.ui.about.AboutScreen
 import com.reet.reetu2.ui.chat.ChatScreen
@@ -104,6 +105,18 @@ class MainActivity : FragmentActivity() {
             consumeVoiceIntent(intent)
         }
         setContent { ReetuAppShell(voiceTriggerSeq = voiceTriggerSeq) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ReetForegroundBus.setForeground(true)
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            ReetForegroundBus.setForeground(false)
+        }
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -256,11 +269,19 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, settings.biometricLock, settings.floatingPetEnabled) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && settings.biometricLock) {
+            if (event == Lifecycle.Event.ON_STOP) {
                 val activity = context as? Activity
-                if (activity?.isChangingConfigurations != true) {
+                val changingConfigurations = activity?.isChangingConfigurations == true
+                if (settings.biometricLock && !changingConfigurations) {
                     locked = true
                     lockError = null
+                }
+                if (!changingConfigurations &&
+                    settings.floatingPetEnabled &&
+                    Settings.canDrawOverlays(context)
+                ) {
+                    // Bring the orb overlay on top and resume background listening as the app leaves.
+                    ReetFloatingPetService.start(context)
                 }
             }
             if (event == Lifecycle.Event.ON_RESUME) {

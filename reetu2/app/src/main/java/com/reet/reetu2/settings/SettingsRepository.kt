@@ -43,6 +43,13 @@ class SettingsRepository(context: Context) {
         save(transform(current))
     }
 
+    suspend fun lastCheckinAt(): Long =
+        dataStore.data.first()[Keys.LAST_CHECKIN_AT] ?: 0L
+
+    suspend fun markCheckinAt(timestampMs: Long) {
+        dataStore.edit { prefs -> prefs[Keys.LAST_CHECKIN_AT] = timestampMs }
+    }
+
     private fun Preferences.toSettings(): AppSettings = AppSettings(
         userName = this[Keys.USER_NAME].orEmpty(),
         userAvatarUri = this[Keys.USER_AVATAR].orEmpty(),
@@ -99,7 +106,12 @@ class SettingsRepository(context: Context) {
         allowAiPhoneActions = this[Keys.ALLOW_AI_ACTIONS] ?: true,
         multiStepAgent = this[Keys.MULTI_STEP_AGENT] ?: true,
         phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
-        floatingPetEnabled = this[Keys.FLOATING_PET] ?: false,
+        floatingPetEnabled = run {
+            val migrated = this[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED] ?: false
+            if (!migrated) true else this[Keys.FLOATING_PET] ?: true
+        },
+        backgroundListeningEnabled = this[Keys.BACKGROUND_LISTENING] ?: true,
+        proactiveCheckinsEnabled = this[Keys.PROACTIVE_CHECKINS] ?: true,
         reetPersonaEnabled = false,
         reetuStyle = this[Keys.REETU_STYLE].toEnum(ReetuStyle.WARM),
         autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
@@ -162,6 +174,9 @@ class SettingsRepository(context: Context) {
         this[Keys.MULTI_STEP_AGENT] = settings.multiStepAgent
         this[Keys.PHONE_AGENT_STEPS] = settings.phoneAgentMaxSteps.coerceIn(1, 12)
         this[Keys.FLOATING_PET] = settings.floatingPetEnabled
+        this[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED] = true
+        this[Keys.BACKGROUND_LISTENING] = settings.backgroundListeningEnabled
+        this[Keys.PROACTIVE_CHECKINS] = settings.proactiveCheckinsEnabled
         this[Keys.REET_PERSONA] = false
         this[Keys.REETU_STYLE] = settings.reetuStyle.name
         this[Keys.AUTO_SAVE_MEMORIES] = settings.autoSaveMemories
@@ -223,6 +238,10 @@ class SettingsRepository(context: Context) {
         val MULTI_STEP_AGENT = booleanPreferencesKey("multi_step_agent")
         val PHONE_AGENT_STEPS = intPreferencesKey("phone_agent_max_steps")
         val FLOATING_PET = booleanPreferencesKey("floating_pet_enabled")
+        val FLOATING_PET_DEFAULT_ON_MIGRATED = booleanPreferencesKey("floating_pet_default_on_migrated")
+        val BACKGROUND_LISTENING = booleanPreferencesKey("background_listening_enabled")
+        val PROACTIVE_CHECKINS = booleanPreferencesKey("proactive_checkins_enabled")
+        val LAST_CHECKIN_AT = longPreferencesKey("last_checkin_at")
         val REET_PERSONA = booleanPreferencesKey("reet_persona_enabled")
         val REETU_STYLE = stringPreferencesKey("reetu_style")
         val AUTO_SAVE_MEMORIES = booleanPreferencesKey("auto_save_memories")

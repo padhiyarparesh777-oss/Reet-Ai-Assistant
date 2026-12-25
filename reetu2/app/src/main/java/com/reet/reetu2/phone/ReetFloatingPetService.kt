@@ -1,14 +1,19 @@
 package com.reet.reetu2.phone
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -19,6 +24,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -32,22 +39,41 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import com.reet.reetu2.MainActivity
 import com.reet.reetu2.R
 import com.reet.reetu2.ReetApp
+import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.ui.hud.OrbCaptionBus
+import com.reet.reetu2.ui.hud.OrbCaptionState
 import com.reet.reetu2.ui.hud.OrbState
 import com.reet.reetu2.ui.hud.ReetuOrbStateBus
+import com.reet.reetu2.ui.hud.reduceOrbState
+import com.reet.reetu2.vm.ChatUiState
+import com.reet.reetu2.vm.ChatViewModel
+import com.reet.reetu2.voice.SpeechInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 import kotlin.math.abs
 
 /**
  * Floating Reetu orb overlay running inside a foreground service over other apps.
+ *
  * Tap starts voice listening; long-press opens a compact 3-item menu (Talk / Open Reetu / Hide).
+ * While Reetu is in the background the service also:
+ *  - listens for voice commands (restarting Android's one-shot recognizer with backoff),
+ *  - mirrors live microphone text + streamed/final replies in a touch-through caption card,
+ *  - runs occasional proactive check-ins and remembers the user via the shared memory store.
  */
 class ReetFloatingPetService : Service() {
 
@@ -58,9 +84,50 @@ class ReetFloatingPetService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var snapAnimator: ValueAnimator? = null
     private var foregroundStarted = false
+    private var micForegroundTypeEnabled = false
     private var preMenuX: Int? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val app: ReetApp get() = application as ReetApp
+
+    private val headlessStore = ViewModelStore()
+    private var headlessVm: ChatViewModel? = null
+
+    private var backgroundLoopsStarted = false
+    private var settingsLoaded = false
+    private var stopping = false
+    private var lastSettings: AppSettings = AppSettings()
+    private var headlessState: ChatUiState = ChatUiState()
+    private var previousHeadlessSpeaking = false
+    private var headlessSpeech: SpeechInput? = null
+    private var headlessListening = false
+    private var headlessTranscribing = false
+    private var headlessStartPending = false
+    private var headlessAwaitingReply = false
+    private var headlessAwaitingReplySinceElapsed = 0L
+    private var consecutiveSpeechErrors = 0
+    private var listenNotBeforeElapsed = 0L
+    private var watchdogToken = 0
+    private var startWatchdogRunnable: Runnable? = null
+    private var lastOrbPublished: OrbState? = null
+
+    private var captionRoot: LinearLayout? = null
+    private var captionUtteranceView: TextView? = null
+    private var captionReplyView: TextView? = null
+    private var captionStatusView: TextView? = null
+    private var captionLayoutParams: WindowManager.LayoutParams? = null
+    private var captionVisible = false
+    private var lastCaptionSeqSeen = -1
+    private var lastCaptionVisibleElapsed = 0L
+
+    private var serviceStartedAtMs = 0L
+    private var screenInteractive = true
+    private var screenReceiverRegistered = false
+    private var lastCheckinAtMs = 0L
+    private var checkinLoaded = false
+    private var checkinRunning = false
+    private var checkinNotificationText: String? = null
+    private var checkinNotificationUntilElapsed = 0L
 
     private var longPressTriggered = false
     private val longPressRunnable = Runnable {
@@ -69,6 +136,19 @@ class ReetFloatingPetService : Service() {
     }
     private val autoCollapseMenu = Runnable {
         setMenuExpanded(false)
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            screenInteractive = when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> false
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> isScreenInteractive()
+                else -> isScreenInteractive()
+            }
+            if (!screenInteractive) stopHeadlessListening()
+            publishHeadlessOrbState()
+            refreshCaptionOverlay()
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -95,12 +175,7 @@ class ReetFloatingPetService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                ensureForegroundNotification(ReetuOrbStateBus.state.value)
-                if (rootLayout == null) {
-                    attachOrbOverlay()
-                    observeOrbState()
-                }
-                return START_STICKY
+                return startOverlayOrStop()
             }
             else -> {
                 if (!Settings.canDrawOverlays(this)) {
@@ -109,14 +184,30 @@ class ReetFloatingPetService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                ensureForegroundNotification(ReetuOrbStateBus.state.value)
-                if (rootLayout == null) {
-                    attachOrbOverlay()
-                    observeOrbState()
-                }
-                return START_STICKY
+                return startOverlayOrStop()
             }
         }
+    }
+
+    private fun startOverlayOrStop(): Int {
+        if (!ensureForegroundNotification(ReetuOrbStateBus.state.value)) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            foregroundStarted = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (rootLayout == null) {
+            val attached = runCatching { attachOrbOverlay() }.isSuccess && rootLayout != null
+            if (attached) observeOrbState()
+        }
+        if (rootLayout == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startBackgroundEngine()
+        return START_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -133,11 +224,23 @@ class ReetFloatingPetService : Service() {
         lp.y = lp.y.coerceIn(minY, maxY)
         runCatching { wm.updateViewLayout(container, lp) }
         snapToNearestEdge(container, lp, bounds.width(), orbSizePx)
+        captionLayoutParams?.let { clp ->
+            captionRoot?.let { root -> runCatching { wm.updateViewLayout(root, clp) } }
+        }
     }
 
     private fun hideAndStop() {
+        if (stopping) return
+        stopping = true
         foregroundStarted = false
         stopForeground(STOP_FOREGROUND_REMOVE)
+        stopHeadlessListening()
+        runCatching { headlessVm?.stopSpeaking() }
+        runCatching { headlessVm?.stop() }
+        OrbCaptionBus.clear()
+        rootLayout?.visibility = View.GONE
+        captionRoot?.visibility = View.GONE
+        captionVisible = false
         serviceScope.launch {
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -159,31 +262,58 @@ class ReetFloatingPetService : Service() {
         serviceScope.launch {
             ReetuOrbStateBus.state.collect { state ->
                 orbView?.setOrbState(state)
-                if (foregroundStarted) {
-                    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    manager.notify(NOTIFICATION_ID, buildNotification(state))
-                }
+                refreshNotification(state)
             }
         }
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(longPressRunnable)
-        mainHandler.removeCallbacks(autoCollapseMenu)
+        stopping = true
+        serviceScope.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
+        cancelStartWatchdog()
+        unregisterScreenReceiver()
         snapAnimator?.cancel()
+        backgroundLoopsStarted = false
+        headlessSpeech?.destroy()
+        headlessSpeech = null
+        headlessListening = false
+        headlessTranscribing = false
+        headlessStartPending = false
+        runCatching { headlessVm?.stopSpeaking() }
+        runCatching { headlessVm?.stop() }
+        runCatching { headlessStore.clear() }
+        headlessVm = null
         orbView?.stopAnimations()
         rootLayout?.let { view ->
+            runCatching { windowManager?.removeViewImmediate(view) }
+        }
+        captionRoot?.let { view ->
             runCatching { windowManager?.removeViewImmediate(view) }
         }
         rootLayout = null
         menuCard = null
         orbView = null
         layoutParams = null
-        serviceScope.cancel()
+        captionRoot = null
+        captionUtteranceView = null
+        captionReplyView = null
+        captionStatusView = null
+        captionLayoutParams = null
+        if (!ReetForegroundBus.isForeground.value) {
+            ReetuOrbStateBus.publish(OrbState.IDLE)
+        }
+        OrbCaptionBus.clear()
         super.onDestroy()
     }
 
-    private fun ensureForegroundNotification(state: OrbState) {
+    // -- foreground notification & background engine ----------------------
+
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun ensureForegroundNotification(state: OrbState): Boolean {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -195,19 +325,68 @@ class ReetFloatingPetService : Service() {
         }
         manager.createNotificationChannel(channel)
 
-        val notification = buildNotification(state)
         if (!foregroundStarted) {
-            foregroundStarted = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
+            val notification = buildNotification(state)
+            foregroundStarted = startForegroundCompat(notification)
         }
+        return foregroundStarted
+    }
+
+    private fun startForegroundCompat(notification: Notification): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            var started = false
+            var withMic = false
+            if (hasMicPermission()) {
+                started = runCatching {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                    )
+                }.isSuccess
+                withMic = started
+            }
+            if (!started) {
+                started = runCatching {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                }.isSuccess
+            }
+            if (started) micForegroundTypeEnabled = withMic
+            return started
+        }
+        val started = runCatching { startForeground(NOTIFICATION_ID, notification) }.isSuccess
+        if (started) micForegroundTypeEnabled = true
+        return started
+    }
+
+    /**
+     * If the service first started without microphone permission (so only the special-use
+     * type was granted), upgrade the foreground service type while the app is visible so
+     * Android 14+ permits microphone access once Reetu goes back to the background.
+     */
+    private fun maybeUpgradeForegroundMic() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        if (!foregroundStarted || micForegroundTypeEnabled || !hasMicPermission()) return
+        val ok = runCatching {
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(ReetuOrbStateBus.state.value),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        }.isSuccess
+        if (ok) micForegroundTypeEnabled = true
+    }
+
+    private fun refreshNotification(state: OrbState) {
+        if (!foregroundStarted) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { manager.notify(NOTIFICATION_ID, buildNotification(state)) }
     }
 
     private fun buildNotification(state: OrbState): Notification {
@@ -241,18 +420,32 @@ class ReetFloatingPetService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = when (state) {
-            OrbState.IDLE -> "Reetu ready"
-            OrbState.LISTENING -> "Reetu · Listening"
-            OrbState.THINKING -> "Reetu · Thinking"
-            OrbState.ACTING -> "Reetu · Acting"
-            OrbState.SPEAKING -> "Reetu · Speaking"
+        val checkinText = checkinNotificationText?.takeIf {
+            SystemClock.elapsedRealtime() < checkinNotificationUntilElapsed
+        }
+        val title = if (checkinText != null) {
+            "Reetu · Check-in"
+        } else {
+            when (state) {
+                OrbState.IDLE -> "Reetu ready"
+                OrbState.LISTENING -> "Reetu · Listening"
+                OrbState.THINKING -> "Reetu · Thinking"
+                OrbState.ACTING -> "Reetu · Acting"
+                OrbState.SPEAKING -> "Reetu · Speaking"
+            }
+        }
+        val contentText = checkinText ?: when (state) {
+            OrbState.IDLE -> "Tap orb to talk. Long-press orb for options."
+            OrbState.LISTENING -> "Listening… bolkar command dein."
+            OrbState.THINKING -> "Soch rahi hoon…"
+            OrbState.ACTING -> "Phone par action chal raha hai…"
+            OrbState.SPEAKING -> "Reply sun rahi hoon…"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_reet)
             .setContentTitle(title)
-            .setContentText("Tap orb to talk. Long-press orb for options.")
+            .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -261,6 +454,526 @@ class ReetFloatingPetService : Service() {
             .addAction(0, "Stop", stopActiveIntent)
             .addAction(0, "Hide", hideIntent)
             .build()
+    }
+
+    private fun headlessViewModel(): ChatViewModel = headlessVm ?: ViewModelProvider(
+        headlessStore,
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                if (modelClass.isAssignableFrom(ChatViewModel::class.java)) {
+                    return ChatViewModel(application) as T
+                }
+                throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+            }
+        },
+    ).get(ChatViewModel::class.java).also { headlessVm = it }
+
+    private fun startBackgroundEngine() {
+        if (backgroundLoopsStarted) return
+        backgroundLoopsStarted = true
+        serviceStartedAtMs = System.currentTimeMillis()
+        screenInteractive = isScreenInteractive()
+        registerScreenReceiver()
+
+        val vm = headlessViewModel()
+        val initialCaption = OrbCaptionBus.state.value
+        lastCaptionSeqSeen = initialCaption.seq
+        val captionAge = (System.currentTimeMillis() - initialCaption.updatedAtMs).coerceAtLeast(0L)
+        lastCaptionVisibleElapsed = SystemClock.elapsedRealtime() - captionAge
+        bindCaptionViews(initialCaption)
+        refreshCaptionOverlay()
+
+        serviceScope.launch {
+            app.settingsRepository.settings.collect { next ->
+                lastSettings = next
+                settingsLoaded = true
+                if (!next.floatingPetEnabled) {
+                    hideAndStop()
+                    return@collect
+                }
+                if (!next.backgroundListeningEnabled) {
+                    stopHeadlessListening()
+                }
+                if (ReetForegroundBus.isForeground.value) {
+                    maybeUpgradeForegroundMic()
+                }
+                publishHeadlessOrbState()
+            }
+        }
+
+        serviceScope.launch {
+            vm.state.collect { state ->
+                val wasSpeaking = previousHeadlessSpeaking
+                previousHeadlessSpeaking = state.speaking
+                headlessState = state
+                if (state.isStreaming || state.requestInFlight || state.pendingConfirmation != null) {
+                    headlessAwaitingReply = false
+                }
+                if (state.speaking && !wasSpeaking) {
+                    stopHeadlessListening()
+                }
+                if (state.speaking && ReetForegroundBus.isForeground.value) {
+                    // The Compose HUD owns spoken output while Reetu is on screen.
+                    runCatching { vm.stopSpeaking() }
+                }
+                if (!state.speaking && wasSpeaking) {
+                    listenNotBeforeElapsed = maxOf(
+                        listenNotBeforeElapsed,
+                        SystemClock.elapsedRealtime() + SPEECH_END_GRACE_MS,
+                    )
+                }
+                publishHeadlessOrbState()
+                refreshCaptionOverlay()
+            }
+        }
+
+        serviceScope.launch {
+            ReetForegroundBus.isForeground.collect { foreground ->
+                if (foreground) {
+                    stopHeadlessListening()
+                    runCatching { headlessVm?.stopSpeaking() }
+                    maybeUpgradeForegroundMic()
+                    // The HUD publishes its own orb state while MainActivity is started.
+                    lastOrbPublished = null
+                } else {
+                    lastOrbPublished = null
+                    listenNotBeforeElapsed = maxOf(
+                        listenNotBeforeElapsed,
+                        SystemClock.elapsedRealtime() + BACKGROUND_START_GRACE_MS,
+                    )
+                    publishHeadlessOrbState(force = true)
+                }
+                refreshCaptionOverlay()
+            }
+        }
+
+        serviceScope.launch {
+            ReetForegroundBus.hudVisible.collect { refreshCaptionOverlay() }
+        }
+
+        serviceScope.launch {
+            OrbCaptionBus.state.collect { cap ->
+                if (cap.seq != lastCaptionSeqSeen) {
+                    lastCaptionSeqSeen = cap.seq
+                    lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
+                    bindCaptionViews(cap)
+                    refreshCaptionOverlay()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            while (isActive) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val nowWall = System.currentTimeMillis()
+                maybeExpireCheckinNotification(nowElapsed)
+                if (headlessAwaitingReply &&
+                    nowElapsed - headlessAwaitingReplySinceElapsed > AWAITING_REPLY_TIMEOUT_MS
+                ) {
+                    headlessAwaitingReply = false
+                }
+                if (ReetForegroundBus.isForeground.value) {
+                    maybeUpgradeForegroundMic()
+                }
+                maybeRunProactiveCheckin(nowWall)
+                maybeEvaluateBackgroundListening(nowElapsed)
+                val caption = OrbCaptionBus.state.value
+                val orbActive = if (ReetForegroundBus.isForeground.value) {
+                    ReetuOrbStateBus.state.value != OrbState.IDLE
+                } else {
+                    computeHeadlessOrbState() != OrbState.IDLE
+                }
+                if (!caption.isEmpty && (caption.streaming || orbActive)) {
+                    lastCaptionVisibleElapsed = nowElapsed
+                }
+                refreshCaptionOverlay()
+                delay(SERVICE_TICK_MS)
+            }
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return pm?.isInteractive ?: true
+    }
+
+    private fun isDeviceLocked(): Boolean {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return runCatching { km?.isDeviceLocked == true }.getOrDefault(false)
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        }.onSuccess { screenReceiverRegistered = true }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { unregisterReceiver(screenReceiver) }
+        screenReceiverRegistered = false
+    }
+
+    private fun computeHeadlessOrbState(): OrbState {
+        val preview = if (headlessState.isStreaming) {
+            headlessState.messages
+                .firstOrNull { it.id == headlessState.streamingMessageId }
+                ?.content
+                .orEmpty()
+        } else {
+            ""
+        }
+        val liveStep = if (headlessState.isStreaming) headlessState.currentActionSteps.lastOrNull() else null
+        val liveStepLabel = liveStep?.let { step -> step.title.ifBlank { step.message } }.orEmpty()
+        return reduceOrbState(
+            listening = headlessListening && !headlessTranscribing,
+            speaking = headlessState.speaking,
+            isStreaming = headlessState.isStreaming ||
+                headlessState.requestInFlight ||
+                headlessAwaitingReply ||
+                headlessState.speechPending,
+            localActing = false,
+            streamingPreview = preview,
+            transcribing = headlessTranscribing,
+            hasLiveSteps = headlessState.isStreaming && headlessState.currentActionSteps.isNotEmpty(),
+            currentStepLabel = liveStepLabel,
+        )
+    }
+
+    private fun publishHeadlessOrbState(force: Boolean = false) {
+        if (stopping) return
+        // While MainActivity is started the Compose HUD is the single orb-state owner.
+        if (ReetForegroundBus.isForeground.value) return
+        val next = computeHeadlessOrbState()
+        if (!force && next == lastOrbPublished) return
+        lastOrbPublished = next
+        ReetuOrbStateBus.publish(next)
+    }
+
+    private fun ensureHeadlessSpeech(): SpeechInput = headlessSpeech ?: SpeechInput(this).also { speech ->
+        speech.onPartial = { partial ->
+            if (backgroundLoopsStarted) {
+                OrbCaptionBus.publishUtterance(partial, final = false)
+            }
+        }
+        speech.onListeningChanged = { active ->
+            headlessListening = active
+            if (active) {
+                headlessTranscribing = false
+                headlessStartPending = false
+                cancelStartWatchdog()
+            }
+            // On end-of-speech SpeechInput emits onTranscribing(true) *before*
+            // onListeningChanged(false), so never clear transcribing here.
+            publishHeadlessOrbState()
+            refreshCaptionOverlay()
+        }
+        speech.onTranscribing = { active ->
+            headlessTranscribing = active
+            if (active) {
+                headlessListening = false
+                headlessStartPending = false
+                cancelStartWatchdog()
+            }
+            publishHeadlessOrbState()
+        }
+        speech.onRmsChanged = { /* OrbAudioBus is updated inside SpeechInput */ }
+        speech.onFinal = { finalText ->
+            headlessListening = false
+            headlessTranscribing = false
+            headlessStartPending = false
+            cancelStartWatchdog()
+            headlessSpeech?.stop()
+            dispatchHeadlessCommand(finalText)
+        }
+        speech.onError = { message ->
+            headlessListening = false
+            headlessTranscribing = false
+            headlessStartPending = false
+            cancelStartWatchdog()
+            val permissionIssue = message.contains("permission", ignoreCase = true)
+            if (permissionIssue) {
+                listenNotBeforeElapsed = SystemClock.elapsedRealtime() + 20_000L
+            } else {
+                consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
+                listenNotBeforeElapsed = SystemClock.elapsedRealtime() + speechBackoffMs(consecutiveSpeechErrors)
+            }
+            publishHeadlessOrbState()
+        }
+    }
+
+    private fun dispatchHeadlessCommand(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        OrbCaptionBus.publishUtterance(clean, final = true)
+        OrbCaptionBus.beginTurn(clean)
+        headlessAwaitingReply = true
+        headlessAwaitingReplySinceElapsed = SystemClock.elapsedRealtime()
+        listenNotBeforeElapsed = SystemClock.elapsedRealtime() + 900L
+        consecutiveSpeechErrors = 0
+        publishHeadlessOrbState(force = true)
+        runCatching { headlessViewModel().sendVoiceCommand(clean) }
+            .onFailure { error ->
+                headlessAwaitingReply = false
+                OrbCaptionBus.publishStatus(error.message ?: "Command nahi bhej paya.")
+                publishHeadlessOrbState(force = true)
+            }
+    }
+
+    private fun stopHeadlessListening() {
+        cancelStartWatchdog()
+        headlessStartPending = false
+        headlessListening = false
+        headlessTranscribing = false
+        headlessSpeech?.stop()
+        if (!ReetForegroundBus.isForeground.value) publishHeadlessOrbState()
+    }
+
+    private fun scheduleStartWatchdog() {
+        cancelStartWatchdog()
+        val token = ++watchdogToken
+        val runnable = Runnable {
+            if (token != watchdogToken) return@Runnable
+            if (headlessStartPending && !headlessListening && !headlessTranscribing) {
+                headlessStartPending = false
+                headlessSpeech?.stop()
+                consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
+                listenNotBeforeElapsed = SystemClock.elapsedRealtime() + speechBackoffMs(consecutiveSpeechErrors)
+                publishHeadlessOrbState()
+            }
+        }
+        startWatchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, START_WATCHDOG_MS)
+    }
+
+    private fun cancelStartWatchdog() {
+        watchdogToken++
+        startWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        startWatchdogRunnable = null
+    }
+
+    private fun speechBackoffMs(errors: Int): Long = when (errors.coerceAtLeast(1)) {
+        1 -> 1_200L
+        2 -> 2_500L
+        3 -> 5_000L
+        else -> 8_000L
+    }
+
+    private fun maybeEvaluateBackgroundListening(nowElapsed: Long) {
+        if (stopping || !settingsLoaded) return
+        val settings = lastSettings
+        val locked = isDeviceLocked()
+        val activeOrPending = headlessListening || headlessTranscribing || headlessStartPending
+        val hardBlocked = ReetForegroundBus.isForeground.value ||
+            !screenInteractive ||
+            locked ||
+            !hasMicPermission() ||
+            !settings.floatingPetEnabled ||
+            !settings.backgroundListeningEnabled ||
+            headlessState.speaking ||
+            headlessState.speechPending ||
+            headlessState.isStreaming ||
+            headlessState.requestInFlight ||
+            headlessAwaitingReply
+        if (hardBlocked) {
+            if (activeOrPending) stopHeadlessListening()
+            return
+        }
+        if (activeOrPending) return
+        if (nowElapsed < listenNotBeforeElapsed) return
+        val speech = ensureHeadlessSpeech()
+        if (!speech.isAvailable()) {
+            listenNotBeforeElapsed = nowElapsed + 15_000L
+            return
+        }
+        headlessTranscribing = false
+        headlessStartPending = true
+        headlessListening = false
+        scheduleStartWatchdog()
+        publishHeadlessOrbState()
+        speech.start(settings.speechLanguage)
+    }
+
+    private suspend fun maybeRunProactiveCheckin(nowWallMs: Long) {
+        if (stopping || !settingsLoaded || checkinRunning) return
+        if (!checkinLoaded) {
+            checkinLoaded = true
+            lastCheckinAtMs = withContext(Dispatchers.IO) {
+                runCatching { app.settingsRepository.lastCheckinAt() }.getOrDefault(0L)
+            }
+        }
+        if (!lastSettings.proactiveCheckinsEnabled) return
+        val busy = headlessState.speaking ||
+            headlessState.speechPending ||
+            headlessState.isStreaming ||
+            headlessState.requestInFlight ||
+            headlessListening ||
+            headlessTranscribing ||
+            headlessStartPending ||
+            headlessAwaitingReply ||
+            headlessState.pendingConfirmation != null
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val due = ProactiveCheckinPolicy.shouldCheckIn(
+            nowMs = nowWallMs,
+            lastCheckinAtMs = lastCheckinAtMs,
+            enabled = lastSettings.proactiveCheckinsEnabled &&
+                lastSettings.floatingPetEnabled &&
+                !isDeviceLocked(),
+            appInForeground = ReetForegroundBus.isForeground.value,
+            screenInteractive = screenInteractive,
+            userBusy = busy,
+            hourOfDay = hour,
+            firstEligibleAtMs = serviceStartedAtMs + ProactiveCheckinPolicy.FIRST_CHECKIN_DELAY_MS,
+        )
+        if (!due) return
+        checkinRunning = true
+        try {
+            val variant = (nowWallMs / ProactiveCheckinPolicy.CHECKIN_INTERVAL_MS).toInt().coerceAtLeast(0)
+            val message = ProactiveCheckinPolicy.buildMessage(
+                hourOfDay = hour,
+                userName = lastSettings.userName,
+                variant = variant,
+            )
+            OrbCaptionBus.publishCheckin(message)
+            lastCheckinAtMs = nowWallMs
+            checkinNotificationText = message
+            checkinNotificationUntilElapsed = SystemClock.elapsedRealtime() + CHECKIN_NOTIFICATION_MS
+            refreshNotification(ReetuOrbStateBus.state.value)
+            withContext(Dispatchers.IO) {
+                runCatching { app.settingsRepository.markCheckinAt(nowWallMs) }
+            }
+        } finally {
+            checkinRunning = false
+        }
+    }
+
+    private fun maybeExpireCheckinNotification(nowElapsed: Long) {
+        if (checkinNotificationText != null && nowElapsed >= checkinNotificationUntilElapsed) {
+            checkinNotificationText = null
+            checkinNotificationUntilElapsed = 0L
+            refreshNotification(ReetuOrbStateBus.state.value)
+        }
+    }
+
+    // -- translucent live caption overlay (touch-through) -----------------
+
+    private fun attachCaptionOverlay(wm: WindowManager) {
+        if (captionRoot != null) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density).toInt()
+
+        val shape = RoundedCornerShapeDrawable(
+            radiusPx = dp(18f).toFloat(),
+            fillColor = Color.argb(230, 10, 10, 10),
+            strokeWidthPx = dp(1f),
+            strokeColor = Color.argb(87, 255, 200, 61),
+        )
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape
+            setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+            visibility = View.GONE
+        }
+        fun captionText(color: Int, sizeSp: Float): TextView = TextView(this).apply {
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            maxWidth = dp(440f)
+            setLineSpacing(0f, 1.08f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(3f)
+            }
+        }
+        val utteranceView = captionText(Color.parseColor("#FFFFC83D"), 13f)
+        val replyView = captionText(Color.parseColor("#FFFFFFFF"), 15f)
+        val statusView = captionText(Color.parseColor("#FFA8A8A8"), 11f)
+        root.addView(utteranceView)
+        root.addView(replyView)
+        root.addView(statusView)
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dp(96f)
+        }
+        val added = runCatching {
+            wm.addView(root, lp)
+            true
+        }.getOrDefault(false)
+        if (!added) return
+        captionRoot = root
+        captionUtteranceView = utteranceView
+        captionReplyView = replyView
+        captionStatusView = statusView
+        captionLayoutParams = lp
+        captionVisible = false
+        bindCaptionViews(OrbCaptionBus.state.value)
+        refreshCaptionOverlay()
+    }
+
+    private fun bindCaptionViews(caption: OrbCaptionState) {
+        captionUtteranceView?.apply {
+            text = caption.utterance
+            visibility = if (caption.utterance.isNotBlank()) View.VISIBLE else View.GONE
+        }
+        captionReplyView?.apply {
+            text = caption.reply
+            visibility = if (caption.reply.isNotBlank()) View.VISIBLE else View.GONE
+        }
+        captionStatusView?.apply {
+            text = caption.status
+            visibility = if (caption.status.isNotBlank()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun shouldShowCaption(): Boolean {
+        if (stopping) return false
+        val caption = OrbCaptionBus.state.value
+        if (caption.isEmpty) return false
+        if (ReetForegroundBus.isForeground.value && ReetForegroundBus.hudVisible.value) return false
+        return SystemClock.elapsedRealtime() - lastCaptionVisibleElapsed < CAPTION_IDLE_HIDE_MS
+    }
+
+    private fun refreshCaptionOverlay() {
+        val root = captionRoot ?: return
+        val show = shouldShowCaption()
+        val desired = if (show) View.VISIBLE else View.GONE
+        if (captionVisible != show || root.visibility != desired) {
+            captionVisible = show
+            root.visibility = desired
+        }
+    }
+
+    private class RoundedCornerShapeDrawable(
+        radiusPx: Float,
+        fillColor: Int,
+        strokeWidthPx: Int,
+        strokeColor: Int,
+    ) : GradientDrawable() {
+        init {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(fillColor)
+            setStroke(strokeWidthPx, strokeColor)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -279,7 +992,8 @@ class ReetFloatingPetService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -402,6 +1116,7 @@ class ReetFloatingPetService : Service() {
         container.addView(menu)
         rootLayout = container
         wm.addView(container, params)
+        attachCaptionOverlay(wm)
     }
 
     private fun makeMenuRow(
@@ -550,11 +1265,20 @@ class ReetFloatingPetService : Service() {
         private const val NOTIFICATION_ID = 4108
         private const val FALLBACK_OPEN_NOTIFICATION_ID = 4109
 
+        private const val SERVICE_TICK_MS = 350L
+        private const val CAPTION_IDLE_HIDE_MS = 10_000L
+        private const val CHECKIN_NOTIFICATION_MS = 15_000L
+        private const val AWAITING_REPLY_TIMEOUT_MS = 3_000L
+        private const val START_WATCHDOG_MS = 6_000L
+        private const val SPEECH_END_GRACE_MS = 650L
+        private const val BACKGROUND_START_GRACE_MS = 180L
+
         fun start(context: Context): Boolean {
             if (!Settings.canDrawOverlays(context)) return false
             val intent = Intent(context, ReetFloatingPetService::class.java).setAction(ACTION_START)
-            ContextCompat.startForegroundService(context, intent)
-            return true
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.isSuccess
         }
 
         fun stop(context: Context) {

@@ -47,10 +47,11 @@ class TtsPlayer(context: Context) {
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
 
-    fun speak(text: String, settings: AppSettings, elevenLabsKey: String = "") {
-        if (released) return
+    /** Returns true when background synthesis actually started for [text]. */
+    fun speak(text: String, settings: AppSettings, elevenLabsKey: String = ""): Boolean {
+        if (released) return false
         val clean = NeuralTtsUtils.prepareSpeechText(text)
-        if (clean.isBlank()) return
+        if (clean.isBlank()) return false
         stopPlaybackOnly()
         onSpeakingChanged?.invoke(false)
 
@@ -77,6 +78,7 @@ class TtsPlayer(context: Context) {
                 },
             )
         }
+        return true
     }
 
     fun pauseOrStop() {

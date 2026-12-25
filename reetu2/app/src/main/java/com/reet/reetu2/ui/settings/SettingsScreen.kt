@@ -243,6 +243,29 @@ fun SettingsScreen(
                         viewModel.updateSettings { it.copy(notificationsEnabled = enabled) }
                     }
                 },
+                onToggleBackgroundListening = { enabled ->
+                    viewModel.updateSettings { it.copy(backgroundListeningEnabled = enabled) }
+                    if (enabled) {
+                        val overlayOk = Settings.canDrawOverlays(context)
+                        val micOk = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        viewModel.notify(
+                            if (!overlayOk || !micOk) {
+                                "Background listening needs Floating orb overlay and microphone permission."
+                            } else {
+                                "Background voice listening on."
+                            },
+                        )
+                    }
+                },
+                onToggleProactiveCheckins = { enabled ->
+                    viewModel.updateSettings { it.copy(proactiveCheckinsEnabled = enabled) }
+                    if (enabled && !Settings.canDrawOverlays(context)) {
+                        viewModel.notify("Proactive check-ins need Floating orb overlay permission.")
+                    }
+                },
                 onDismissMessage = viewModel::dismissMessage,
             )
 
@@ -317,6 +340,8 @@ private fun SettingsRoot(
     onOpenAbout: () -> Unit,
     onToggleFloatingOrb: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
+    onToggleBackgroundListening: (Boolean) -> Unit,
+    onToggleProactiveCheckins: (Boolean) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     val settings = state.settings
@@ -415,6 +440,22 @@ private fun SettingsRoot(
                         checked = settings.floatingPetEnabled,
                         onCheckedChange = onToggleFloatingOrb,
                         icon = Icons.Outlined.Layers,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Background voice listening",
+                        subtitle = "Keep listening for voice commands while the orb is over other apps (needs overlay + mic permission)",
+                        checked = settings.backgroundListeningEnabled,
+                        onCheckedChange = onToggleBackgroundListening,
+                        icon = Icons.Outlined.RecordVoiceOver,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Proactive check-ins",
+                        subtitle = "Occasionally ask how you're doing (8 AM–10 PM) and remember what you share",
+                        checked = settings.proactiveCheckinsEnabled,
+                        onCheckedChange = onToggleProactiveCheckins,
+                        icon = Icons.Outlined.AutoAwesome,
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
