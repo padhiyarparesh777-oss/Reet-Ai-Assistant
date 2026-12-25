@@ -31,6 +31,8 @@ class ReetQuickTileService : TileService() {
             subtitle = when {
                 !micGranted -> "Mic needed"
                 currentOrb == OrbState.LISTENING -> "Listening"
+                currentOrb == OrbState.THINKING -> "Thinking"
+                currentOrb == OrbState.ACTING -> "Acting"
                 currentOrb == OrbState.SPEAKING -> "Speaking"
                 else -> "Tap to talk"
             }
@@ -40,21 +42,31 @@ class ReetQuickTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val intent = Intent(this, MainActivity::class.java).apply {
-            putExtra(EXTRA_OPEN_VOICE, true)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val launch: () -> Unit = {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                putExtra(EXTRA_OPEN_VOICE, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val pi = PendingIntent.getActivity(
+                        this,
+                        401,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    startActivityAndCollapse(pi)
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityAndCollapse(intent)
+                }
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pi = PendingIntent.getActivity(
-                this,
-                401,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            startActivityAndCollapse(pi)
+            // Android 14+ blocks background activity launches unless the tile unlocks the device first.
+            unlockAndRun(launch)
         } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
+            launch()
         }
     }
 

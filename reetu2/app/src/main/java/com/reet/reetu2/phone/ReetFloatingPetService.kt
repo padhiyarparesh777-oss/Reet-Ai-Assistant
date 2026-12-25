@@ -10,8 +10,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -27,6 +29,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.reet.reetu2.MainActivity
@@ -39,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
@@ -54,6 +58,7 @@ class ReetFloatingPetService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var snapAnimator: ValueAnimator? = null
     private var foregroundStarted = false
+    private var preMenuX: Int? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -69,35 +74,85 @@ class ReetFloatingPetService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForegroundNotification(ReetuOrbStateBus.state.value)
         when (intent?.action) {
             ACTION_STOP -> {
-                serviceScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        val repo = (application as ReetApp).settingsRepository
-                        val cur = repo.current()
-                        if (cur.floatingPetEnabled) repo.save(cur.copy(floatingPetEnabled = false))
-                    }
+                // Notification actions are delivered via getForegroundService(), so satisfy the
+                // startForeground contract only when this process wasn't already foreground.
+                if (!foregroundStarted) {
+                    ensureForegroundNotification(ReetuOrbStateBus.state.value)
                 }
-                stopSelf()
+                hideAndStop()
                 return START_NOT_STICKY
             }
             ACTION_STOP_ACTIVE -> {
                 ReetuOrbStateBus.requestStop()
-                return START_STICKY
-            }
-            else -> {
                 if (!Settings.canDrawOverlays(this)) {
+                    if (!foregroundStarted) {
+                        ensureForegroundNotification(ReetuOrbStateBus.state.value)
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    foregroundStarted = false
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                ensureForegroundNotification(ReetuOrbStateBus.state.value)
                 if (rootLayout == null) {
                     attachOrbOverlay()
                     observeOrbState()
                 }
+                return START_STICKY
+            }
+            else -> {
+                if (!Settings.canDrawOverlays(this)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    foregroundStarted = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                ensureForegroundNotification(ReetuOrbStateBus.state.value)
+                if (rootLayout == null) {
+                    attachOrbOverlay()
+                    observeOrbState()
+                }
+                return START_STICKY
             }
         }
-        return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val container = rootLayout ?: return
+        val lp = layoutParams ?: return
+        val wm = windowManager ?: return
+        setMenuExpanded(false)
+        val bounds = currentScreenBounds(wm)
+        val orbSizePx = (72f * resources.displayMetrics.density).toInt()
+        val minY = (24f * resources.displayMetrics.density).toInt()
+        val maxY = (bounds.height() - (96f * resources.displayMetrics.density).toInt()).coerceAtLeast(minY)
+        lp.x = lp.x.coerceIn(0, (bounds.width() - orbSizePx).coerceAtLeast(0))
+        lp.y = lp.y.coerceIn(minY, maxY)
+        runCatching { wm.updateViewLayout(container, lp) }
+        snapToNearestEdge(container, lp, bounds.width(), orbSizePx)
+    }
+
+    private fun hideAndStop() {
+        foregroundStarted = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        serviceScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val repo = (application as ReetApp).settingsRepository
+                    val cur = repo.current()
+                    if (cur.floatingPetEnabled) repo.save(cur.copy(floatingPetEnabled = false))
+                }
+            }
+            stopSelf()
+        }
+    }
+
+    private fun currentScreenBounds(wm: WindowManager): Rect {
+        val bounds = wm.currentWindowMetrics.bounds
+        return Rect(0, 0, bounds.width(), bounds.height())
     }
 
     private fun observeOrbState() {
@@ -173,13 +228,13 @@ class ReetFloatingPetService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopActiveIntent = PendingIntent.getService(
+        val stopActiveIntent = PendingIntent.getForegroundService(
             this,
             504,
             Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_STOP_ACTIVE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val hideIntent = PendingIntent.getService(
+        val hideIntent = PendingIntent.getForegroundService(
             this,
             503,
             Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_STOP),
@@ -215,8 +270,9 @@ class ReetFloatingPetService : Service() {
         val density = resources.displayMetrics.density
         fun dp(v: Float): Int = (v * density).toInt()
 
-        val screenWidth = resources.displayMetrics.widthPixels
-        val screenHeight = resources.displayMetrics.heightPixels
+        val initialBounds = currentScreenBounds(wm)
+        val screenWidth = initialBounds.width()
+        val screenHeight = initialBounds.height()
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -279,14 +335,7 @@ class ReetFloatingPetService : Service() {
         menu.addView(
             makeMenuRow(label = "Hide", textColorHex = "#FFF87171", fillHex = "#FF111821") {
                 setMenuExpanded(false)
-                serviceScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        val repo = (application as ReetApp).settingsRepository
-                        val cur = repo.current()
-                        repo.save(cur.copy(floatingPetEnabled = false))
-                    }
-                }
-                stopSelf()
+                hideAndStop()
             },
         )
 
@@ -303,6 +352,7 @@ class ReetFloatingPetService : Service() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     snapAnimator?.cancel()
+                    preMenuX = null
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startX = lp.x
@@ -323,8 +373,9 @@ class ReetFloatingPetService : Service() {
                         setMenuExpanded(false)
                     }
                     if (moved) {
-                        lp.x = (startX + dx).toInt().coerceIn(0, (screenWidth - dp(72f)).coerceAtLeast(0))
-                        lp.y = (startY + dy).toInt().coerceIn(dp(24f), (screenHeight - dp(96f)).coerceAtLeast(dp(24f)))
+                        val bounds = currentScreenBounds(wm)
+                        lp.x = (startX + dx).toInt().coerceIn(0, (bounds.width() - dp(72f)).coerceAtLeast(0))
+                        lp.y = (startY + dy).toInt().coerceIn(dp(24f), (bounds.height() - dp(96f)).coerceAtLeast(dp(24f)))
                         runCatching { wm.updateViewLayout(container, lp) }
                     }
                     true
@@ -333,7 +384,7 @@ class ReetFloatingPetService : Service() {
                     mainHandler.removeCallbacks(longPressRunnable)
                     orb.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
                     if (moved) {
-                        snapToNearestEdge(container, lp, screenWidth, dp(72f))
+                        snapToNearestEdge(container, lp, currentScreenBounds(wm).width(), dp(72f))
                     } else if (!longPressTriggered) {
                         if (menu.visibility == View.VISIBLE) {
                             setMenuExpanded(false)
@@ -371,9 +422,10 @@ class ReetFloatingPetService : Service() {
             setTextColor(Color.parseColor(textColorHex))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             background = bg
-            minHeight = dp(40f)
+            minHeight = dp(48f)
+            minWidth = dp(120f)
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -389,10 +441,12 @@ class ReetFloatingPetService : Service() {
         val container = rootLayout ?: return
         val lp = layoutParams ?: return
         val wm = windowManager ?: return
+        val density = resources.displayMetrics.density
+        val orbWidth = (72f * density).toInt()
+        val bounds = currentScreenBounds(wm)
         mainHandler.removeCallbacks(autoCollapseMenu)
         if (expanded) {
-            val screenWidth = resources.displayMetrics.widthPixels
-            val onRightHalf = lp.x > screenWidth / 2
+            val onRightHalf = lp.x + orbWidth / 2 > bounds.width() / 2
             val orb = orbView
             if (orb != null) {
                 container.removeAllViews()
@@ -405,6 +459,15 @@ class ReetFloatingPetService : Service() {
                 }
             }
             menu.visibility = View.VISIBLE
+            if (onRightHalf) {
+                if (preMenuX == null) preMenuX = lp.x
+                menu.measure(
+                    View.MeasureSpec.makeMeasureSpec(bounds.width(), View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                )
+                val menuWidthWithMargins = menu.measuredWidth + (12f * density).toInt()
+                lp.x = ((preMenuX ?: lp.x) - menuWidthWithMargins).coerceAtLeast(0)
+            }
             menu.alpha = 0f
             menu.scaleX = 0.92f
             menu.scaleY = 0.92f
@@ -413,6 +476,10 @@ class ReetFloatingPetService : Service() {
             mainHandler.postDelayed(autoCollapseMenu, 5500L)
         } else if (menu.visibility == View.VISIBLE) {
             menu.visibility = View.GONE
+            preMenuX?.let { savedX ->
+                lp.x = savedX.coerceIn(0, (bounds.width() - orbWidth).coerceAtLeast(0))
+                preMenuX = null
+            }
             runCatching { wm.updateViewLayout(container, lp) }
         }
     }
@@ -442,7 +509,37 @@ class ReetFloatingPetService : Service() {
             if (openVoice) putExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        startActivity(intent)
+        runCatching {
+            startActivity(intent)
+        }.onFailure {
+            runCatching {
+                val pi = PendingIntent.getActivity(
+                    this,
+                    if (openVoice) 505 else 506,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Reetu Voice Orb",
+                    NotificationManager.IMPORTANCE_LOW,
+                )
+                manager.createNotificationChannel(channel)
+                val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_reet)
+                    .setContentTitle(if (openVoice) "Tap to talk to Reetu" else "Tap to open Reetu")
+                    .setContentText("Background launch was blocked by system settings.")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+                manager.notify(FALLBACK_OPEN_NOTIFICATION_ID, fallback)
+            }
+            runCatching {
+                Toast.makeText(this, "Tap the Reetu notification to open.", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     companion object {
@@ -451,6 +548,7 @@ class ReetFloatingPetService : Service() {
         const val ACTION_STOP_ACTIVE = "com.reet.reetu2.pet.STOP_ACTIVE"
         private const val CHANNEL_ID = "reet_floating_pet"
         private const val NOTIFICATION_ID = 4108
+        private const val FALLBACK_OPEN_NOTIFICATION_ID = 4109
 
         fun start(context: Context): Boolean {
             if (!Settings.canDrawOverlays(context)) return false
