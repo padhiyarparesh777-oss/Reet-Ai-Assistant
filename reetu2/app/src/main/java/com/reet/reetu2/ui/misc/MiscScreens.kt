@@ -29,7 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +59,11 @@ private val faqs = listOf(
     ),
     Faq(
         "Where are my API keys and memories stored?",
-        "API keys are encrypted with AES-GCM in Android Keystore. Chats and memories stay in local SQLite on your device with allowBackup=false.",
+        "API keys are encrypted with AES-GCM in Android Keystore. Chats, memories, notes, reminders, and settings stay in local storage on this device with allowBackup=false. Cloud memory sync is off by default; if you turn it on, memories sync only to the Firebase project you configure.",
+    ),
+    Faq(
+        "What data leaves my device?",
+        "Chats, memories, notes, reminders, and settings stay in local app storage. Your prompts (plus relevant memories or attachments) are sent to the AI provider you are using. With the default Free AI (no key), prompts go to a third-party public endpoint (currently text.pollinations.ai); adding your own OpenAI, Gemini, Groq, Anthropic, or custom key sends requests to that provider or your configured proxy instead. The default Free Neural voice also sends reply text to a third-party Hugging Face Space — switch to Device Android TTS for offline speech. There are no Reetu accounts, ads, or analytics by default.",
     ),
     Faq(
         "How do I use the floating orb or Quick Settings tile?",
@@ -95,7 +99,7 @@ fun HelpScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Local voice commands, device controls, and chat history work on this device. AI replies use your selected provider.",
+                    text = "Device voice commands, controls, history, memory, notes, and reminders work on this device. AI replies go to your selected provider — default Free AI (no key) uses a public third-party endpoint. Free Neural TTS also uses a third-party service; choose Device TTS for offline speech.",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                     modifier = Modifier.padding(bottom = 4.dp),
@@ -112,7 +116,7 @@ fun HelpScreen(onBack: () -> Unit) {
 @Composable
 private fun FaqRow(faq: Faq) {
     val type = LocalReetuTypography.current
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     val rotation by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Surface(
         shape = RoundedCornerShape(ReetuRadius.md),

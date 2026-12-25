@@ -3,7 +3,7 @@ name: Build Reetu2.0 APK
 on:
   workflow_dispatch:
   push:
-    branches: [reetu2-build, reetu2-brain]
+    branches: [reetu2-build, reetu2-brain, reetu2-settings-fix]
     paths:
       - 'reetu2/**'
       - '.github/workflows/build-reetu2-apk.yml'

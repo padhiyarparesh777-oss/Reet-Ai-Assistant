@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -42,7 +41,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,20 +80,20 @@ fun ProvidersScreen(
 ) {
     val type = LocalReetuTypography.current
     val settings = state.settings
-    val proxyActive = settings.proxyEnabled && settings.proxyUrl.isNotBlank()
-    val enabledModels = state.providers
-        .filter { it.config.enabled }
-        .flatMap { ModelCatalog.modelsFor(it.config) }
-    val activeModel = ModelCatalog.resolveActive(enabledModels, settings.activeModelKey)
-    val fallbackLabel = enabledModels.firstOrNull { it.key == settings.fallbackModelKey }
-        ?.let { "${it.label} · ${it.providerLabel}" }
-        ?: "None"
+    val usableModels = remember(state.providers, settings) { state.usableModels() }
+    val activeModel = ModelCatalog.resolveActive(usableModels, settings.activeModelKey)
 
-    var showPresetKeys by remember { mutableStateOf(false) }
+    var showPresetKeys by rememberSaveable { mutableStateOf(false) }
+    // Typed secrets stay in plain remember (not saved instance state).
     var groqInput by remember { mutableStateOf("") }
     var elevenInput by remember { mutableStateOf("") }
-    val groqMasked = remember(state.loaded, state.message) { viewModel.groqKeyMasked() }
-    val elevenMasked = remember(state.loaded, state.message) { viewModel.elevenLabsKeyMasked() }
+    // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
+    val groqMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.groqKeyMasked()
+    }
+    val elevenMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.elevenLabsKeyMasked()
+    }
 
     Box(
         modifier = Modifier
@@ -124,7 +125,7 @@ fun ProvidersScreen(
                 }
 
                 Text(
-                    text = "Keys are encrypted in Android Keystore and never included in backups. Built-in Free AI works with no key.",
+                    text = "Keys are encrypted in Android Keystore and never included in backups. Built-in Free AI works with no key (it sends prompts to a public third-party endpoint).",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                 )
@@ -132,25 +133,25 @@ fun ProvidersScreen(
                 SectionHeader("Model & failover")
                 SettingsGroup {
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
-                        if (enabledModels.isNotEmpty()) {
+                        if (usableModels.isNotEmpty()) {
                             ReetuSelectionRow(
                                 label = "Active model",
                                 value = activeModel?.let { "${it.label} · ${it.providerLabel}" } ?: "Auto",
-                                options = enabledModels.map { it.key to "${it.label} · ${it.providerLabel}" },
+                                options = usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
                                 onSelect = { key -> viewModel.updateSettings { it.copy(activeModelKey = key) } },
                             )
-                            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                        } else {
+                            Text(
+                                text = "No usable provider yet. Enable Free AI or add a key below so models appear in this picker.",
+                                style = type.meta,
+                                color = ReetuColors.textMuted,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
                         }
-                        ReetuSelectionRow(
-                            label = "Fallback model",
-                            value = fallbackLabel,
-                            options = listOf("" to "None") + enabledModels.map { it.key to "${it.label} · ${it.providerLabel}" },
-                            onSelect = { key -> viewModel.updateSettings { it.copy(fallbackModelKey = key) } },
-                        )
                     }
                 }
                 Text(
-                    text = "Used only when the primary model fails before emitting text.",
+                    text = "Only enabled providers that are actually usable (Free AI, or providers with a saved/preset key) are listed. If one fails before replying, Reetu automatically tries the next usable provider.",
                     style = type.meta,
                     color = ReetuColors.textMuted,
                     modifier = Modifier.padding(horizontal = ReetuSpacing.xxs),
@@ -159,25 +160,22 @@ fun ProvidersScreen(
                 SectionHeader("Providers")
                 state.providers.forEach { provider ->
                     val hasUrl = provider.config.baseUrl.isNotBlank()
-                    val ready = proxyActive || if (provider.config.type.requiresKey) {
-                        hasUrl && provider.hasKey
-                    } else {
-                        hasUrl
-                    }
+                    val usable = provider.isUsable(settings)
                     val dotColor = when {
                         !provider.config.enabled -> ReetuColors.textMuted
-                        ready -> ReetuColors.success
+                        usable -> ReetuColors.success
                         else -> ReetuColors.warning
                     }
                     val statusText = when {
                         !provider.config.enabled -> "Off"
-                        ready -> "Ready"
+                        usable -> "Ready"
                         !hasUrl -> "Needs URL"
-                        else -> "Needs key"
+                        provider.config.type.requiresKey -> "Needs key"
+                        else -> "Not ready"
                     }
                     val statusTone = when {
                         !provider.config.enabled -> StatusTone.NEUTRAL
-                        ready -> StatusTone.SUCCESS
+                        usable -> StatusTone.SUCCESS
                         else -> StatusTone.WARNING
                     }
 
@@ -291,7 +289,7 @@ fun ProvidersScreen(
                                 value = groqInput,
                                 onValueChange = { groqInput = it },
                                 label = { Text("Groq API key") },
-                                placeholder = { Text(if (groqMasked.isNotBlank()) "Saved: $groqMasked" else "gsk_...") },
+                                placeholder = { Text(savedKeyPlaceholder(groqMasked, "gsk_...")) },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
@@ -303,7 +301,7 @@ fun ProvidersScreen(
                                 value = elevenInput,
                                 onValueChange = { elevenInput = it },
                                 label = { Text("ElevenLabs API key (optional)") },
-                                placeholder = { Text(if (elevenMasked.isNotBlank()) "Saved: $elevenMasked" else "Paste xi-api-key") },
+                                placeholder = { Text(savedKeyPlaceholder(elevenMasked, "Paste xi-api-key")) },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
@@ -334,8 +332,15 @@ fun ProvidersScreen(
                                 ) {
                                     Text("Save keys", style = type.label, color = ReetuColors.accentInk)
                                 }
-                                if (groqMasked.isNotBlank()) StatusPill("Groq saved", tone = StatusTone.SUCCESS)
-                                if (elevenMasked.isNotBlank()) StatusPill("Voice saved", tone = StatusTone.SUCCESS)
+                                if (groqMasked?.isNotBlank() == true) StatusPill("Groq saved", tone = StatusTone.SUCCESS)
+                                if (elevenMasked?.isNotBlank() == true) StatusPill("Voice saved", tone = StatusTone.SUCCESS)
+                            }
+                            if (groqMasked?.isNotBlank() == true || elevenMasked?.isNotBlank() == true) {
+                                Text(
+                                    text = "To remove a saved key, open the Groq/OpenAI/Gemini/etc. provider below and tap Clear saved key (or clear the ElevenLabs key in Voice settings). A built-in preset Groq key may still work if present.",
+                                    style = type.meta,
+                                    color = ReetuColors.textMuted,
+                                )
                             }
                         }
                     }
@@ -357,6 +362,7 @@ fun ProvidersScreen(
                 viewModel.deleteProvider(editing.config)
                 onEditProvider(null)
             },
+            onClearKey = { viewModel.clearProviderKey(editing.config) },
         )
     }
 }
@@ -368,11 +374,13 @@ fun ProviderEditorDialog(
     onSave: (ProviderConfig, String?) -> Unit,
     onTest: (ProviderConfig, String) -> Unit,
     onDelete: () -> Unit,
+    onClearKey: (() -> Unit)? = null,
 ) {
     val type = LocalReetuTypography.current
-    var label by remember(provider.config.id) { mutableStateOf(provider.config.label) }
-    var baseUrl by remember(provider.config.id) { mutableStateOf(provider.config.baseUrl) }
-    var model by remember(provider.config.id) { mutableStateOf(provider.config.model) }
+    var label by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.label) }
+    var baseUrl by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.baseUrl) }
+    var model by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.model) }
+    // Pending API key input is a secret: keep it in plain remember, not saved instance state.
     var apiKey by remember(provider.config.id) { mutableStateOf("") }
 
     AlertDialog(
@@ -468,6 +476,33 @@ fun ProviderEditorDialog(
                     colors = reetuTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (provider.hasKey) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "A key is saved in Android Keystore. Leave the field blank to keep it, or paste a new key to replace it.",
+                            style = type.meta,
+                            color = ReetuColors.textSecondary,
+                        )
+                        if (onClearKey != null) {
+                            TextButton(
+                                onClick = {
+                                    apiKey = ""
+                                    onClearKey()
+                                },
+                                modifier = Modifier.align(Alignment.Start),
+                            ) {
+                                Text("Clear saved key", color = ReetuColors.danger)
+                            }
+                        }
+                        if (provider.config.type == ProviderType.GROQ) {
+                            Text(
+                                text = "A built-in preset Groq key may still work after clearing your saved key.",
+                                style = type.meta,
+                                color = ReetuColors.textSecondary,
+                            )
+                        }
+                    }
+                }
                 if (provider.testResult != null) {
                     Text(
                         text = provider.testResult,
