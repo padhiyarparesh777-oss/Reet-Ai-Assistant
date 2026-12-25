@@ -472,7 +472,7 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
             frame = model.step(1f / 60f, OrbState.IDLE, timeSec = i / 60f)
             assertTrue(frame.energy.isFinite() && frame.rotationSpeed.isFinite())
             assertTrue(frame.energy in 0.18f..1.35f)
-            assertTrue(frame.rotationSpeed in 0.45f..2.55f)
+            assertTrue(frame.rotationSpeed in 0.24f..1.60f)
         }
         assertEquals(CoreReactionModel.IDLE_ENERGY, frame.energy, 0.02f)
         assertEquals(CoreReactionModel.IDLE_SPEED, frame.rotationSpeed, 0.03f)
@@ -490,7 +490,7 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         assertTrue(frame.amplitude > 0.85f)
         assertTrue(frame.bass > 0.5f)
         assertTrue(frame.energy > idleEnergy + 0.2f)
-        assertTrue(frame.rotationSpeed > idleSpeed + 0.3f)
+        assertTrue(frame.rotationSpeed > idleSpeed + 0.2f)
 
         val live = model.step(
             dtRaw = 1f / 60f,

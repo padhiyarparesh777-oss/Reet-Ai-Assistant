@@ -65,11 +65,11 @@ internal class CoreReactionModel {
             }
             OrbState.THINKING -> {
                 baseEnergy = 0.52f
-                baseSpeed = 1.72f
+                baseSpeed = 1.08f
             }
             OrbState.ACTING -> {
                 baseEnergy = 0.64f
-                baseSpeed = 1.52f
+                baseSpeed = 0.96f
             }
             OrbState.LISTENING -> {
                 val livePresent = liveAudio && (la > 0.002f || lb > 0.002f || lm > 0.002f || lt > 0.002f)
@@ -83,7 +83,7 @@ internal class CoreReactionModel {
                 targetMid = bands.mid
                 targetTreble = bands.treble
                 baseEnergy = 0.36f
-                baseSpeed = 1.10f
+                baseSpeed = 0.72f
             }
             OrbState.SPEAKING -> {
                 val livePresent = liveAudio && (la > 0.004f || lb > 0.004f || lm > 0.004f || lt > 0.004f)
@@ -99,7 +99,7 @@ internal class CoreReactionModel {
                 targetMid = bands.mid
                 targetTreble = bands.treble
                 baseEnergy = 0.34f
-                baseSpeed = 1.02f
+                baseSpeed = 0.66f
             }
             else -> {
                 baseEnergy = IDLE_ENERGY
@@ -116,8 +116,8 @@ internal class CoreReactionModel {
             .coerceIn(0.18f, 1.35f)
         energy = envelope(energy, energyTarget, dt, 0.20f, 0.42f)
 
-        val speedTarget = (baseSpeed + 0.62f * amplitude + 0.28f * bass + 0.18f * mid)
-            .coerceIn(0.45f, 2.55f)
+        val speedTarget = (baseSpeed + 0.34f * amplitude + 0.16f * bass + 0.10f * mid)
+            .coerceIn(0.24f, 1.60f)
         rotationSpeed = envelope(rotationSpeed, speedTarget, dt, 0.30f, 0.45f)
 
         val glowTarget = (0.42f + 0.50f * energy + 0.35f * bass + 0.25f * amplitude + 0.10f * treble)
@@ -142,10 +142,10 @@ internal class CoreReactionModel {
         }
         val baseSpeed = when (state) {
             OrbState.IDLE -> IDLE_SPEED
-            OrbState.THINKING -> 1.60f
-            OrbState.ACTING -> 1.48f
-            OrbState.LISTENING -> 1.00f
-            OrbState.SPEAKING -> 0.98f
+            OrbState.THINKING -> 1.02f
+            OrbState.ACTING -> 0.92f
+            OrbState.LISTENING -> 0.68f
+            OrbState.SPEAKING -> 0.62f
         }
         energy = baseEnergy
         rotationSpeed = baseSpeed
@@ -172,6 +172,6 @@ internal class CoreReactionModel {
 
     companion object {
         const val IDLE_ENERGY = 0.28f
-        const val IDLE_SPEED = 0.55f
+        const val IDLE_SPEED = 0.30f
     }
 }
