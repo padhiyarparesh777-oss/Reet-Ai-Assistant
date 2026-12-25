@@ -114,7 +114,7 @@ void main() {
     vec2 pc = gl_PointCoord * 2.0 - 1.0;
     float r = length(pc);
     if (r > 1.0) discard;
-    float core = smoothstep(1.0, 0.0, r);
+    float core = 1.0 - smoothstep(0.0, 1.0, r);
     vec3 col = particleRamp(vHeat);
     float alpha;
     if (vKind < 0.5) {
@@ -124,14 +124,14 @@ void main() {
     } else if (vKind < 1.5) {
         float d = abs(pc.x) + abs(pc.y);
         if (d > 0.94) discard;
-        float dia = smoothstep(0.94, 0.10, d);
+        float dia = 1.0 - smoothstep(0.10, 0.94, d);
         alpha = dia * 0.92;
         col = mix(col, vec3(1.0, 0.98, 0.9), 0.32 + 0.55 * core);
     } else {
         vec2 q = abs(pc);
         float box = max(q.x, q.y);
         if (box > 0.86) discard;
-        float edge = smoothstep(0.86, 0.52, box);
+        float edge = 1.0 - smoothstep(0.52, 0.86, box);
         alpha = (0.18 + 0.82 * edge) * 0.82;
         col = mix(col, vec3(1.0, 0.95, 0.8), 0.25);
     }

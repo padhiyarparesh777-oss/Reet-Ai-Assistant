@@ -31,6 +31,8 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
 
     var onFirstFrame: (() -> Unit)? = null
 
+    var onRenderFailure: (() -> Unit)? = null
+
     @Volatile
     private var alive = true
 
@@ -53,9 +55,6 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
         isClickable = false
         isFocusable = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        coreRenderer.onFirstFrame = {
-            post { onFirstFrame?.invoke() }
-        }
         surfaceTextureListener = this
     }
 
@@ -158,10 +157,21 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
         private val egl = CoreEglWindow()
         private var lastWidth = startWidth
         private var lastHeight = startHeight
+        private var firstFramePresented = false
 
         fun shutdown() {
             running = false
             synchronized(lock) { lock.notifyAll() }
+        }
+
+        private fun isActiveThread(): Boolean = synchronized(lock) {
+            running && alive && renderThread === this
+        }
+
+        private fun reportRenderFailure() {
+            if (isActiveThread()) {
+                this@CoreTextureView.post { onRenderFailure?.invoke() }
+            }
         }
 
         override fun run() {
@@ -170,6 +180,7 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
                 created = egl.create(surfaceTexture)
                 if (!created) {
                     Log.e(TAG, "Unable to create ES3 EGL surface")
+                    reportRenderFailure()
                     return
                 }
                 coreRenderer.onSurfaceCreated()
@@ -187,7 +198,7 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
                         if (!running || !alive) break
                         w = viewWidth
                         h = viewHeight
-                        dirty = false
+                        if (w > 0 && h > 0) dirty = false
                         continuous = coreRenderer.animated
                     }
                     if (w <= 0 || h <= 0) {
@@ -200,10 +211,25 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
                         coreRenderer.onSurfaceChanged(w, h)
                     }
                     val startedNs = System.nanoTime()
-                    coreRenderer.onDrawFrame()
+                    val rendered = coreRenderer.onDrawFrame()
+                    if (!rendered) {
+                        Log.e(TAG, "Core frame render failed")
+                        reportRenderFailure()
+                        break
+                    }
                     if (!egl.swap()) {
                         Log.e(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
+                        reportRenderFailure()
                         break
+                    }
+                    // Report health only after the first validated frame was
+                    // actually presented to the SurfaceTexture.
+                    if (!firstFramePresented) {
+                        firstFramePresented = true
+                        Log.i(TAG, "First GL core frame presented (${w}x${h})")
+                        if (isActiveThread()) {
+                            this@CoreTextureView.post { onFirstFrame?.invoke() }
+                        }
                     }
                     if (continuous) {
                         val elapsedNs = System.nanoTime() - startedNs
@@ -223,7 +249,10 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
             } catch (_: InterruptedException) {
                 // Shutdown.
             } catch (t: Throwable) {
-                if (running && alive) Log.e(TAG, "Core renderer failed", t)
+                if (running && alive) {
+                    Log.e(TAG, "Core renderer failed", t)
+                    reportRenderFailure()
+                }
             } finally {
                 if (created) egl.release()
                 synchronized(lock) {
@@ -243,9 +272,19 @@ internal class CoreTextureView(context: Context) : TextureView(context), Texture
             display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
             if (display == EGL14.EGL_NO_DISPLAY) return false
             val version = IntArray(2)
-            if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
-            if (!EGL14.eglBindAPI(EGL14.EGL_OPENGL_ES_API)) return false
-            val config = chooseConfig(display) ?: return false
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+                release()
+                return false
+            }
+            if (!EGL14.eglBindAPI(EGL14.EGL_OPENGL_ES_API)) {
+                release()
+                return false
+            }
+            val config = chooseConfig(display)
+            if (config == null) {
+                release()
+                return false
+            }
             val contextAttribs = intArrayOf(
                 EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
                 EGL14.EGL_NONE,

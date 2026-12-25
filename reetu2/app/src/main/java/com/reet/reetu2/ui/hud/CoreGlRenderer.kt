@@ -31,10 +31,6 @@ internal class CoreGlRenderer {
     @Volatile
     var animated: Boolean = true
 
-    /** Invoked once on the GL thread after the first fully rendered composite frame. */
-    @Volatile
-    var onFirstFrame: (() -> Unit)? = null
-
     @Volatile
     private var actingPulse: Float = 0f
 
@@ -84,8 +80,7 @@ internal class CoreGlRenderer {
     private var lastFrameNs = 0L
     private var wasAnimated = true
     private var staticState: OrbState? = null
-    private var firstFrameReported = false
-    private var firstFrameValidationFailed = false
+    private var sceneValidated = false
 
     private val projM = FloatArray(16)
     private val viewM = FloatArray(16)
@@ -120,8 +115,7 @@ internal class CoreGlRenderer {
         allocatedSurfaceW = -1
         allocatedSurfaceH = -1
         lastFrameNs = 0L
-        firstFrameReported = false
-        firstFrameValidationFailed = false
+        sceneValidated = false
 
         buildResources()
     }
@@ -135,8 +129,9 @@ internal class CoreGlRenderer {
         allocatedSurfaceH = -1
     }
 
-    fun onDrawFrame() {
-        if (surfaceW <= 0 || surfaceH <= 0) return
+    /** Draws one frame. Returns false when the frame could not be rendered. */
+    fun onDrawFrame(): Boolean {
+        if (surfaceW <= 0 || surfaceH <= 0) return false
         val nowNs = System.nanoTime()
         val rawDt = if (lastFrameNs == 0L) {
             1f / 60f
@@ -203,12 +198,7 @@ internal class CoreGlRenderer {
             timeValue = STATIC_TIME
             energyValue = frame.energy
         }
-        val rendered = renderFrame(frame, timeValue, energyValue)
-        if (rendered && !firstFrameReported && !firstFrameValidationFailed) {
-            firstFrameReported = true
-            Log.i(TAG, "First GL core frame rendered (${surfaceW}x${surfaceH})")
-            onFirstFrame?.invoke()
-        }
+        return renderFrame(frame, timeValue, energyValue)
     }
 
     private fun buildResources() {
@@ -448,7 +438,8 @@ internal class CoreGlRenderer {
         val bloomTargetB = bloomB
         if (scene == null || bloomTargetA == null || bloomTargetB == null ||
             particleProgram == 0 || lineProgram == 0 || shardProgram == 0 ||
-            brightProgram == 0 || blurProgram == 0 || compositeProgram == 0
+            brightProgram == 0 || blurProgram == 0 || compositeProgram == 0 ||
+            fullscreenVao == 0
         ) {
             clearScreen()
             return false
@@ -514,16 +505,16 @@ internal class CoreGlRenderer {
         GLES30.glBindVertexArray(0)
         GLES30.glDisable(GLES30.GL_BLEND)
 
-        // Sanity-check the first rendered scene once. If the geometry/shaders
-        // produced a completely black target, do not report a healthy GL frame:
-        // the Compose host will show its Canvas particle-core fallback instead.
-        if (!firstFrameReported && !firstFrameValidationFailed &&
-            !sceneHasVisiblePixels(scene)
-        ) {
-            firstFrameValidationFailed = true
-            Log.w(TAG, "First GL scene read-back was completely black")
-            clearScreen()
-            return false
+        // Validate the very first scene once. If the geometry/shaders produced a
+        // completely black target, refuse to present it as a healthy frame so
+        // the host shows its visible Canvas particle-core fallback instead.
+        if (!sceneValidated) {
+            if (!sceneHasVisiblePixels(scene)) {
+                Log.w(TAG, "First GL scene read-back was completely black")
+                clearScreen()
+                return false
+            }
+            sceneValidated = true
         }
 
         // ---- 2. Bright-pass extraction ----

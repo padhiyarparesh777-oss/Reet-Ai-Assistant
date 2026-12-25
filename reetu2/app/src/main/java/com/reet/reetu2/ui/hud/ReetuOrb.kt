@@ -90,11 +90,30 @@ fun ReetuOrb(
     val useGl = orbSize >= COMPACT_GL_THRESHOLD
     var glReady by remember { mutableStateOf(false) }
     var glTimedOut by remember { mutableStateOf(false) }
+    var lifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE -> lifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    if (useGl) {
-        LaunchedEffect(useGl) {
-            delay(GL_FIRST_FRAME_TIMEOUT_MS)
-            if (!glReady) glTimedOut = true
+    if (useGl && !glTimedOut) {
+        // Only count down while the screen is actually resumed, so sitting in a
+        // permission dialog or backgrounding the app before frame 1 does not
+        // falsely disable the GL core for the rest of the HUD visit.
+        LaunchedEffect(useGl, lifecycleResumed, glReady) {
+            if (lifecycleResumed && !glReady) {
+                delay(GL_FIRST_FRAME_TIMEOUT_MS)
+                if (!glReady) glTimedOut = true
+            }
         }
     }
 
@@ -123,6 +142,10 @@ fun ReetuOrb(
                         view.onFirstFrame = {
                             if (!glTimedOut) glReady = true
                         }
+                        view.onRenderFailure = {
+                            glReady = false
+                            glTimedOut = true
+                        }
                         view.update(state, rmsLevel, animations)
                         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                             view.onResume()
@@ -133,6 +156,10 @@ fun ReetuOrb(
                     glView = view
                     view.onFirstFrame = {
                         if (!glTimedOut) glReady = true
+                    }
+                    view.onRenderFailure = {
+                        glReady = false
+                        glTimedOut = true
                     }
                     view.update(state, rmsLevel, animations)
                 },
