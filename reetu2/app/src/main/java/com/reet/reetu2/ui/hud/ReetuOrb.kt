@@ -35,6 +35,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
+import kotlinx.coroutines.delay
 
 private val COMPACT_GL_THRESHOLD = 110.dp
 
@@ -87,15 +88,30 @@ fun ReetuOrb(
     }
     val interactionSource = remember { MutableInteractionSource() }
     val useGl = orbSize >= COMPACT_GL_THRESHOLD
+    var glReady by remember { mutableStateOf(false) }
+    var glTimedOut by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = modifier
+    if (useGl) {
+        LaunchedEffect(useGl) {
+            delay(GL_FIRST_FRAME_TIMEOUT_MS)
+            if (!glReady) glTimedOut = true
+        }
+    }
+
+    val orbModifier = if (onClick != null) {
+        modifier
             .size(orbSize)
             .semantics {
                 liveRegion = LiveRegionMode.Polite
                 contentDescription = cd
-                if (onClick != null) role = Role.Button
-            },
+                role = Role.Button
+            }
+    } else {
+        modifier.size(orbSize)
+    }
+
+    Box(
+        modifier = orbModifier,
         contentAlignment = Alignment.Center,
     ) {
         if (useGl) {
@@ -104,6 +120,10 @@ fun ReetuOrb(
                 factory = { ctx ->
                     CoreGLSurfaceView(ctx).also { view ->
                         glView = view
+                        view.onFirstFrame = {
+                            glReady = true
+                            glTimedOut = false
+                        }
                         view.update(state, rmsLevel, animations)
                         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                             view.onResume()
@@ -112,6 +132,10 @@ fun ReetuOrb(
                 },
                 update = { view ->
                     glView = view
+                    view.onFirstFrame = {
+                        glReady = true
+                        glTimedOut = false
+                    }
                     view.update(state, rmsLevel, animations)
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -136,7 +160,8 @@ fun ReetuOrb(
                 if (actingStepTick > lastPulseTick) glView?.pulse()
                 lastPulseTick = actingStepTick
             }
-        } else {
+        }
+        if (!useGl || glTimedOut) {
             CompactParticleCore(
                 state = state,
                 animations = animations,
@@ -156,6 +181,8 @@ fun ReetuOrb(
         }
     }
 }
+
+private const val GL_FIRST_FRAME_TIMEOUT_MS = 2000L
 
 private fun isPowerSaveMode(context: Context): Boolean = runCatching {
     (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true

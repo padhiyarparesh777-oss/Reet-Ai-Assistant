@@ -34,6 +34,10 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
     @Volatile
     var animated: Boolean = true
 
+    /** Invoked once on the GL thread after the first fully rendered composite frame. */
+    @Volatile
+    var onFirstFrame: (() -> Unit)? = null
+
     @Volatile
     private var actingPulse: Float = 0f
 
@@ -83,6 +87,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
     private var lastFrameNs = 0L
     private var wasAnimated = true
     private var staticState: OrbState? = null
+    private var firstFrameReported = false
 
     private val projM = FloatArray(16)
     private val viewM = FloatArray(16)
@@ -117,6 +122,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
         allocatedSurfaceW = -1
         allocatedSurfaceH = -1
         lastFrameNs = 0L
+        firstFrameReported = false
 
         buildResources()
     }
@@ -198,7 +204,11 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
             timeValue = STATIC_TIME
             energyValue = frame.energy
         }
-        renderFrame(frame, timeValue, energyValue)
+        val rendered = renderFrame(frame, timeValue, energyValue)
+        if (rendered && !firstFrameReported) {
+            firstFrameReported = true
+            onFirstFrame?.invoke()
+        }
     }
 
     private fun buildResources() {
@@ -430,7 +440,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
         GLES30.glDeleteTextures(1, texs, 0)
     }
 
-    private fun renderFrame(frame: CoreFrame, time: Float, energy: Float) {
+    private fun renderFrame(frame: CoreFrame, time: Float, energy: Float): Boolean {
         val tier = governor.tier
         ensureTargets(tier)
         val scene = sceneTarget
@@ -441,7 +451,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
             brightProgram == 0 || blurProgram == 0 || compositeProgram == 0
         ) {
             clearScreen()
-            return
+            return false
         }
         updateViewProjection()
 
@@ -548,6 +558,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
         GLES30.glBindVertexArray(0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        return true
     }
 
     private fun drawFullscreen(target: RenderTarget) {

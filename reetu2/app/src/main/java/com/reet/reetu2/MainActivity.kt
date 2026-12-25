@@ -16,8 +16,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -396,133 +394,130 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                 )
             } else {
                 BackHandler(enabled = backStack.size > 1) { popBack() }
-                AnimatedContent(
-                    targetState = screen,
-                    transitionSpec = {
-                        if (!animationsEnabled) {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        } else if ((initialState == Screen.HUD && targetState == Screen.CHAT) ||
-                            (initialState == Screen.CHAT && targetState == Screen.HUD)
-                        ) {
-                            (fadeIn(tween(ReetuMotion.hudChatTransitionMs)) +
-                                slideInVertically(tween(ReetuMotion.hudChatTransitionMs)) { 24 }) togetherWith
-                                fadeOut(tween(150))
-                        } else if (targetState == Screen.HUD) {
-                            fadeIn(tween(ReetuMotion.pushedSlideMs)) togetherWith
-                                (fadeOut(tween(ReetuMotion.pushedSlideMs)) +
-                                    slideOutHorizontally(tween(ReetuMotion.pushedSlideMs)) { (it * 0.08f).toInt() })
-                        } else {
-                            (fadeIn(tween(ReetuMotion.pushedSlideMs)) +
-                                slideInHorizontally(tween(ReetuMotion.pushedSlideMs)) { (it * 0.08f).toInt() }) togetherWith
-                                fadeOut(tween(140))
-                        }
-                    },
-                    label = "screen",
-                ) { target ->
-                    when (target) {
-                        Screen.HUD -> VoiceHudScreen(
-                            chatViewModel = chatViewModel,
-                            autoListenTriggerSeq = voiceTriggerSeq,
-                            handledAutoListenSeq = consumedVoiceSeq,
-                            onAutoListenConsumed = { seq -> consumedVoiceSeq = seq },
-                            onOpenChat = { navigate(Screen.CHAT) },
-                            onOpenPermissions = { navigate(Screen.PERMISSIONS) },
-                            onOpenSettings = {
-                                settingsStart = SettingsStartPage.ROOT
-                                navigate(Screen.SETTINGS)
-                            },
-                        )
-
-                        Screen.CHAT -> ChatScreen(
-                            viewModel = chatViewModel,
-                            onBack = { popBack() },
-                            onOpenSettings = {
-                                settingsStart = SettingsStartPage.ROOT
-                                navigate(Screen.SETTINGS)
-                            },
-                            onOpenProjects = { navigate(Screen.PROJECTS) },
-                        )
-
-                        Screen.PERMISSIONS -> PermissionsScreen(
-                            onBack = { popBack() },
-                        )
-
-                        Screen.SETTINGS -> SettingsScreen(
-                            viewModel = settingsViewModel,
-                            onBack = { popBack() },
-                            onOpenPermissions = { navigate(Screen.PERMISSIONS) },
-                            onOpenMemory = { navigate(Screen.MEMORY) },
-                            onOpenAbout = { navigate(Screen.ABOUT) },
-                            onOpenHelp = { navigate(Screen.HELP) },
-                            onOpenLibrary = { navigate(Screen.LIBRARY) },
-                            onOpenExplore = { navigate(Screen.EXPLORE) },
-                            onOpenProjects = { navigate(Screen.PROJECTS) },
-                            onOpenImageGen = { navigate(Screen.IMAGE) },
-                            startPage = settingsStart,
-                        )
-
-                        Screen.MEMORY -> MemoryScreen(
-                            settingsViewModel = settingsViewModel,
-                            onBack = { popBack() },
-                        )
-
-                        Screen.ABOUT -> AboutScreen(
-                            settingsViewModel = settingsViewModel,
-                            onBack = { popBack() },
-                            onOpenPermissions = { navigate(Screen.PERMISSIONS) },
-                            onOpenHelp = { navigate(Screen.HELP) },
-                        )
-
-                        Screen.LIBRARY -> Box(Modifier.navigationBarsPadding()) {
-                            LibraryScreen(
-                                viewModel = libraryViewModel,
-                                onBack = { popBack() },
-                                onOpenChat = { conversationId ->
-                                    chatViewModel.openConversation(conversationId)
-                                    navigate(Screen.CHAT)
-                                },
-                            )
-                        }
-
-                        Screen.EXPLORE -> Box(Modifier.navigationBarsPadding()) {
-                            ExploreScreen(
-                                viewModel = exploreViewModel,
-                                onBack = { popBack() },
-                                onStartAssistant = { id, name ->
-                                    chatViewModel.startWithAssistant(id, name)
-                                    navigate(Screen.CHAT)
-                                },
-                            )
-                        }
-
-                        Screen.PROJECTS -> Box(Modifier.navigationBarsPadding()) {
-                            ProjectsScreen(
-                                viewModel = projectsViewModel,
-                                onBack = { popBack() },
-                                onNewProjectChat = { projectId ->
-                                    chatViewModel.startInProject(projectId)
-                                    navigate(Screen.CHAT)
-                                },
-                                onOpenChat = { conversationId ->
-                                    chatViewModel.openConversation(conversationId)
-                                    navigate(Screen.CHAT)
-                                },
-                            )
-                        }
-
-                        Screen.IMAGE -> Box(Modifier.navigationBarsPadding()) {
-                            ImageGenScreen(
-                                viewModel = imageViewModel,
+                if (screen == Screen.HUD) {
+                    // Keep the HUD (and its GLSurfaceView particle core) directly in the
+                    // root composition. AnimatedContent wraps its content in a graphicsLayer,
+                    // which traps SurfaceView punch-hole drawing and hides the GL surface
+                    // behind the black window at rest.
+                    VoiceHudScreen(
+                        chatViewModel = chatViewModel,
+                        autoListenTriggerSeq = voiceTriggerSeq,
+                        handledAutoListenSeq = consumedVoiceSeq,
+                        onAutoListenConsumed = { seq -> consumedVoiceSeq = seq },
+                        onOpenChat = { navigate(Screen.CHAT) },
+                        onOpenPermissions = { navigate(Screen.PERMISSIONS) },
+                        onOpenSettings = {
+                            settingsStart = SettingsStartPage.ROOT
+                            navigate(Screen.SETTINGS)
+                        },
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = screen,
+                        transitionSpec = {
+                            if (!animationsEnabled) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                (fadeIn(tween(ReetuMotion.pushedSlideMs)) +
+                                    slideInHorizontally(tween(ReetuMotion.pushedSlideMs)) { (it * 0.08f).toInt() }) togetherWith
+                                    fadeOut(tween(140))
+                            }
+                        },
+                        label = "screen",
+                    ) { target ->
+                        when (target) {
+                            Screen.CHAT -> ChatScreen(
+                                viewModel = chatViewModel,
                                 onBack = { popBack() },
                                 onOpenSettings = {
-                                    settingsStart = SettingsStartPage.WEB_IMAGE
+                                    settingsStart = SettingsStartPage.ROOT
                                     navigate(Screen.SETTINGS)
                                 },
-                                onOpenLibrary = { navigate(Screen.LIBRARY) },
+                                onOpenProjects = { navigate(Screen.PROJECTS) },
                             )
-                        }
 
-                        Screen.HELP -> HelpScreen(onBack = { popBack() })
+                            Screen.PERMISSIONS -> PermissionsScreen(
+                                onBack = { popBack() },
+                            )
+
+                            Screen.SETTINGS -> SettingsScreen(
+                                viewModel = settingsViewModel,
+                                onBack = { popBack() },
+                                onOpenPermissions = { navigate(Screen.PERMISSIONS) },
+                                onOpenMemory = { navigate(Screen.MEMORY) },
+                                onOpenAbout = { navigate(Screen.ABOUT) },
+                                onOpenHelp = { navigate(Screen.HELP) },
+                                onOpenLibrary = { navigate(Screen.LIBRARY) },
+                                onOpenExplore = { navigate(Screen.EXPLORE) },
+                                onOpenProjects = { navigate(Screen.PROJECTS) },
+                                onOpenImageGen = { navigate(Screen.IMAGE) },
+                                startPage = settingsStart,
+                            )
+
+                            Screen.MEMORY -> MemoryScreen(
+                                settingsViewModel = settingsViewModel,
+                                onBack = { popBack() },
+                            )
+
+                            Screen.ABOUT -> AboutScreen(
+                                settingsViewModel = settingsViewModel,
+                                onBack = { popBack() },
+                                onOpenPermissions = { navigate(Screen.PERMISSIONS) },
+                                onOpenHelp = { navigate(Screen.HELP) },
+                            )
+
+                            Screen.LIBRARY -> Box(Modifier.navigationBarsPadding()) {
+                                LibraryScreen(
+                                    viewModel = libraryViewModel,
+                                    onBack = { popBack() },
+                                    onOpenChat = { conversationId ->
+                                        chatViewModel.openConversation(conversationId)
+                                        navigate(Screen.CHAT)
+                                    },
+                                )
+                            }
+
+                            Screen.EXPLORE -> Box(Modifier.navigationBarsPadding()) {
+                                ExploreScreen(
+                                    viewModel = exploreViewModel,
+                                    onBack = { popBack() },
+                                    onStartAssistant = { id, name ->
+                                        chatViewModel.startWithAssistant(id, name)
+                                        navigate(Screen.CHAT)
+                                    },
+                                )
+                            }
+
+                            Screen.PROJECTS -> Box(Modifier.navigationBarsPadding()) {
+                                ProjectsScreen(
+                                    viewModel = projectsViewModel,
+                                    onBack = { popBack() },
+                                    onNewProjectChat = { projectId ->
+                                        chatViewModel.startInProject(projectId)
+                                        navigate(Screen.CHAT)
+                                    },
+                                    onOpenChat = { conversationId ->
+                                        chatViewModel.openConversation(conversationId)
+                                        navigate(Screen.CHAT)
+                                    },
+                                )
+                            }
+
+                            Screen.IMAGE -> Box(Modifier.navigationBarsPadding()) {
+                                ImageGenScreen(
+                                    viewModel = imageViewModel,
+                                    onBack = { popBack() },
+                                    onOpenSettings = {
+                                        settingsStart = SettingsStartPage.WEB_IMAGE
+                                        navigate(Screen.SETTINGS)
+                                    },
+                                    onOpenLibrary = { navigate(Screen.LIBRARY) },
+                                )
+                            }
+
+                            Screen.HELP -> HelpScreen(onBack = { popBack() })
+                            Screen.HUD -> Unit
+                        }
                     }
                 }
             }
