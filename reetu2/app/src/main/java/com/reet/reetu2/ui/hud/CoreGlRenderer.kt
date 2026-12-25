@@ -266,7 +266,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
             .asFloatBuffer()
             .put(data)
         buffer.position(0)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, buffer, GLES30.GL_STATIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.size * 4, buffer, GLES30.GL_STATIC_DRAW)
         return ids[0]
     }
 
