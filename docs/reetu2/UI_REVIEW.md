@@ -5,6 +5,8 @@
 - **Target device:** Realme `RMX5120`, Android 17 / ColorOS, non-rooted, active EMI Device Owner (`no_debugging_features` permanently blocks Dev Options / ADB / Shizuku / root)
 - **Verification basis:** Static source and diff audit (`reetu2/` vs `reet-ai/` baseline). CI workflow `Build Reetu2.0 APK` passed `testDebugUnitTest assembleDebug` on `09731f3`; no local Android SDK / Gradle and no physical device execution in this session.
 
+> **Later visual revamp note (2026-12-25):** The palette and orb described in this review (`#05070A` + icy cyan, `#2563EB` references) were superseded by the **Obsidian Gold** monochrome theme + procedural golden galaxy core in commits `3277f72` / `62392b0` (see `docs/reetu2/OBSIDIAN_GOLD_THEME.md`). Behavioral findings below remain tracked against their original commit.
+
 ---
 
 ## Overall Verdict: **Do Not Merge As-Is — Mergeable After P0 Fixes**
