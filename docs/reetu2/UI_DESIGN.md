@@ -1,5 +1,7 @@
 # Reetu2.0 — Minimal UI Design System
 
+> **2026-12-25 implementation update (supersedes older details below):** The shipped theme is **Obsidian Gold** (pure AMOLED `#000000` + monochrome chrome + procedural golden galaxy core, see `OBSIDIAN_GOLD_THEME.md`), not the early cyan palette. The Home HUD has **no quick-command chips and no permission health pill**; a single **Settings icon** at the top opens all settings, voice, permissions, and data controls. Android Device TTS is removed — voice uses **Free Girl Voice** (online female Hindi+English) or optional **ElevenLabs**.
+
 **Status:** Design spec for builder agents · **Branch:** `reetu2-docs-spec` · Companion to `PRODUCT_SPEC.md`
 **Grounding:** Existing UI lives in `reet-ai/app/src/main/java/com/reet/ai/ui/` (`theme/Theme.kt`, `components/Components.kt`, `chat/*`, `voice/VoiceModeScreen.kt`, `settings/SettingsScreen.kt`, `settings/SpecialFeaturesPage.kt`) and `phone/ReetFloatingPetService.kt`.
 
@@ -276,7 +278,7 @@ Single scrollable settings root with grouped cards; sub-pages open in-place (sli
 ```
 
 - **AI providers page:** each provider row shows label, model, status dot (`Ready` / `Needs key` / `Off`), and drag-handle or up/down order control for the failover chain (Free AI always first unless user toggles it off). Tapping opens the existing provider editor dialog (restyled: label, base URL, model id, API key, `Test connection` button with inline result line, Save). Web search and image settings remain under "More AI settings" (P1) — not on the main root.
-- **Voice page:** TTS engine segmented control (Free Neural / ElevenLabs / Device), voice picker, speed slider (0.8×–1.4×, default 1.0), "Speak replies automatically" switch, wake word switch with explicit battery/privacy note and disabled state if mic not granted.
+- **Voice page:** TTS engine selector (Free Girl Voice / ElevenLabs), female voice picker, speed slider (0.8×–1.4×, default 1.0), "Speak voice replies" and "Auto-play all replies" switches, wake word switch with explicit battery/privacy note and disabled state if mic not granted. Android device TTS is removed. (Home HUD updated 2026-12-25: no quick-command chips or permission health pill; a single Settings icon at top opens all settings.)
 - **Controls:** switches use accent track; rows 56 dp; section labels `section` style; sub-pages keep `TopBar` with back. No tab chips (removes the horizontal `FilterChip` tab row from `SpecialFeaturesPage`).
 
 ### 7.5 Memory

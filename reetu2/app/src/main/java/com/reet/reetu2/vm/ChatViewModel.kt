@@ -957,7 +957,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun shouldSpeakOutput(currentSettings: AppSettings, speakOverride: Boolean): Boolean =
-        currentSettings.autoPlayResponses || (speakOverride && !_state.value.voiceMuted)
+        currentSettings.autoPlayResponses ||
+            (speakOverride && currentSettings.speakInlineVoiceReplies && !_state.value.voiceMuted)
 
     private fun enrichCallForGate(call: PhoneActionCall): PhoneActionCall {
         val tool = call.tool.trim().lowercase(java.util.Locale.ROOT)

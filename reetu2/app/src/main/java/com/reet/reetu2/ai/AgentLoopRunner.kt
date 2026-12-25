@@ -150,7 +150,8 @@ object AgentLoopRunner {
         } else {
             ActionGate.DEFAULT_CHAT_TIMEOUT_MS
         }
-        val shouldSpeak = settings.autoPlayResponses || (speakOverride && !voiceMuted)
+        val shouldSpeak = settings.autoPlayResponses ||
+            (speakOverride && settings.speakInlineVoiceReplies && !voiceMuted)
 
         var finalResult: StreamRoundResult? = null
         var latestVisibleText = ""

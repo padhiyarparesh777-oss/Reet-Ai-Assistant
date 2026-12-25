@@ -74,7 +74,7 @@ class SettingsRepository(context: Context) {
         transcriptionProvider = this[Keys.TRANSCRIPTION_PROVIDER].toEnum(TranscriptionProviderType.NONE),
         transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
         transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
-        ttsProvider = this[Keys.TTS_PROVIDER].toEnum(TtsProviderType.EDGE_FREE),
+        ttsProvider = TtsProviderType.fromStored(this[Keys.TTS_PROVIDER]),
         edgeVoice = this[Keys.EDGE_VOICE] ?: "hi-IN-SwaraNeural - hi-IN (Female)",
         elevenLabsVoiceId = this[Keys.ELEVENLABS_VOICE_ID] ?: "cjdvj1xfq4kI74qe4wz1",
         elevenLabsModel = this[Keys.ELEVENLABS_MODEL] ?: "eleven_multilingual_v2",

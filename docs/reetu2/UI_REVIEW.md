@@ -6,6 +6,8 @@
 - **Verification basis:** Static source and diff audit (`reetu2/` vs `reet-ai/` baseline). CI workflow `Build Reetu2.0 APK` passed `testDebugUnitTest assembleDebug` on `09731f3`; no local Android SDK / Gradle and no physical device execution in this session.
 
 > **Later visual revamp note (2026-12-25):** The palette and orb described in this review (`#05070A` + icy cyan, `#2563EB` references) were superseded by the **Obsidian Gold** monochrome theme + procedural golden galaxy core in commits `3277f72` / `62392b0` (see `docs/reetu2/OBSIDIAN_GOLD_THEME.md`). Behavioral findings below remain tracked against their original commit.
+>
+> **Later voice/HUD update (2026-12-25, v2.0.26):** Android device TTS and its `<queries>` `TTS_SERVICE` entry are now removed entirely; `TtsPlayer` only uses Free Girl Voice (online female Hindi+English) or ElevenLabs and reports honest synthesis errors. The Home HUD no longer renders quick-command chips, the permission health pill, or Chat/Permissions top icons — only one Settings icon at top, with contextual "Open chat" and permission banners preserved. The legacy `PermissionHealthPill` composable is removed (only `coreSummary()` remains for Settings/About/Permissions).
 
 ---
 

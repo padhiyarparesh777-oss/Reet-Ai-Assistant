@@ -22,6 +22,7 @@ import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.Project
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.core.TtsProviderType
 import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.ProviderRepository
 import com.reet.reetu2.util.FileIngest
@@ -374,5 +375,26 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         assertEquals(20, NeuralTtsUtils.ratePercentFromSpeed(1.2f))
         assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("SwaraNeural") })
         assertTrue(NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES.any { it.first == "cjdvj1xfq4kI74qe4wz1" })
+    }
+
+    @Test
+    fun ttsProviderMigrationRemovesDeviceTtsAndKeepsFreeFemaleDefaults() {
+        assertFalse("Android Device TTS must be removed", TtsProviderType.entries.any { it.name == "DEVICE" })
+        assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored("DEVICE"))
+        assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored(null))
+        assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored("garbage"))
+        assertEquals(TtsProviderType.ELEVENLABS, TtsProviderType.fromStored("ELEVENLABS"))
+        assertEquals(TtsProviderType.EDGE_FREE, AppSettings().ttsProvider)
+        assertEquals("hi-IN-SwaraNeural - hi-IN (Female)", AppSettings().edgeVoice)
+
+        assertEquals(3, NeuralTtsUtils.EDGE_FEMALE_VOICES.size)
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.first.contains("(Female)") })
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.second.contains("Girl") || it.second.contains("Free") })
+        assertTrue(NeuralTtsUtils.elevenLabsVoiceLabel("").contains("Nehal"))
+        assertEquals("Swara", NeuralTtsUtils.edgeVoiceLabel("").substringBefore(" ·"))
+        assertEquals(
+            "custom-voice-id",
+            NeuralTtsUtils.elevenLabsVoiceLabel("custom-voice-id"),
+        )
     }
 }

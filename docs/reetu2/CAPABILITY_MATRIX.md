@@ -1,5 +1,7 @@
 # Reetu2.0 (`com.reet.reetu2`) Phone Control Capability Matrix & `reet-ai` Audit
 
+> **Later implementation note (2026-12-25, v2.0.26):** This document audits the old `reet-ai/` baseline. In shipped Reetu2.0, Android device `TextToSpeech` and the manifest `TTS_SERVICE` query have been removed; voice uses Free Girl Voice (Edge neural Hindi+English female) with optional ElevenLabs and honest error reporting. The Home HUD quick chips and permission health pill were also removed in favor of one top Settings icon.
+
 - **Target Hardware & OS:** Realme `RMX5120` (Realme 16 Pro 5G), Android 17 / ColorOS (Realme UI), **non-rooted**.
 - **Enterprise / EMI Lock Constraint:** Active EMI Device Owner (`zz.zzz.zzzz` / ActiveManager) sets `UserManager.DISALLOW_DEBUGGING_FEATURES` (`no_debugging_features`), permanently blocking Developer Options, USB/Wireless ADB, Shizuku, and root.
 - **Audited Baseline (`reet-ai/`):** Package `com.reet.ai`, `minSdk = 33`, `targetSdk = 36`, `compileSdk = 36` (`reet-ai/app/build.gradle.kts:21-27`).

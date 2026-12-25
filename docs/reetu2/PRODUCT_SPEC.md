@@ -1,5 +1,7 @@
 # Reetu2.0 — Product Specification
 
+> **2026-12-25 implementation update:** Android device `TextToSpeech` is fully removed (provider enum, manifest query, playback fallback). Voice uses the free online **Free Girl Voice** (`hi-IN-SwaraNeural` / `en-IN-NeerjaExpressiveNeural` / `en-IN-NeerjaNeural`) with optional ElevenLabs fallback/selection, and exposes an honest error when synthesis is unavailable. The shipped Home HUD shows only one top **Settings icon**; older quick-chip and permission-pill references below are historical.
+
 **Status:** Product/UX architecture draft for builder agents · **Branch:** `reetu2-docs-spec`
 **App name:** Reetu2.0 · **Persona:** Reetu (female, Hinglish-first) · **Package (proposed):** `com.reetu.ai`
 **Grounding:** Every capability below maps to code that already exists in `reet-ai/app/src/main/java/com/reet/ai/` (noted as `reet-ai/...`). New work is explicitly marked **NEW**.
@@ -207,7 +209,7 @@ Orb overlay / Voice HUD  ◄── state: IDLE LISTENING THINKING ACTING SPEAKIN
 - Stream text deltas from `ChatEngine` (existing `onDelta` throttled at 60ms) for chat; for voice HUD, buffer to the first sentence boundary or ~120 chars, then start TTS so latency feels low.
 - Strip control tags, Markdown, action footers and citations before speaking via `NeuralTtsUtils.prepareSpeechText` (extend to strip the new action card format).
 - **Spoken text is outcome-first:** for action turns, speak `PhoneExecutionResult` summary; for info turns, speak the first 1–2 sentences or ≤ 25 words, with "details chat me hain."
-- Voice engine order: user-selected `EDGE_FREE` (default, Hindi+English female, `hi-IN-SwaraNeural` / `en-IN-NeerjaExpressiveNeural`) → fallback local device `TextToSpeech` (already in `TtsPlayer`); optional ElevenLabs key. Respect `voiceSpeed`, `speechLanguage`; stop playback on new listen/stop.
+- Voice engine order (updated 2026-12-25): user-selected `EDGE_FREE` (default Free Girl Voice, Hindi+English female, `hi-IN-SwaraNeural` / `en-IN-NeerjaExpressiveNeural` / `en-IN-NeerjaNeural`) → optional ElevenLabs female voice when a key is available; Android device `TextToSpeech` is removed entirely, and synthesis failures show an honest error instead of a silent device fallback. Respect `voiceSpeed`, `speechLanguage`; stop playback on new listen/stop.
 - Haptic/tone cue on start/end listening only if system ringer isn't silent.
 
 ### 5.4 Provider failover (ordered chain)

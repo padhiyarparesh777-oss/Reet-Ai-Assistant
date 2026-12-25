@@ -141,7 +141,7 @@ fun VoiceSettingsScreen(
                                 onSelect = { picked -> onUpdate { it.copy(edgeVoice = picked) } },
                             )
                             Text(
-                                text = "Privacy note: Free Neural voice sends reply text over the internet to a third-party service (Hugging Face Space). If offline or busy, Reetu falls back to Device TTS. Switch to Device Android TTS for fully offline speech.",
+                                text = "Privacy note: Free Girl Voice sends reply text over the internet to a third-party service (Hugging Face Space). No offline Android TTS is used; if the free service is busy, Reetu retries with ElevenLabs if a key is available, otherwise shows an honest voice error.",
                                 style = type.meta,
                                 color = ReetuColors.textSecondary,
                                 modifier = Modifier.padding(bottom = 10.dp),

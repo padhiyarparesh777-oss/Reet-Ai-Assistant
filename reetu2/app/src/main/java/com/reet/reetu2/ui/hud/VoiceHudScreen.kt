@@ -8,17 +8,11 @@ import android.media.AudioManager
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,16 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BatteryFull
-import androidx.compose.material.icons.outlined.Brightness6
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -57,7 +44,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -80,14 +66,11 @@ import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.ui.components.ConfirmSheet
 import com.reet.reetu2.ui.components.InlineBanner
 import com.reet.reetu2.ui.components.MicButton
-import com.reet.reetu2.ui.components.QuickChip
 import com.reet.reetu2.ui.components.ReetuMark
 import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.components.TopBar
-import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
-import com.reet.reetu2.ui.theme.ReetuMotion
 import com.reet.reetu2.ui.permissions.PermissionPrefs
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.ChatViewModel
@@ -95,20 +78,6 @@ import com.reet.reetu2.voice.NeuralTtsUtils
 import com.reet.reetu2.voice.SpeechInput
 import kotlinx.coroutines.delay
 
-private data class HudChipSpec(
-    val label: String,
-    val command: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
-)
-
-private val defaultHudChips = listOf(
-    HudChipSpec("Battery status", "Battery status", Icons.Outlined.BatteryFull),
-    HudChipSpec("Open WhatsApp", "Open WhatsApp", Icons.Outlined.PhoneAndroid),
-    HudChipSpec("Brightness 40%", "Brightness 40%", Icons.Outlined.Brightness6),
-    HudChipSpec("Read screen", "Read screen", Icons.Outlined.Visibility),
-)
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceHudScreen(
     chatViewModel: ChatViewModel,
@@ -124,7 +93,6 @@ fun VoiceHudScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = context.applicationContext as ReetApp
     val type = LocalReetuTypography.current
-    val animations = LocalAnimationsEnabled.current
 
     val chatState by chatViewModel.state.collectAsStateWithLifecycle()
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
@@ -452,9 +420,6 @@ fun VoiceHudScreen(
     }
     val isSecondaryTranscript = orbState == OrbState.LISTENING || orbState == OrbState.THINKING
 
-    val permSummary = perms.coreSummary()
-    val showPermPill = !permSummary.essentialsReady || permSummary.readyCount < permSummary.totalCount
-
     fun handlePrimaryOrbOrMicTap() {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         when (orbState) {
@@ -519,48 +484,6 @@ fun VoiceHudScreen(
                 showHairline = false,
                 leading = { ReetuMark(size = 22.dp) },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            speech.stop()
-                            onOpenChat()
-                        },
-                        modifier = Modifier.sizeIn(
-                            minWidth = ReetuSpacing.minTouchTarget,
-                            minHeight = ReetuSpacing.minTouchTarget,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ChatBubbleOutline,
-                            contentDescription = "Open chat",
-                            tint = ReetuColors.textPrimary,
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            speech.stop()
-                            onOpenPermissions()
-                        },
-                        modifier = Modifier.sizeIn(
-                            minWidth = ReetuSpacing.minTouchTarget,
-                            minHeight = ReetuSpacing.minTouchTarget,
-                        ),
-                    ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = Icons.Outlined.Security,
-                                contentDescription = "Permissions Center",
-                                tint = ReetuColors.textPrimary,
-                            )
-                            if (!permSummary.essentialsReady) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(ReetuColors.warning),
-                                )
-                            }
-                        }
-                    }
                     IconButton(
                         onClick = {
                             speech.stop()
@@ -670,34 +593,6 @@ fun VoiceHudScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(ReetuSpacing.md))
-
-                    AnimatedVisibility(
-                        visible = orbState != OrbState.LISTENING,
-                        enter = fadeIn(tween(if (animations) ReetuMotion.stateCrossfadeMs else 0)),
-                        exit = fadeOut(tween(if (animations) ReetuMotion.stateCrossfadeMs else 0)),
-                    ) {
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = ReetuSpacing.screenMarginHud),
-                            horizontalArrangement = Arrangement.spacedBy(ReetuSpacing.xs, Alignment.CenterHorizontally),
-                            verticalArrangement = Arrangement.spacedBy(ReetuSpacing.xs),
-                        ) {
-                            defaultHudChips.forEach { chip ->
-                                QuickChip(
-                                    label = chip.label,
-                                    icon = chip.icon,
-                                    enabled = !chatState.isStreaming,
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                        dispatchCommand(chip.command)
-                                    },
-                                )
-                            }
-                        }
-                    }
-
                     if (permissionBlockerMessage != null) {
                         Spacer(Modifier.height(ReetuSpacing.sm))
                         InlineBanner(
@@ -722,14 +617,6 @@ fun VoiceHudScreen(
                         )
                     }
                 }
-            }
-
-            if (showPermPill) {
-                PermissionHealthPill(
-                    snapshot = perms,
-                    onClick = onOpenPermissions,
-                )
-                Spacer(Modifier.height(ReetuSpacing.xs))
             }
 
             MicButton(

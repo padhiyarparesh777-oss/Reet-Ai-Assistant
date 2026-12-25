@@ -217,9 +217,14 @@ enum class TranscriptionProviderType(val label: String) {
 }
 
 enum class TtsProviderType(val label: String) {
-    EDGE_FREE("Free Neural (Hindi + English Female)"),
-    ELEVENLABS("ElevenLabs (Multilingual v2)"),
-    DEVICE("Device Android TTS"),
+    EDGE_FREE("Free Girl Voice (Hindi + English)"),
+    ELEVENLABS("ElevenLabs (Cute Female Voices)");
+
+    companion object {
+        /** Maps stored values safely; legacy "DEVICE" (removed Android TTS) migrates to free neural voice. */
+        fun fromStored(raw: String?): TtsProviderType =
+            entries.firstOrNull { it.name == raw } ?: EDGE_FREE
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -166,8 +166,8 @@ fun AboutScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
-                        title = "Free Neural voice",
-                        subtitle = "Default Free Neural TTS sends reply text to a third-party Hugging Face Space. Switch Voice → Device Android TTS for offline speech.",
+                        title = "Free Girl Voice",
+                        subtitle = "Default free Hindi + English female voice sends reply text to a third-party Hugging Face Space. No offline Android TTS fallback; ElevenLabs with your key is optional.",
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
@@ -267,8 +267,8 @@ fun AboutScreen(
                                 "if you enable it, memories sync only to the Firebase project you configure. " +
                                 "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
                                 "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
-                                "requests go to that provider or proxy you configured. The default Free Neural voice also sends reply text to a " +
-                                "third-party Hugging Face Space — switch to Device Android TTS for offline speech. " +
+                                "requests go to that provider or proxy you configured. The default Free Girl voice also sends reply text to a " +
+                                "third-party Hugging Face Space; no offline Android TTS fallback is used. " +
                                 "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->
                             "Built with AndroidX / Jetpack Compose (Apache 2.0), Kotlin Coroutines (Apache 2.0), " +

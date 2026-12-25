@@ -148,10 +148,9 @@ Without a configured provider the Create image screen is read-only and says so.
 
 ### Voice
 - Inline **Mic button right beside Send** inside chat for instant talk-back in Hindi, Hinglish, or English (plus full-screen **Voice mode** with animated waveform).
-- Three read-aloud voice engines configurable in **Settings → Voice**:
-  - **Free Neural (Hindi + English Female, default, no key required)**: `hi-IN-SwaraNeural` & `en-IN-NeerjaExpressiveNeural` / `en-IN-NeerjaNeural` with automatic local Android TTS fallback if offline.
-  - **ElevenLabs (Multilingual v2)**: Hindi+English female presets (`Nehal`, `Janvi`, `Jessica`, `Sarah`) or any custom Voice ID using your encrypted free-tier or paid ElevenLabs `xi-api-key`.
-  - **Device Android TTS**: offline system speech engine.
+- Two online female read-aloud voice engines configurable in **Settings → Voice** (Android's built-in TextToSpeech engine is not used):
+  - **Free Girl Voice (default, Hindi + English, no key required)**: `hi-IN-SwaraNeural` (cute Hindi/Hinglish girl), `en-IN-NeerjaExpressiveNeural` (expressive Indian English girl), or `en-IN-NeerjaNeural` (soft Indian English girl). If the free service is busy, Reetu retries once with ElevenLabs when a key is available; otherwise it shows an honest error.
+  - **ElevenLabs (Multilingual v2)**: Hindi+English female presets (`Nehal`, `Janvi`, `Jessica`, `Sarah`) or any custom Voice ID using your encrypted free-tier or paid ElevenLabs `xi-api-key`. No offline device TTS fallback.
 - Per-message read aloud, stop playback, and optional auto-play of replies.
 - Language chips: English (IN/US), Hindi, Marathi, Tamil, Bengali, Spanish, French (device support varies).
 - Optional Whisper / custom `/audio/transcriptions` integration for audio file attachments.
@@ -175,7 +174,7 @@ Without a configured provider the Create image screen is read-only and says so.
 - **Personalization** — display name, avatar, custom instructions, response style, reply language.
 - **Appearance** — pitch-black AMOLED dark theme (`#000000`) by default (with system/light options), six accent colours, font scale, screen & message animations.
 - **Floating Pet & Special Features** — draggable animated Reet · Reetu · Reetly overlay companion (`ReetFloatingPetService`), background/battery unrestricted controls, DND/calls/all device permissions hub, and silent Reet companion memory.
-- **Voice** — Free Edge Neural Hindi+English female voices (`SwaraNeural` / `NeerjaExpressiveNeural`), ElevenLabs Multilingual v2, inline chat mic button, speed, auto-play, and Voice Mode.
+- **Voice** — Free Girl Voice via Edge neural Hindi+English female voices (`SwaraNeural` / `NeerjaExpressiveNeural` / `NeerjaNeural`, default), optional ElevenLabs Multilingual v2, inline chat mic button, speed, auto-play, and Voice Mode. Android Device TTS is fully removed.
 - **Data controls** — local usage counters, export all chats, clear local chat/library/usage data.
 - **Security** — biometric app lock, privacy notes.
 - **Notifications** — optional reply-ready notification when the app is in the background (runtime permission handled).
@@ -195,7 +194,7 @@ reetu2/
 │   ├── settings/                    # DataStore settings
 │   ├── security/SecretsStore.kt     # Keystore AES-GCM secret storage
 │   ├── ai/                          # providers, streaming, search, images, transcription, ChatEngine
-│   ├── voice/                       # SpeechRecognizer + TextToSpeech wrappers
+│   ├── voice/                       # SpeechRecognizer + Free Girl Voice/ElevenLabs neural TTS wrappers
 │   ├── util/                        # file ingest, sharing/PDF/TXT, media saving, notifications
 │   ├── vm/                          # Chat, Projects, Settings, Library, Explore, Image view models
 │   └── ui/                          # theme, chat, sidebar, projects, settings, library, explore,

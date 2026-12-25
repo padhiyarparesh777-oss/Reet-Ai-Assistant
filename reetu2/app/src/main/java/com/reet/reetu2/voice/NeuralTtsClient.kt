@@ -16,26 +16,27 @@ import java.net.URL
 import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin helpers for ElevenLabs & Free Neural Hindi+English TTS synthesis,
- * kept free of Android framework calls for fast JVM unit testing.
+ * Pure-Kotlin helpers for ElevenLabs & Free Girl Voice (Edge neural) Hindi+English
+ * TTS synthesis, kept free of Android framework calls for fast JVM unit testing.
  */
 object NeuralTtsUtils {
 
     val EDGE_FEMALE_VOICES: List<Pair<String, String>> = listOf(
-        "hi-IN-SwaraNeural - hi-IN (Female)" to "Swara · Hindi + Hinglish Female (Free)",
-        "en-IN-NeerjaExpressiveNeural - en-IN (Female)" to "Neerja Expressive · Indian English Female (Free)",
-        "en-IN-NeerjaNeural - en-IN (Female)" to "Neerja · Indian English Female (Free)",
+        "hi-IN-SwaraNeural - hi-IN (Female)" to "Swara · Cute Hindi + Hinglish Girl (Free)",
+        "en-IN-NeerjaExpressiveNeural - en-IN (Female)" to "Neerja Expressive · Cute Indian English Girl (Free)",
+        "en-IN-NeerjaNeural - en-IN (Female)" to "Neerja · Soft Indian English Girl (Free)",
     )
 
     val ELEVENLABS_FEMALE_VOICES: List<Pair<String, String>> = listOf(
-        "cjdvj1xfq4kI74qe4wz1" to "Nehal · Hindi Female (Multilingual v2)",
-        "JNaMjd7t4u3EhgkVknn3" to "Janvi · Hindi Conversational Female",
-        "cgSgspJ2msm6clMCkdW9" to "Jessica · Warm Playful Female",
-        "EXAVITQu4vr4xnSDxMaL" to "Sarah · Soft Calm Female",
+        "cjdvj1xfq4kI74qe4wz1" to "Nehal · Hindi Cute Girl (Multilingual v2)",
+        "JNaMjd7t4u3EhgkVknn3" to "Janvi · Hindi Conversational Girl",
+        "cgSgspJ2msm6clMCkdW9" to "Jessica · Warm Playful Girl",
+        "EXAVITQu4vr4xnSDxMaL" to "Sarah · Soft Calm Girl",
     )
 
     fun edgeVoiceLabel(value: String): String =
-        EDGE_FEMALE_VOICES.firstOrNull { it.first == value }?.second ?: value.ifBlank { "Swara (Free)" }
+        EDGE_FEMALE_VOICES.firstOrNull { it.first == value }?.second
+            ?: value.ifBlank { EDGE_FEMALE_VOICES.first().second }
 
     fun elevenLabsVoiceLabel(voiceId: String): String =
         ELEVENLABS_FEMALE_VOICES.firstOrNull { it.first == voiceId }?.second
@@ -70,7 +71,7 @@ object NeuralTtsUtils {
     }
 }
 
-/** Downloads real female Hindi+English MP3 speech audio from ElevenLabs or free Edge Neural TTS. */
+/** Downloads real female Hindi+English MP3 speech audio from ElevenLabs or Free Girl Voice (Edge neural TTS). */
 internal object NeuralTtsClient {
 
     private const val EDGE_GRADIO_ENDPOINT = "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/call/tts_interface"
@@ -95,7 +96,6 @@ internal object NeuralTtsClient {
             voice = settings.edgeVoice.ifBlank { NeuralTtsUtils.EDGE_FEMALE_VOICES.first().first },
             ratePercent = NeuralTtsUtils.ratePercentFromSpeed(settings.voiceSpeed),
         )
-        TtsProviderType.DEVICE -> error("Device TTS does not synthesize remote MP3 files.")
     }
 
     private suspend fun synthesizeElevenLabs(
@@ -107,7 +107,7 @@ internal object NeuralTtsClient {
     ): File = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         require(key.isNotEmpty()) {
-            "Add your free ElevenLabs API key in Settings → Voice, or switch to Free Neural Voice."
+            "Add your ElevenLabs API key in Settings → Voice, or switch to Free Girl Voice."
         }
         val url = "$ELEVENLABS_BASE/${voiceId.trim()}?output_format=mp3_44100_128"
         val body = JSONObject()
@@ -182,7 +182,7 @@ internal object NeuralTtsClient {
         val eventId = try {
             postConn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             if (postConn.responseCode !in 200..299) {
-                throw IllegalStateException("Free Neural TTS HTTP ${postConn.responseCode}")
+                throw IllegalStateException("Free Girl Voice HTTP ${postConn.responseCode}")
             }
             val resp = postConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             JSONObject(resp).optString("event_id")
@@ -190,7 +190,7 @@ internal object NeuralTtsClient {
             cancelPost?.dispose()
             postConn.disconnect()
         }
-        require(eventId.isNotBlank()) { "Free Neural TTS did not return an event id." }
+        require(eventId.isNotBlank()) { "Free Girl Voice did not return an event id." }
 
         val sseConn = (URL("$EDGE_GRADIO_ENDPOINT/$eventId").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -202,7 +202,7 @@ internal object NeuralTtsClient {
         val cancelSse = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { sseConn.disconnect() } }
         val sseBody = try {
             if (sseConn.responseCode !in 200..299) {
-                throw IllegalStateException("Free Neural TTS stream HTTP ${sseConn.responseCode}")
+                throw IllegalStateException("Free Girl Voice stream HTTP ${sseConn.responseCode}")
             }
             sseConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
@@ -211,7 +211,7 @@ internal object NeuralTtsClient {
         }
 
         val fileUrl = NeuralTtsUtils.extractGradioFileUrl(sseBody)
-            ?: throw IllegalStateException("Free Neural TTS returned no audio URL.")
+            ?: throw IllegalStateException("Free Girl Voice returned no audio URL.")
 
         val dlConn = (URL(fileUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"

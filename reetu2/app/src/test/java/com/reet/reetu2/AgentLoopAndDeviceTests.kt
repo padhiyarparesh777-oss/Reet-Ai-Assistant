@@ -278,6 +278,26 @@ class AgentLoopAndDeviceTests {
         )
         assertTrue(mutedChunks.isEmpty())
         assertFalse(mutedOutcome.shouldSpeakFinal)
+
+        // When "Speak voice replies" is toggled off, inline voice mode stays silent.
+        val disabledChunks = mutableListOf<String>()
+        val disabledOutcome = AgentLoopRunner.run(
+            initialTurns = listOf(ChatTurn("user", "Explain gravity")),
+            settings = AppSettings(autoPlayResponses = false, speakInlineVoiceReplies = false),
+            conversationId = 1L,
+            lastUserPrompt = "Explain gravity",
+            speakOverride = true,
+            voiceMuted = false,
+            streamRound = { _, _, onDelta ->
+                onDelta("Gravity ek fundamental force hai jo mass ko attract karti hai.")
+                AgentLoopRunner.StreamRoundResult(ok = true, text = "Gravity ek fundamental force hai jo mass ko attract karti hai.")
+            },
+            executeTool = { _, _ -> error("No tools") },
+            onSpeakEarlyChunk = { disabledChunks.add(it) },
+            delayFn = {},
+        )
+        assertTrue(disabledChunks.isEmpty())
+        assertFalse(disabledOutcome.shouldSpeakFinal)
     }
 
     @Test

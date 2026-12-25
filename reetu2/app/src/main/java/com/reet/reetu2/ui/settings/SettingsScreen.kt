@@ -886,8 +886,8 @@ private fun SecurityPage(
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
-                title = "Free Neural voice",
-                subtitle = "Default Free Neural TTS sends reply text to a third-party Hugging Face Space. Switch Voice → Device Android TTS for offline speech.",
+                title = "Free Girl Voice",
+                subtitle = "Default free Hindi + English female voice sends reply text to a third-party Hugging Face Space. No offline Android TTS fallback; ElevenLabs with your key is optional.",
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
