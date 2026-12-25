@@ -1,0 +1,177 @@
+package com.reet.reetu2.ui.hud
+
+import com.reet.reetu2.audio.AudioBands
+import com.reet.reetu2.audio.CoreAudioAnalysis
+import kotlin.math.exp
+
+/**
+ * Smoothed, renderer-ready energy values derived from orb state + live audio.
+ * All values are frame-rate independent and continuous across state changes.
+ */
+internal data class CoreFrame(
+    val amplitude: Float,
+    val bass: Float,
+    val mid: Float,
+    val treble: Float,
+    val energy: Float,
+    val rotationSpeed: Float,
+    val glow: Float,
+)
+
+/**
+ * Pure-Kotlin envelope/smoothing model shared by the OpenGL renderer and the
+ * floating overlay orb. Attack/release smoothing guarantees the core never
+ * jumps, freezes, or resets when transitioning between states, and decays
+ * smoothly back to the quiet idle baseline after listening/speaking ends.
+ */
+internal class CoreReactionModel {
+
+    private var amplitude = 0f
+    private var bass = 0f
+    private var mid = 0f
+    private var treble = 0f
+    private var energy = IDLE_ENERGY
+    private var rotationSpeed = IDLE_SPEED
+    private var glow = 0.42f + 0.50f * IDLE_ENERGY
+
+    fun step(
+        dtRaw: Float,
+        state: OrbState,
+        micRms: Float = 0f,
+        liveAudio: Boolean = false,
+        liveAmplitude: Float = 0f,
+        liveBass: Float = 0f,
+        liveMid: Float = 0f,
+        liveTreble: Float = 0f,
+        timeSec: Float = 0f,
+    ): CoreFrame {
+        val dt = dtRaw.coerceIn(0f, 0.05f)
+        val mic = micRms.coerceIn(0f, 1f)
+        val la = liveAmplitude.coerceIn(0f, 1f)
+        val lb = liveBass.coerceIn(0f, 1f)
+        val lm = liveMid.coerceIn(0f, 1f)
+        val lt = liveTreble.coerceIn(0f, 1f)
+
+        var targetAmp = 0f
+        var targetBass = 0f
+        var targetMid = 0f
+        var targetTreble = 0f
+        val baseEnergy: Float
+        val baseSpeed: Float
+        when (state) {
+            OrbState.IDLE -> {
+                baseEnergy = IDLE_ENERGY
+                baseSpeed = IDLE_SPEED
+            }
+            OrbState.THINKING -> {
+                baseEnergy = 0.52f
+                baseSpeed = 1.72f
+            }
+            OrbState.ACTING -> {
+                baseEnergy = 0.64f
+                baseSpeed = 1.52f
+            }
+            OrbState.LISTENING -> {
+                val livePresent = liveAudio && (la > 0.002f || lb > 0.002f || lm > 0.002f || lt > 0.002f)
+                val bands = if (livePresent) {
+                    AudioBands(maxOf(mic, la), lb, lm, lt)
+                } else {
+                    CoreAudioAnalysis.bandsFromRms(mic)
+                }
+                targetAmp = bands.amplitude
+                targetBass = bands.bass
+                targetMid = bands.mid
+                targetTreble = bands.treble
+                baseEnergy = 0.36f
+                baseSpeed = 1.10f
+            }
+            OrbState.SPEAKING -> {
+                val livePresent = liveAudio && (la > 0.004f || lb > 0.004f || lm > 0.004f || lt > 0.004f)
+                val bands = if (livePresent) {
+                    AudioBands(la, lb, lm, lt)
+                } else {
+                    // The platform Visualizer can be unavailable while TTS still plays.
+                    // Speech-cadence shaping keeps the core alive without faking audio data.
+                    CoreAudioAnalysis.syntheticSpeechBands(timeSec)
+                }
+                targetAmp = bands.amplitude
+                targetBass = bands.bass
+                targetMid = bands.mid
+                targetTreble = bands.treble
+                baseEnergy = 0.34f
+                baseSpeed = 1.02f
+            }
+            else -> {
+                baseEnergy = IDLE_ENERGY
+                baseSpeed = IDLE_SPEED
+            }
+        }
+
+        amplitude = envelope(amplitude, targetAmp, dt, 0.075f, 0.22f)
+        bass = envelope(bass, targetBass, dt, 0.085f, 0.26f)
+        mid = envelope(mid, targetMid, dt, 0.065f, 0.22f)
+        treble = envelope(treble, targetTreble, dt, 0.050f, 0.18f)
+
+        val energyTarget = (baseEnergy + 0.50f * amplitude + 0.16f * bass + 0.08f * mid)
+            .coerceIn(0.18f, 1.35f)
+        energy = envelope(energy, energyTarget, dt, 0.20f, 0.42f)
+
+        val speedTarget = (baseSpeed + 0.62f * amplitude + 0.28f * bass + 0.18f * mid)
+            .coerceIn(0.45f, 2.55f)
+        rotationSpeed = envelope(rotationSpeed, speedTarget, dt, 0.30f, 0.45f)
+
+        val glowTarget = (0.42f + 0.50f * energy + 0.35f * bass + 0.25f * amplitude + 0.10f * treble)
+            .coerceIn(0.30f, 1.80f)
+        glow = envelope(glow, glowTarget, dt, 0.18f, 0.36f)
+
+        return current()
+    }
+
+    /** Snap to a deterministic still frame (animations disabled / battery saver). */
+    fun settleStatic(state: OrbState): CoreFrame {
+        amplitude = 0f
+        bass = 0f
+        mid = 0f
+        treble = 0f
+        val baseEnergy = when (state) {
+            OrbState.IDLE -> IDLE_ENERGY
+            OrbState.THINKING -> 0.52f
+            OrbState.ACTING -> 0.64f
+            OrbState.LISTENING -> 0.38f
+            OrbState.SPEAKING -> 0.36f
+        }
+        val baseSpeed = when (state) {
+            OrbState.IDLE -> IDLE_SPEED
+            OrbState.THINKING -> 1.60f
+            OrbState.ACTING -> 1.48f
+            OrbState.LISTENING -> 1.00f
+            OrbState.SPEAKING -> 0.98f
+        }
+        energy = baseEnergy
+        rotationSpeed = baseSpeed
+        glow = (0.42f + 0.50f * baseEnergy).coerceIn(0.30f, 1.30f)
+        return current()
+    }
+
+    fun current(): CoreFrame = CoreFrame(
+        amplitude = amplitude,
+        bass = bass,
+        mid = mid,
+        treble = treble,
+        energy = energy,
+        rotationSpeed = rotationSpeed,
+        glow = glow,
+    )
+
+    private fun envelope(current: Float, target: Float, dt: Float, attackTau: Float, releaseTau: Float): Float {
+        if (dt <= 0f) return current
+        val tau = if (target > current) attackTau else releaseTau
+        val k = 1f - exp(-dt / tau)
+        return current + (target - current) * k
+    }
+
+    companion object {
+        const val IDLE_ENERGY = 0.28f
+        const val IDLE_SPEED = 0.55f
+    }
+}

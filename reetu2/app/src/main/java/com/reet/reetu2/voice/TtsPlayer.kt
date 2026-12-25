@@ -3,6 +3,8 @@ package com.reet.reetu2.voice
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.audiofx.Visualizer
+import com.reet.reetu2.audio.OrbAudioBus
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.TtsProviderType
 import kotlinx.coroutines.CancellationException
@@ -39,6 +41,7 @@ class TtsPlayer(context: Context) {
     private var synthesisToken = 0
     private var synthesisJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var visualizer: Visualizer? = null
     private var currentAudioFile: File? = null
 
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
@@ -68,6 +71,7 @@ class TtsPlayer(context: Context) {
                 onFailure = { error ->
                     if (token != synthesisToken) return@fold
                     if (error is CancellationException) return@fold
+                    OrbAudioBus.clearSpeaking()
                     onSpeakingChanged?.invoke(false)
                     onError?.invoke(friendlySynthesisError(error))
                 },
@@ -127,11 +131,69 @@ class TtsPlayer(context: Context) {
     }
 
     private fun releaseMediaPlayer() {
+        releaseVisualizer()
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null
         runCatching { currentAudioFile?.delete() }
         currentAudioFile = null
+        OrbAudioBus.clearSpeaking()
+    }
+
+    private fun releaseVisualizer() {
+        val current = visualizer
+        visualizer = null
+        runCatching { current?.setEnabled(false) }
+        runCatching { current?.release() }
+    }
+
+    private fun startVisualizer(player: MediaPlayer, token: Int) {
+        releaseVisualizer()
+        val sessionId = runCatching { player.audioSessionId }.getOrDefault(0)
+        if (sessionId == 0) {
+            OrbAudioBus.clearSpeaking()
+            return
+        }
+        val created = runCatching {
+            val v = Visualizer(sessionId)
+            val range = Visualizer.getCaptureSizeRange()
+            val captureSize = if (range != null && range.isNotEmpty() && range[range.size - 1] > 0) {
+                range[range.size - 1]
+            } else {
+                1024
+            }
+            runCatching { v.setCaptureSize(captureSize) }
+            v.setDataCaptureListener(
+                object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(
+                        visualizer: Visualizer?,
+                        waveform: ByteArray?,
+                        samplingRate: Int,
+                    ) {
+                        if (token != playbackToken || released) return
+                        OrbAudioBus.publishSpeakingWaveform(waveform)
+                    }
+
+                    override fun onFftDataCapture(
+                        visualizer: Visualizer?,
+                        fft: ByteArray?,
+                        samplingRate: Int,
+                    ) {
+                        if (token != playbackToken || released) return
+                        OrbAudioBus.publishSpeakingFft(fft, samplingRate)
+                    }
+                },
+                Visualizer.getMaxCaptureRate() / 2,
+                true,
+                true,
+            )
+            v.setEnabled(true)
+            v
+        }.getOrNull()
+        visualizer = created
+        if (created == null) {
+            OrbAudioBus.clearSpeaking()
+        }
     }
 
     private fun playMp3File(file: File, speed: Float) {
@@ -167,6 +229,7 @@ class TtsPlayer(context: Context) {
                         return@setOnPreparedListener
                     }
                     if (token == playbackToken) {
+                        startVisualizer(mp, token)
                         onSpeakingChanged?.invoke(true)
                     }
                 }
@@ -206,8 +269,7 @@ class TtsPlayer(context: Context) {
             raw.contains("Free Girl Voice", ignoreCase = true) ||
                 raw.contains("Audio download", ignoreCase = true) ||
                 raw.contains("Empty MP3", ignoreCase = true) ||
-                raw.contains("Free Girl Voice", ignoreCase = true) ||
-                    raw.contains("Free Neural", ignoreCase = true) ->
+                raw.contains("Free Neural", ignoreCase = true) ->
                 "Free Girl Voice abhi online nahi hai — internet check karo ya Settings → Voice me ElevenLabs voice chuno."
             else -> "Voice audio nahi mila — internet check karo ya Settings → Voice me doosri female voice chuno."
         }

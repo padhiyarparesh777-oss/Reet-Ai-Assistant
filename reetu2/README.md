@@ -146,6 +146,13 @@ Without a configured provider the Create image screen is read-only and says so.
 - Multiple attachments per message with previews and removal.
 - **Audio:** when an audio transcription provider is configured in **Settings → Voice** (OpenAI Whisper or a custom `/v1/audio/transcriptions` endpoint), uploaded audio is transcribed automatically; otherwise an honest unconfigured note is sent instead of a fake transcript.
 
+### Home HUD & 3D energy core
+- Pure black minimal Home HUD: top-left **Reet Ai** wordmark (white with golden `Ai`; tap opens Chat), top-right Settings gear, and one large centered **real-time 3D golden-orange nano-particle energy core** (tap to talk / stop / cancel). No extra buttons, cards, state labels, transcripts, or persistent banners; errors and banners show as transient Android Toasts and the pending-action `ConfirmSheet` stays.
+- Native **OpenGL ES 3.0** renderer (`ui/hud/CoreGlRenderer.kt`, `CoreShaders.kt`, `ParticleCoreGeometry.kt`): 4,200 deterministic particles in an organic asymmetric living-galaxy shape (lobes, uneven 3D tendrils, core knot, wisps, hero shards) with glowing neighbour links, flowing energy filaments and holographic shards; no fixed circle, sphere, ring or perfect orbit. Full 360° X/Y/Z rotation with perspective, additive HDR-style FBO scene, bright-pass + Gaussian bloom and filmic composite on pure black.
+- **Audio-reactive:** live microphone RMS while listening (`SpeechInput` → `OrbAudioBus`) and real waveform/FFT data from the TTS `MediaPlayer` `Visualizer` while speaking drive expansion/contraction, vibration, pulse, glow and rotation speed; envelopes decay smoothly back to idle with no jump, freeze or reset.
+- **Adaptive 60 FPS:** `CoreQualityGovernor` steps particle fraction, render scale and bloom iterations down/up based on frame pacing (even LOW draws >2,000 particles); point sprites clamp to the device's `GL_ALIASED_POINT_SIZE_RANGE`; Reduce motion / Battery Saver in IDLE render a deterministic still frame.
+- The floating overlay orb (`ReetuOrbOverlayView`) and compact 72dp instances (`CompactParticleCore`, e.g. About) render 3D-projected subsets of the same shared geometry and reaction model on native Compose/Android Canvas.
+
 ### Voice
 - Inline **Mic button right beside Send** inside chat for instant talk-back in Hindi, Hinglish, or English (plus full-screen **Voice mode** with animated waveform).
 - Two online female read-aloud voice engines configurable in **Settings → Voice** (Android's built-in TextToSpeech engine is not used):

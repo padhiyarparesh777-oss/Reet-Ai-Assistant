@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.reet.reetu2.audio.OrbAudioBus
 
 /**
  * Speech-to-text wrapper around Android's [SpeechRecognizer].
@@ -104,14 +105,14 @@ class SpeechInput(private val context: Context) {
                 if (token != sessionSeq || !sessionActive) return
                 // Android SpeechRecognizer typically reports rmsdB in ~[-2, 10].
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                onRmsChanged?.invoke(normalized)
+                emitRms(normalized)
             }
 
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
                 if (token != sessionSeq || !sessionActive || resultDelivered) return
-                onRmsChanged?.invoke(0f)
+                emitRms(0f)
                 // Transition LISTENING -> THINKING ("transcribing") until onResults/onError arrives.
                 onTranscribing?.invoke(true)
                 onListeningChanged?.invoke(false)
@@ -128,14 +129,14 @@ class SpeechInput(private val context: Context) {
                 if (canFallback) {
                     fallbackAttempted = true
                     sessionActive = false
-                    onRmsChanged?.invoke(0f)
+                    emitRms(0f)
                     onTranscribing?.invoke(false)
                     startInternal(useOnDevice = true)
                     return
                 }
                 sessionActive = false
                 cleanupRecognizer()
-                onRmsChanged?.invoke(0f)
+                emitRms(0f)
                 onTranscribing?.invoke(false)
                 onListeningChanged?.invoke(false)
                 onError?.invoke(errorMessage(error))
@@ -146,7 +147,7 @@ class SpeechInput(private val context: Context) {
                 resultDelivered = true
                 sessionActive = false
                 cleanupRecognizer()
-                onRmsChanged?.invoke(0f)
+                emitRms(0f)
                 onTranscribing?.invoke(false)
                 onListeningChanged?.invoke(false)
                 val text = results
@@ -191,7 +192,7 @@ class SpeechInput(private val context: Context) {
                     return@onFailure
                 }
                 sessionActive = false
-                onRmsChanged?.invoke(0f)
+                emitRms(0f)
                 onListeningChanged?.invoke(false)
                 onTranscribing?.invoke(false)
                 onError?.invoke("Mic start nahi hua: ${failure.message ?: "unknown error"}")
@@ -204,12 +205,22 @@ class SpeechInput(private val context: Context) {
         resultDelivered = false
         usingOnDevice = false
         cleanupRecognizer()
-        onRmsChanged?.invoke(0f)
+        emitRms(0f)
         onTranscribing?.invoke(false)
         onListeningChanged?.invoke(false)
     }
 
     fun destroy() = stop()
+
+    private fun emitRms(normalized: Float) {
+        val value = normalized.coerceIn(0f, 1f)
+        if (value > 0.001f) {
+            OrbAudioBus.publishListening(value)
+        } else {
+            OrbAudioBus.clearListening()
+        }
+        onRmsChanged?.invoke(value)
+    }
 
     private fun cleanupRecognizer() {
         val current = recognizer

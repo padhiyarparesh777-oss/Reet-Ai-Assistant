@@ -6,31 +6,26 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,14 +39,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -61,23 +56,27 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.AppSettings
-import com.reet.reetu2.core.Role
+import com.reet.reetu2.core.Role as MessageRole
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.ui.components.ConfirmSheet
-import com.reet.reetu2.ui.components.InlineBanner
-import com.reet.reetu2.ui.components.MicButton
-import com.reet.reetu2.ui.components.ReetuMark
-import com.reet.reetu2.ui.components.StatusTone
-import com.reet.reetu2.ui.components.TopBar
-import com.reet.reetu2.ui.theme.LocalReetuTypography
-import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.permissions.PermissionPrefs
+import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.ChatViewModel
-import com.reet.reetu2.voice.NeuralTtsUtils
 import com.reet.reetu2.voice.SpeechInput
 import kotlinx.coroutines.delay
 
+/**
+ * Minimal voice-first Home HUD:
+ * - Pure black canvas.
+ * - Top-left "Reet Ai" wordmark (tap opens Chat), top-right minimal Settings gear.
+ * - One large real-time 3D golden-orange particle core in the center; tap it to
+ *   talk / stop listening / stop speaking / cancel thinking or acting.
+ *
+ * Errors and banners surface as transient system Toasts so the HUD keeps no
+ * extra cards, buttons, transcript text or status labels. The pending-action
+ * confirmation sheet remains unchanged for safety.
+ */
 @Composable
 fun VoiceHudScreen(
     chatViewModel: ChatViewModel,
@@ -92,30 +91,22 @@ fun VoiceHudScreen(
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = context.applicationContext as ReetApp
-    val type = LocalReetuTypography.current
 
     val chatState by chatViewModel.state.collectAsStateWithLifecycle()
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
 
-    var perms by remember { mutableStateOf(PermissionHub.snapshot(context)) }
     val speech = remember(context) { SpeechInput(context) }
 
     var listening by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
     var rmsLevel by remember { mutableFloatStateOf(0f) }
-    var partialTranscript by remember { mutableStateOf("") }
-    var lastCommand by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var speechUnavailable by remember { mutableStateOf(false) }
-    var permissionBlockerMessage by remember { mutableStateOf<String?>(null) }
     var micDeniedNeedsSettings by remember {
         mutableStateOf(PermissionPrefs.isMicPermanentlyDenied(context))
     }
     var showRecentReply by remember { mutableStateOf(false) }
 
     var localActing by remember { mutableStateOf(false) }
-    var actingHint by remember { mutableStateOf("") }
     var actingTick by remember { mutableIntStateOf(0) }
     var baselineMessageId by remember { mutableStateOf(chatState.messages.lastOrNull()?.id ?: 0L) }
 
@@ -125,24 +116,23 @@ fun VoiceHudScreen(
     val latestSettings by rememberUpdatedState(settings)
     val latestChatState by rememberUpdatedState(chatState)
 
+    fun toast(message: String) {
+        if (message.isBlank()) return
+        Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+    }
+
     fun isRingerSilent(): Boolean {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
         return am.ringerMode == AudioManager.RINGER_MODE_SILENT
     }
 
     fun refreshPermissions() {
-        perms = PermissionHub.snapshot(context)
-        if (perms.micGranted) {
+        val snap = PermissionHub.snapshot(context)
+        if (snap.micGranted) {
             micDeniedNeedsSettings = false
             PermissionPrefs.clearMicDenial(context)
-            if (permissionBlockerMessage?.contains("Microphone", ignoreCase = true) == true) {
-                permissionBlockerMessage = null
-            }
         } else if (PermissionPrefs.isMicPermanentlyDenied(context)) {
             micDeniedNeedsSettings = true
-        }
-        if (perms.accessibilityOn && permissionBlockerMessage?.contains("Accessibility", ignoreCase = true) == true) {
-            permissionBlockerMessage = null
         }
     }
 
@@ -156,7 +146,6 @@ fun VoiceHudScreen(
                 listening = false
                 transcribing = false
                 rmsLevel = 0f
-                partialTranscript = ""
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -168,21 +157,21 @@ fun VoiceHudScreen(
         refreshPermissions()
     }
 
+    LaunchedEffect(chatState.banner) {
+        val banner = chatState.banner ?: return@LaunchedEffect
+        toast(banner)
+        chatViewModel.dismissBanner()
+    }
+
     fun dispatchCommand(rawText: String) {
         val clean = rawText.trim()
         if (clean.isEmpty() || latestChatState.isStreaming) return
-        errorMessage = null
-        speechUnavailable = false
-        permissionBlockerMessage = null
-        lastCommand = clean
-        actingHint = ""
-        localActing = false
         showRecentReply = true
+        localActing = false
         baselineMessageId = latestChatState.messages.lastOrNull()?.id ?: 0L
 
         val direct = PhoneActionProtocol.matchDirectCommand(clean)
         if (direct != null) {
-            actingHint = humanActingSummary(direct.tool)
             localActing = true
             actingTick += 1
         }
@@ -195,15 +184,10 @@ fun VoiceHudScreen(
         rmsLevel = 0f
         if (!speech.isAvailable()) {
             localActing = false
-            speechUnavailable = true
-            errorMessage = SpeechInput.UNAVAILABLE_MESSAGE
+            toast(SpeechInput.UNAVAILABLE_MESSAGE)
             return
         }
         chatViewModel.stopSpeaking()
-        errorMessage = null
-        speechUnavailable = false
-        permissionBlockerMessage = null
-        partialTranscript = ""
         speech.start(latestSettings.speechLanguage)
     }
 
@@ -223,10 +207,11 @@ fun VoiceHudScreen(
             val permanentlyDenied = !canAskAgain
             PermissionPrefs.setMicPermanentlyDenied(context, permanentlyDenied)
             micDeniedNeedsSettings = permanentlyDenied
-            permissionBlockerMessage = if (micDeniedNeedsSettings) {
-                "Microphone permission blocked hai — Permissions Center ya App Info me allow karein."
+            if (permanentlyDenied) {
+                toast("Microphone permission blocked hai — Permissions Center me allow karein.")
+                onOpenPermissions()
             } else {
-                "Microphone permission chahiye sunne ke liye."
+                toast("Microphone permission chahiye sunne ke liye.")
             }
         }
     }
@@ -242,7 +227,7 @@ fun VoiceHudScreen(
             startSpeechNow()
         } else if (micDeniedNeedsSettings || PermissionPrefs.isMicPermanentlyDenied(context)) {
             micDeniedNeedsSettings = true
-            permissionBlockerMessage = "Microphone permission blocked hai — Permissions Center me allow karein."
+            toast("Microphone permission blocked hai — Permissions Center me allow karein.")
             onOpenPermissions()
         } else {
             PermissionPrefs.markMicAsked(context)
@@ -264,9 +249,7 @@ fun VoiceHudScreen(
             }
         }
         speech.onRmsChanged = { rmsLevel = it }
-        speech.onPartial = { partialTranscript = it }
         speech.onFinal = { finalText ->
-            partialTranscript = ""
             listening = false
             transcribing = false
             rmsLevel = 0f
@@ -277,12 +260,12 @@ fun VoiceHudScreen(
             listening = false
             transcribing = false
             rmsLevel = 0f
-            partialTranscript = ""
             localActing = false
-            errorMessage = err
-            speechUnavailable = err == SpeechInput.UNAVAILABLE_MESSAGE
             if (err.contains("permission", ignoreCase = true)) {
-                permissionBlockerMessage = "Microphone permission missing hai — Permissions Center kholen."
+                toast("Microphone permission missing hai — Permissions Center kholen.")
+                onOpenPermissions()
+            } else {
+                toast(err)
             }
             if (!isRingerSilent()) {
                 view.performHapticFeedback(HapticFeedbackConstants.REJECT)
@@ -316,7 +299,6 @@ fun VoiceHudScreen(
             listening = false
             transcribing = false
             rmsLevel = 0f
-            partialTranscript = ""
             chatViewModel.stopSpeaking()
             chatViewModel.stop()
             localActing = false
@@ -325,7 +307,7 @@ fun VoiceHudScreen(
 
     // End fast-path localActing cleanly once a new assistant message lands, streaming/confirm takes over,
     // or a generous safety cap elapses (no premature 1.2s drop).
-    val latestAssistant = chatState.messages.lastOrNull { it.role == Role.ASSISTANT }
+    val latestAssistant = chatState.messages.lastOrNull { it.role == MessageRole.ASSISTANT }
     LaunchedEffect(
         localActing,
         latestAssistant?.id,
@@ -361,7 +343,7 @@ fun VoiceHudScreen(
             text.contains("Do Not Disturb", ignoreCase = true) ||
             text.contains("Device Admin", ignoreCase = true)
         if ((latestAssistant.isError || text.startsWith("⚠")) && mentionsPerm) {
-            permissionBlockerMessage = "Is command ke liye device permission chahiye."
+            toast("Is command ke liye device permission chahiye.")
             if (!isRingerSilent()) {
                 view.performHapticFeedback(HapticFeedbackConstants.REJECT)
             }
@@ -377,7 +359,6 @@ fun VoiceHudScreen(
     }
     val liveStep = if (chatState.isStreaming) chatState.currentActionSteps.lastOrNull() else null
     val liveStepLabel = liveStep?.let { step -> step.title.ifBlank { step.message } }.orEmpty()
-    val liveStepDetail = liveStep?.let { step -> step.message.ifBlank { step.title } }.orEmpty()
     val orbState = reduceOrbState(
         listening = listening && !transcribing,
         speaking = chatState.speaking,
@@ -393,33 +374,6 @@ fun VoiceHudScreen(
         ReetuOrbStateBus.publish(orbState)
     }
 
-    val replyPreview = remember(latestAssistant?.content, showRecentReply) {
-        if (!showRecentReply || latestAssistant == null) {
-            ""
-        } else {
-            NeuralTtsUtils.prepareSpeechText(latestAssistant.content, maxChars = 160)
-        }
-    }
-
-    val displayTranscript = when {
-        orbState == OrbState.LISTENING -> partialTranscript
-        orbState == OrbState.THINKING -> if (transcribing) partialTranscript.ifBlank { "Transcribing…" } else lastCommand
-        orbState == OrbState.ACTING -> when {
-            chatState.isStreaming && liveStepDetail.isNotBlank() -> liveStepDetail
-            actingHint.isNotBlank() -> actingHint
-            else -> lastCommand
-        }
-        orbState == OrbState.SPEAKING -> replyPreview.ifBlank { lastCommand }
-        showRecentReply && replyPreview.isNotBlank() -> replyPreview
-        else -> ""
-    }
-    val effectiveActingHint = if (chatState.isStreaming && liveStepLabel.isNotBlank()) {
-        liveStepLabel
-    } else {
-        actingHint
-    }
-    val isSecondaryTranscript = orbState == OrbState.LISTENING || orbState == OrbState.THINKING
-
     fun handlePrimaryOrbOrMicTap() {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         when (orbState) {
@@ -429,202 +383,106 @@ fun VoiceHudScreen(
                 listening = false
                 transcribing = false
                 rmsLevel = 0f
-                partialTranscript = ""
                 localActing = false
-                errorMessage = null
             }
             OrbState.SPEAKING -> {
                 chatViewModel.stopSpeaking()
-                errorMessage = null
             }
             OrbState.THINKING, OrbState.ACTING -> {
                 speech.stop()
                 listening = false
                 transcribing = false
                 rmsLevel = 0f
-                partialTranscript = ""
                 chatViewModel.stop()
                 localActing = false
-                errorMessage = null
             }
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ReetuColors.bg)
-            .drawBehind {
-                // Faint molten-gold atmosphere halo behind the holographic galaxy core.
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            ReetuColors.energyAmber.copy(alpha = 0.10f),
-                            ReetuColors.energyEmber.copy(alpha = 0.04f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(size.width / 2f, size.height * 0.42f),
-                        radius = size.maxDimension * 0.58f,
-                    ),
-                )
-            },
-        contentAlignment = Alignment.TopCenter,
+            .navigationBarsPadding(),
     ) {
-        Column(
+        val coreSize = minOf(maxWidth - 32.dp, maxHeight * 0.74f)
+            .coerceAtLeast(120.dp)
+            .coerceAtMost(560.dp)
+        ReetuOrb(
+            state = orbState,
+            modifier = Modifier.align(Alignment.Center),
+            orbSize = coreSize,
+            rmsLevel = rmsLevel,
+            actingStepTick = actingTick,
+            onClick = ::handlePrimaryOrbOrMicTap,
+        )
+
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = ReetuSpacing.maxContentWidth)
-                .navigationBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(
+                    start = ReetuSpacing.screenMarginHud,
+                    end = ReetuSpacing.screenMarginHud,
+                    top = ReetuSpacing.xs,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            TopBar(
-                title = "Reetu",
-                subtitle = chatState.lastProviderLabel.takeIf { it.isNotBlank() },
-                transparent = true,
-                showHairline = false,
-                leading = { ReetuMark(size = 22.dp) },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            speech.stop()
-                            onOpenSettings()
-                        },
-                        modifier = Modifier.sizeIn(
-                            minWidth = ReetuSpacing.minTouchTarget,
-                            minHeight = ReetuSpacing.minTouchTarget,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Open settings",
-                            tint = ReetuColors.textPrimary,
-                        )
-                    }
-                },
-            )
-
-            BoxWithConstraints(
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                    .sizeIn(
+                        minWidth = ReetuSpacing.minTouchTarget,
+                        minHeight = ReetuSpacing.minTouchTarget,
+                    )
+                    .clickable(role = Role.Button) {
+                        speech.stop()
+                        listening = false
+                        transcribing = false
+                        rmsLevel = 0f
+                        onOpenChat()
+                    }
+                    .semantics { contentDescription = "Reet Ai, open chat" },
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val viewportHeight = maxHeight
-                val resolvedOrbSize = if (viewportHeight < 380.dp) 136.dp else 176.dp
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .heightIn(min = viewportHeight)
-                        .padding(vertical = ReetuSpacing.sm),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    ReetuOrb(
-                        state = orbState,
-                        orbSize = resolvedOrbSize,
-                        rmsLevel = rmsLevel,
-                        actingStepTick = actingTick,
-                        onClick = ::handlePrimaryOrbOrMicTap,
-                    )
-
-                    Spacer(Modifier.height(ReetuSpacing.sm))
-
-                    StateLabel(
-                        state = orbState,
-                        hasTranscript = displayTranscript.isNotBlank(),
-                        actingHint = effectiveActingHint,
-                    )
-
-                    Spacer(Modifier.height(ReetuSpacing.sm))
-
-                    TranscriptLine(
-                        text = displayTranscript,
-                        isSecondary = isSecondaryTranscript,
-                    )
-
-                    if ((orbState == OrbState.SPEAKING || (showRecentReply && replyPreview.isNotBlank())) &&
-                        chatState.messages.isNotEmpty()
-                    ) {
-                        Spacer(Modifier.height(ReetuSpacing.xs))
-                        TextButton(
-                            onClick = {
-                                speech.stop()
-                                onOpenChat()
-                            },
-                            modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
-                        ) {
-                            Text(
-                                text = "Open chat",
-                                style = type.label.copy(fontWeight = FontWeight.Medium),
-                                color = ReetuColors.accent,
-                            )
-                        }
-                    }
-
-                    if (errorMessage != null) {
-                        Spacer(Modifier.height(ReetuSpacing.sm))
-                        InlineBanner(
-                            message = errorMessage.orEmpty(),
-                            tone = StatusTone.DANGER,
-                            actionLabel = if (speechUnavailable) "Open Chat" else null,
-                            onAction = if (speechUnavailable) {
-                                {
-                                    speech.stop()
-                                    errorMessage = null
-                                    speechUnavailable = false
-                                    onOpenChat()
-                                }
-                            } else {
-                                null
-                            },
-                            onDismiss = {
-                                errorMessage = null
-                                speechUnavailable = false
-                            },
-                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
-                        )
-                    } else if (chatState.banner != null) {
-                        Spacer(Modifier.height(ReetuSpacing.sm))
-                        InlineBanner(
-                            message = chatState.banner.orEmpty(),
-                            tone = StatusTone.WARNING,
-                            onDismiss = chatViewModel::dismissBanner,
-                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
-                        )
-                    }
-
-                    if (permissionBlockerMessage != null) {
-                        Spacer(Modifier.height(ReetuSpacing.sm))
-                        InlineBanner(
-                            message = permissionBlockerMessage.orEmpty(),
-                            tone = StatusTone.WARNING,
-                            actionLabel = "Open Permissions",
-                            onAction = {
-                                permissionBlockerMessage = null
-                                onOpenPermissions()
-                            },
-                            onDismiss = { permissionBlockerMessage = null },
-                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
-                        )
-                    } else if (!perms.micGranted) {
-                        Spacer(Modifier.height(ReetuSpacing.sm))
-                        InlineBanner(
-                            message = "Microphone permission off hai — tap to allow voice input.",
-                            tone = StatusTone.WARNING,
-                            actionLabel = "Permissions",
-                            onAction = onOpenPermissions,
-                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
-                        )
-                    }
-                }
+                Text(
+                    text = "Reet",
+                    color = ReetuColors.textPrimary,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.3).sp,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Ai",
+                    color = ReetuColors.energyGold,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.3).sp,
+                )
             }
 
-            MicButton(
-                orbState = orbState,
-                onClick = ::handlePrimaryOrbOrMicTap,
-            )
+            Spacer(Modifier.weight(1f))
 
-            Spacer(Modifier.height(ReetuSpacing.md))
+            IconButton(
+                onClick = {
+                    speech.stop()
+                    listening = false
+                    transcribing = false
+                    rmsLevel = 0f
+                    onOpenSettings()
+                },
+                modifier = Modifier.sizeIn(
+                    minWidth = ReetuSpacing.minTouchTarget,
+                    minHeight = ReetuSpacing.minTouchTarget,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Open settings",
+                    tint = ReetuColors.textPrimary,
+                    modifier = Modifier.size(23.dp),
+                )
+            }
         }
     }
 
@@ -665,26 +523,4 @@ fun VoiceHudScreen(
             }
         }
     }
-}
-
-private fun humanActingSummary(tool: String): String = when (tool) {
-    "open_app" -> "Opening app…"
-    "close_app" -> "Closing app…"
-    "list_apps" -> "Checking installed apps…"
-    "read_screen" -> "Reading screen…"
-    "set_brightness" -> "Adjusting brightness…"
-    "set_volume" -> "Adjusting volume…"
-    "toggle_flashlight" -> "Toggling flashlight…"
-    "set_dnd" -> "Updating Do Not Disturb…"
-    "lock_device" -> "Locking screen…"
-    "device_status" -> "Checking device status…"
-    "play_youtube" -> "Opening YouTube…"
-    "play_spotify" -> "Opening Spotify…"
-    "media_control" -> "Controlling playback…"
-    "scroll", "swipe" -> "Scrolling screen…"
-    "tap_text", "tap_node", "tap_xy", "tap_region" -> "Tapping element…"
-    "type_text", "press_send" -> "Typing text…"
-    "global_action" -> "Performing navigation…"
-    "open_settings" -> "Opening settings…"
-    else -> "Running command…"
 }

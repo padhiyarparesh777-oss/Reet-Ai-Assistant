@@ -13,6 +13,7 @@ import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.ai.ProviderFactory
 import com.reet.reetu2.ai.ProxyConfig
 import com.reet.reetu2.ai.parseDataUri
+import com.reet.reetu2.audio.CoreAudioAnalysis
 import com.reet.reetu2.cloud.FirebaseConfigParser
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.AttachmentKind
@@ -25,9 +26,16 @@ import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.TtsProviderType
 import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.ProviderRepository
+import com.reet.reetu2.ui.hud.CoreParticleGeometry
+import com.reet.reetu2.ui.hud.CoreQualityGovernor
+import com.reet.reetu2.ui.hud.CoreQualityTier
+import com.reet.reetu2.ui.hud.CoreReactionModel
+import com.reet.reetu2.ui.hud.OrbState
+import com.reet.reetu2.ui.hud.ParticleCoreGeometryFactory
 import com.reet.reetu2.util.FileIngest
 import com.reet.reetu2.util.TimeUtils
 import com.reet.reetu2.voice.NeuralTtsUtils
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,6 +43,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.math.sqrt
 
 class ReetUnitTests {
 
@@ -397,4 +406,265 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
             NeuralTtsUtils.elevenLabsVoiceLabel("custom-voice-id"),
         )
     }
+
+    @Test
+    fun audioAnalysisNormalizesWaveformAndBands() {
+        assertEquals(0f, CoreAudioAnalysis.rmsFromWaveform(null), 0.0001f)
+        assertEquals(0f, CoreAudioAnalysis.rmsFromWaveform(ByteArray(0)), 0.0001f)
+        val silence = ByteArray(64) { 128.toByte() }
+        assertEquals(0f, CoreAudioAnalysis.rmsFromWaveform(silence), 0.0001f)
+        val fullScale = ByteArray(64) { i -> if (i % 2 == 0) 0.toByte() else 255.toByte() }
+        val fullRms = CoreAudioAnalysis.rmsFromWaveform(fullScale)
+        assertTrue(fullRms in 0.9f..1f)
+        val loud = ByteArray(128) { 200.toByte() }
+        assertEquals(0.98f, CoreAudioAnalysis.rmsFromWaveform(loud), 0.03f)
+
+        val fft = ByteArray(512)
+        for (i in 1..5) fft[i] = 200.toByte()
+        for (i in 6..40) fft[i] = 120.toByte()
+        for (i in 42..160) fft[i] = 60.toByte()
+        val bands = CoreAudioAnalysis.bandsFromFft(fft, waveform = null, sampleRate = 44100)
+        assertTrue(bands.amplitude in 0.4f..1f)
+        assertTrue(bands.bass > bands.mid)
+        assertTrue(bands.mid > bands.treble)
+        assertTrue(bands.treble > 0f)
+        val withWave = CoreAudioAnalysis.bandsFromFft(fft, waveform = loud, sampleRate = 44100)
+        assertEquals(0.98f, withWave.amplitude, 0.03f)
+        assertEquals(bands.bass, withWave.bass, 0.0001f)
+        val emptyFft = CoreAudioAnalysis.bandsFromFft(null, waveform = loud, sampleRate = 44100)
+        assertEquals(withWave.amplitude, emptyFft.amplitude, 0.0001f)
+        assertEquals(0f, emptyFft.bass, 0.0001f)
+
+        val fromRms = CoreAudioAnalysis.bandsFromRms(1.4f)
+        assertEquals(1f, fromRms.amplitude, 0.0001f)
+        assertEquals(0.65f, fromRms.bass, 0.0001f)
+        assertEquals(0.85f, fromRms.mid, 0.0001f)
+        assertEquals(0.35f, fromRms.treble, 0.0001f)
+        assertEquals(0f, CoreAudioAnalysis.bandsFromRms(-0.5f).amplitude, 0.0001f)
+
+        var minSynth = 1f
+        var maxSynth = 0f
+        for (step in 0..200) {
+            val s = CoreAudioAnalysis.syntheticSpeechBands(step * 0.037f)
+            listOf(s.amplitude, s.bass, s.mid, s.treble).forEach { v ->
+                assertTrue(v in 0f..1f)
+            }
+            minSynth = minOf(minSynth, s.amplitude)
+            maxSynth = maxOf(maxSynth, s.amplitude)
+        }
+        assertTrue(minSynth > 0.25f)
+        assertTrue(maxSynth - minSynth > 0.1f)
+    }
+
+    @Test
+    fun coreReactionModelSmoothsAttackAndDecayWithoutJumps() {
+        val model = CoreReactionModel()
+        val staticIdle = model.settleStatic(OrbState.IDLE)
+        assertEquals(0f, staticIdle.amplitude, 0.0001f)
+        assertEquals(CoreReactionModel.IDLE_ENERGY, staticIdle.energy, 0.0001f)
+        assertEquals(CoreReactionModel.IDLE_SPEED, staticIdle.rotationSpeed, 0.0001f)
+        assertEquals(staticIdle, model.settleStatic(OrbState.IDLE))
+
+        var frame = model.step(1f / 60f, OrbState.IDLE, timeSec = 0f)
+        val idleEnergy = frame.energy
+        val idleSpeed = frame.rotationSpeed
+        for (i in 0 until 120) {
+            frame = model.step(1f / 60f, OrbState.IDLE, timeSec = i / 60f)
+            assertTrue(frame.energy.isFinite() && frame.rotationSpeed.isFinite())
+            assertTrue(frame.energy in 0.18f..1.35f)
+            assertTrue(frame.rotationSpeed in 0.45f..2.55f)
+        }
+        assertEquals(CoreReactionModel.IDLE_ENERGY, frame.energy, 0.02f)
+        assertEquals(CoreReactionModel.IDLE_SPEED, frame.rotationSpeed, 0.03f)
+
+        var prev = frame
+        var maxAmpStep = 0f
+        for (i in 0 until 90) {
+            frame = model.step(1f / 60f, OrbState.LISTENING, micRms = 1f, timeSec = 2f + i / 60f)
+            assertTrue(frame.amplitude >= prev.amplitude - 0.001f)
+            maxAmpStep = maxOf(maxAmpStep, frame.amplitude - prev.amplitude)
+            assertTrue(frame.energy - prev.energy < 0.2f)
+            prev = frame
+        }
+        assertTrue(maxAmpStep > 0f && maxAmpStep < 0.3f)
+        assertTrue(frame.amplitude > 0.85f)
+        assertTrue(frame.bass > 0.5f)
+        assertTrue(frame.energy > idleEnergy + 0.2f)
+        assertTrue(frame.rotationSpeed > idleSpeed + 0.3f)
+
+        val live = model.step(
+            dtRaw = 1f / 60f,
+            state = OrbState.SPEAKING,
+            liveAudio = true,
+            liveAmplitude = 0.9f,
+            liveBass = 0.8f,
+            liveMid = 0.7f,
+            liveTreble = 0.6f,
+            timeSec = 4f,
+        )
+        assertTrue(live.amplitude > 0.85f)
+
+        val syntheticModel = CoreReactionModel()
+        syntheticModel.settleStatic(OrbState.SPEAKING)
+        var synth = syntheticModel.step(1f / 60f, OrbState.SPEAKING, liveAudio = false, timeSec = 1f)
+        for (i in 0 until 60) {
+            synth = syntheticModel.step(1f / 60f, OrbState.SPEAKING, liveAudio = false, timeSec = 1f + i / 60f)
+        }
+        assertTrue(synth.amplitude > 0.25f)
+
+        prev = model.step(1f / 60f, OrbState.IDLE, timeSec = 6f)
+        for (i in 0 until 240) {
+            frame = model.step(1f / 60f, OrbState.IDLE, timeSec = 6f + i / 60f)
+            assertTrue(frame.amplitude <= prev.amplitude + 0.001f)
+            assertTrue(frame.energy <= prev.energy + 0.001f)
+            assertTrue(prev.energy - frame.energy < 0.06f)
+            prev = frame
+        }
+        assertTrue(frame.amplitude < 0.02f)
+        assertEquals(CoreReactionModel.IDLE_ENERGY, frame.energy, 0.03f)
+        assertEquals(CoreReactionModel.IDLE_SPEED, frame.rotationSpeed, 0.04f)
+        val thinking = model.step(1f / 60f, OrbState.THINKING, timeSec = 12f)
+        assertTrue(thinking.energy > frame.energy)
+        assertTrue(thinking.energy - frame.energy < 0.2f)
+    }
+
+    @Test
+    fun coreQualityGovernorAdaptsToFramePacing() {
+        val governor = CoreQualityGovernor(CoreQualityTier.HIGH)
+        assertEquals(CoreQualityTier.HIGH, governor.tier)
+        assertFalse(governor.update(0f))
+        assertFalse(governor.update(0.5f))
+        var changes = 0
+        var frames = 0
+        while (governor.tier == CoreQualityTier.HIGH && frames < 300) {
+            if (governor.update(0.032f)) changes++
+            frames++
+        }
+        assertEquals(CoreQualityTier.MEDIUM, governor.tier)
+        assertEquals(1, changes)
+        assertTrue(frames in 10..200)
+        frames = 0
+        while (governor.tier == CoreQualityTier.MEDIUM && frames < 600) {
+            if (governor.update(0.032f)) changes++
+            frames++
+        }
+        assertEquals(CoreQualityTier.LOW, governor.tier)
+        assertEquals(2, changes)
+        for (i in 0 until 300) {
+            assertFalse(governor.update(0.032f))
+        }
+        assertEquals(CoreQualityTier.LOW, governor.tier)
+        frames = 0
+        while (governor.tier != CoreQualityTier.HIGH && frames < 1500) {
+            if (governor.update(1f / 60f)) changes++
+            frames++
+        }
+        assertEquals(CoreQualityTier.HIGH, governor.tier)
+        assertEquals(4, changes)
+        governor.reset(CoreQualityTier.MEDIUM)
+        assertEquals(CoreQualityTier.MEDIUM, governor.tier)
+        assertTrue(CoreQualityTier.LOW.particleFraction < CoreQualityTier.HIGH.particleFraction)
+        assertTrue(CoreQualityTier.LOW.renderScale < CoreQualityTier.HIGH.renderScale)
+        assertTrue(CoreQualityTier.LOW.bloomIterations <= CoreQualityTier.HIGH.bloomIterations)
+    }
+
+    @Test
+    fun particleCoreGeometryIsDeterministicOrganicAndBounded() {
+        val a = ParticleCoreGeometryFactory.generate(1200, seed = 424242L)
+        val b = ParticleCoreGeometryFactory.generate(1200, seed = 424242L)
+        assertArrayEquals(a.particleVertices, b.particleVertices, 0f)
+        assertArrayEquals(a.linkVertices, b.linkVertices, 0f)
+        assertArrayEquals(a.filamentVertices, b.filamentVertices, 0f)
+        assertArrayEquals(a.shardVertices, b.shardVertices, 0f)
+        assertTrue(a.linkEdgeMaxParticle.contentEquals(b.linkEdgeMaxParticle))
+
+        assertEquals(1200, a.particleCount)
+        assertEquals(1200 * CoreParticleGeometry.STRIDE_PARTICLE, a.particleVertices.size)
+        assertEquals(a.linkEdgeCount * 2 * CoreParticleGeometry.STRIDE_LINE, a.linkVertices.size)
+        assertEquals(a.linkEdgeCount, a.linkEdgeMaxParticle.size)
+        assertEquals(0, a.filamentVertexCount % 2)
+        assertTrue(a.filamentVertexCount > 0)
+        assertEquals(0, a.shardVertexCount % 3)
+        assertTrue(a.shardVertexCount > 0)
+        assertEquals(a.filamentVertexCount * CoreParticleGeometry.STRIDE_LINE, a.filamentVertices.size)
+        assertEquals(a.shardVertexCount * CoreParticleGeometry.STRIDE_SHARD, a.shardVertices.size)
+
+        val n = a.particleCount
+        val radii = FloatArray(n)
+        var sumX = 0f
+        var sumY = 0f
+        var sumZ = 0f
+        var maxRadius = 0f
+        val octants = IntArray(8)
+        val radialBins = IntArray(12)
+        val strideP = CoreParticleGeometry.STRIDE_PARTICLE
+        for (i in 0 until n) {
+            val base = i * strideP
+            val x = a.particleVertices[base]
+            val y = a.particleVertices[base + 1]
+            val z = a.particleVertices[base + 2]
+            val size = a.particleVertices[base + 3]
+            val phase = a.particleVertices[base + 4]
+            val heat = a.particleVertices[base + 5]
+            val kind = a.particleVertices[base + 6]
+            assertTrue(x.isFinite() && y.isFinite() && z.isFinite())
+            assertTrue(size in 0.5f..10f)
+            assertTrue(phase in 0f..6.2832f)
+            assertTrue(heat in 0f..1f)
+            assertTrue(kind == 0f || kind == 1f || kind == 2f)
+            val r = sqrt(x * x + y * y + z * z)
+            radii[i] = r
+            maxRadius = maxOf(maxRadius, r)
+            assertTrue(r <= 1.1801f)
+            sumX += x
+            sumY += y
+            sumZ += z
+            val oct = (if (x >= 0f) 1 else 0) or (if (y >= 0f) 2 else 0) or (if (z >= 0f) 4 else 0)
+            octants[oct]++
+            radialBins[(r / 0.1f).toInt().coerceIn(0, 11)]++
+        }
+        assertTrue(maxRadius > 0.9f)
+        val meanR = radii.sum() / n
+        var varR = 0f
+        for (r in radii) varR += (r - meanR) * (r - meanR)
+        val stdR = sqrt(varR / n)
+        assertTrue(stdR > 0.14f)
+        assertTrue((radialBins.maxOrNull() ?: 0) < n * 0.35f)
+        assertTrue(radialBins.count { it > 0 } >= 8)
+        val minOct = octants.minOrNull() ?: 0
+        val maxOct = octants.maxOrNull() ?: 0
+        assertTrue(minOct > 0)
+        assertTrue(maxOct > minOct * 1.15f)
+        val centroid = sqrt(sumX * sumX + sumY * sumY + sumZ * sumZ) / n
+        assertTrue(centroid > 0.015f)
+    }
+
+    @Test
+    fun particleCoreGeometrySupportsThousandsAndAdaptivePrefixes() {
+        val geometry = ParticleCoreGeometryFactory.shared
+        assertTrue(geometry.particleCount >= 3000)
+        assertTrue(geometry.linkEdgeCount > geometry.particleCount / 3)
+        var last = -1
+        for (j in geometry.linkEdgeMaxParticle) {
+            assertTrue(j in 1 until geometry.particleCount)
+            assertTrue(j >= last)
+            last = j
+        }
+        for (drawParticles in intArrayOf(0, 1, 100, geometry.particleCount / 2, geometry.particleCount)) {
+            val expectedEdges = geometry.linkEdgeMaxParticle.count { it < drawParticles }
+            assertEquals(expectedEdges * 2, geometry.linkVertexCountFor(drawParticles, 1f))
+            assertEquals((expectedEdges * 0.6f).toInt() * 2, geometry.linkVertexCountFor(drawParticles, 0.6f))
+            assertEquals(drawParticles.coerceIn(0, geometry.particleCount), geometry.particleVertexCount(drawParticles))
+        }
+        assertEquals(geometry.linkEdgeCount * 2, geometry.linkVertexCountFor(geometry.particleCount * 2, 1f))
+        assertEquals(0, geometry.linkVertexCountFor(0, 1f))
+        val f = geometry.filamentVertexCount
+        assertEquals(f, geometry.filamentVertexCountFor(1f))
+        assertEquals(((f * 0.55f).toInt() / 2) * 2, geometry.filamentVertexCountFor(0.55f))
+        val s = geometry.shardVertexCount
+        assertEquals(s, geometry.shardVertexCountFor(1f))
+        assertEquals((((s * 0.7f).toInt()) / 3) * 3, geometry.shardVertexCountFor(0.7f))
+        assertTrue(CoreQualityTier.LOW.particleFraction * geometry.particleCount > 2000f)
+    }
+
 }
