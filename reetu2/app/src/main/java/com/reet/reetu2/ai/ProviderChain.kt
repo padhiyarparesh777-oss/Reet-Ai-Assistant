@@ -9,11 +9,15 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Pure-Kotlin ordered failover chain across AI providers:
- * 1. Free AI (no key) — serialized by a single-flight concurrency mutex
- * 2. Groq (preset BuildConfig key or user-saved key)
- * 3. User providers (Gemini / OpenRouter / OpenAI-compatible / Anthropic / Custom)
- * 4. Optional backend proxy
- * 5. Clear Hinglish error
+ * - When `proxy.enabled` is true: proxy candidates (using `activeModelKey` provider first) lead,
+ *   followed by direct configured fallbacks.
+ * - When `settings.providerOrder` is non-empty: respects user order.
+ * - Default order when `providerOrder` is empty:
+ *   1. Selected `activeModelKey` provider (if usable)
+ *   2. Groq (preset or user key)
+ *   3. User providers (Gemini / OpenRouter / OpenAI / Anthropic / Custom)
+ *   4. Free AI (no key) LAST — serialized by a single-flight concurrency mutex
+ *   5. Clear Hinglish error
  *
  * Advances to the next candidate ONLY when zero characters were emitted by the current attempt.
  */
@@ -45,7 +49,7 @@ object ProviderChain {
 
     /**
      * Builds the ordered failover candidate list from provider configs, keys, and settings.
-     * Pure Kotlin so JVM unit tests verify ordering, skipping, and proxy fallback without Context.
+     * Pure Kotlin so JVM unit tests verify ordering, skipping, and proxy target selection without Context.
      */
     fun buildCandidates(
         configs: List<ProviderConfig>,
@@ -56,11 +60,15 @@ object ProviderChain {
     ): List<Candidate> {
         val enabled = configs.filter { it.enabled }
         val activePair = ModelCatalog.splitKey(settings.activeModelKey)
+        val fallbackPair = ModelCatalog.splitKey(settings.fallbackModelKey)
 
         fun resolveSpec(cfg: ProviderConfig): ModelSpec? {
             val catalog = ModelCatalog.modelsFor(cfg)
             if (activePair != null && activePair.first == cfg.id) {
                 catalog.firstOrNull { it.id == activePair.second }?.let { return it }
+            }
+            if (fallbackPair != null && fallbackPair.first == cfg.id) {
+                catalog.firstOrNull { it.id == fallbackPair.second }?.let { return it }
             }
             if (cfg.model.isNotBlank()) {
                 catalog.firstOrNull { it.id == cfg.model }?.let { return it }
@@ -86,14 +94,28 @@ object ProviderChain {
             val byId = enabled.associateBy { it.id }
             val explicit = settings.providerOrder.mapNotNull { byId[it] }
             val remaining = enabled.filterNot { it.id in settings.providerOrder }
-            explicit + remaining
+            val remainingGroq = remaining.filter { it.type == ProviderType.GROQ }
+            val remainingUser = remaining.filter { it.type != ProviderType.FREE && it.type != ProviderType.GROQ }
+            val remainingFree = remaining.filter { it.type == ProviderType.FREE }
+            explicit + remainingGroq + remainingUser + remainingFree
         } else {
-            val freeList = enabled.filter { it.type == ProviderType.FREE }
-            val groqList = enabled.filter { it.type == ProviderType.GROQ }
+            val selectedConfig = activePair?.first?.let { pid -> enabled.firstOrNull { it.id == pid } }
+            val fallbackConfig = fallbackPair?.first
+                ?.takeIf { it != selectedConfig?.id }
+                ?.let { pid -> enabled.firstOrNull { it.id == pid } }
+            val chosenIds = setOfNotNull(selectedConfig?.id, fallbackConfig?.id)
+            val groqList = enabled.filter { it.type == ProviderType.GROQ && it.id !in chosenIds }
             val userList = enabled.filter {
-                it.type != ProviderType.FREE && it.type != ProviderType.GROQ
+                it.type != ProviderType.FREE && it.type != ProviderType.GROQ && it.id !in chosenIds
             }
-            freeList + groqList + userList
+            val freeList = enabled.filter { it.type == ProviderType.FREE && it.id !in chosenIds }
+            buildList {
+                if (selectedConfig != null) add(selectedConfig)
+                if (fallbackConfig != null) add(fallbackConfig)
+                addAll(groqList)
+                addAll(userList)
+                addAll(freeList)
+            }
         }
 
         val directCandidates = orderedConfigs.mapNotNull { cfg ->
@@ -109,36 +131,45 @@ object ProviderChain {
             )
         }
 
-        val result = directCandidates.toMutableList()
-        if (proxy.enabled && proxy.url.isNotBlank()) {
-            val proxyTarget = directCandidates.firstOrNull()?.config
-                ?: orderedConfigs.firstOrNull()
-                ?: ProviderConfig(
-                    id = "proxy",
-                    type = ProviderType.CUSTOM,
-                    label = "Backend Proxy",
-                    baseUrl = proxy.url,
-                    model = "default",
+        val proxyCandidates = buildList {
+            if (proxy.enabled && proxy.url.isNotBlank()) {
+                val activeCfg = activePair?.first?.let { pid -> enabled.firstOrNull { it.id == pid } }
+                val proxyTarget = activeCfg
+                    ?: directCandidates.firstOrNull { it.config.type != ProviderType.FREE }?.config
+                    ?: orderedConfigs.firstOrNull { it.type != ProviderType.FREE }
+                    ?: orderedConfigs.firstOrNull()
+                    ?: ProviderConfig(
+                        id = "proxy",
+                        type = ProviderType.CUSTOM,
+                        label = "Backend Proxy",
+                        baseUrl = proxy.url,
+                        model = "default",
+                    )
+                val proxyModel = resolveSpec(proxyTarget)
+                    ?: ModelSpec(
+                        id = proxyTarget.model.ifBlank { "default" },
+                        label = proxyTarget.model.ifBlank { "Proxy" },
+                        description = "Backend proxy model",
+                        providerId = proxyTarget.id,
+                        providerLabel = "${proxyTarget.label} (proxy)",
+                    )
+                add(
+                    Candidate(
+                        config = proxyTarget,
+                        model = proxyModel,
+                        apiKey = proxy.token,
+                        useProxy = true,
+                        label = "${proxyModel.label} · ${proxyTarget.label} (proxy)",
+                    ),
                 )
-            val proxyModel = resolveSpec(proxyTarget)
-                ?: ModelSpec(
-                    id = proxyTarget.model.ifBlank { "default" },
-                    label = proxyTarget.model.ifBlank { "Proxy" },
-                    description = "Backend proxy model",
-                    providerId = proxyTarget.id,
-                    providerLabel = "${proxyTarget.label} (proxy)",
-                )
-            result.add(
-                Candidate(
-                    config = proxyTarget,
-                    model = proxyModel,
-                    apiKey = proxy.token,
-                    useProxy = true,
-                    label = "${proxyModel.label} · ${proxyTarget.label} (proxy)",
-                ),
-            )
+            }
         }
-        return result
+
+        return if (proxyCandidates.isNotEmpty()) {
+            proxyCandidates + directCandidates
+        } else {
+            directCandidates
+        }
     }
 
     /**

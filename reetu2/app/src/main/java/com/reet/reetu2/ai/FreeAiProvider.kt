@@ -2,6 +2,7 @@ package com.reet.reetu2.ai
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -214,6 +215,9 @@ class FreeAiProvider(
             return@withContext ProviderReply.Failure("${engine.label}: ${e.message ?: "connect failed"}")
         }
 
+        val cancelPost = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            runCatching { postConn.disconnect() }
+        }
         val eventId = try {
             postConn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val code = postConn.responseCode
@@ -228,6 +232,7 @@ class FreeAiProvider(
         } catch (e: Exception) {
             return@withContext ProviderReply.Failure("${engine.label}: ${e.message ?: "post failed"}")
         } finally {
+            cancelPost?.dispose()
             postConn.disconnect()
         }
 
@@ -252,6 +257,9 @@ class FreeAiProvider(
 
         val cumulativeBuilder = StringBuilder()
         var previousCumulative = ""
+        val cancelSse = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            runCatching { sseConn.disconnect() }
+        }
         try {
             val code = sseConn.responseCode
             if (code !in 200..299) {
@@ -293,8 +301,10 @@ class FreeAiProvider(
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             return@withContext ProviderReply.Failure("${engine.label}: ${e.message ?: "stream interrupted"}")
         } finally {
+            cancelSse?.dispose()
             sseConn.disconnect()
         }
 

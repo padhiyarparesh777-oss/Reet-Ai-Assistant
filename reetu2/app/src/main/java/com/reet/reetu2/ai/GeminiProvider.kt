@@ -18,8 +18,8 @@ class GeminiProvider(
             return ProviderReply.Failure("Gemini API key is missing. Add it in Settings → AI Providers.")
         }
 
-        val url = baseUrl.trimEnd('/') +
-            "/models/" + request.model + ":streamGenerateContent?alt=sse&key=" + apiKey
+        val url = buildRequestUrl(baseUrl, request.model)
+        val headers = buildHeaders(apiKey)
 
         val contents = JSONArray()
         request.turns.forEach { turn ->
@@ -37,11 +37,16 @@ class GeminiProvider(
                     )
                 }
             }
-            contents.put(
-                JSONObject()
-                    .put("role", if (turn.role == "assistant") "model" else "user")
-                    .put("parts", parts),
-            )
+            if (parts.length() > 0) {
+                contents.put(
+                    JSONObject()
+                        .put("role", if (turn.role == "assistant") "model" else "user")
+                        .put("parts", parts),
+                )
+            }
+        }
+        if (contents.length() == 0) {
+            return ProviderReply.Failure("Gemini request has no non-empty turns.")
         }
 
         val body = JSONObject()
@@ -62,7 +67,7 @@ class GeminiProvider(
         val builder = StringBuilder()
         var inputTokens = 0L
         var outputTokens = 0L
-        val result = HttpSse.postAndStream(url, emptyMap(), body.toString()) { payload ->
+        val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
             val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@postAndStream
             val usage = json.optJSONObject("usageMetadata")
             if (usage != null) {
@@ -97,5 +102,13 @@ class GeminiProvider(
                 output = if (outputTokens > 0) outputTokens else HttpSse.estimateTokens(text),
             ),
         )
+    }
+
+    companion object {
+        internal fun buildRequestUrl(baseUrl: String, model: String): String =
+            baseUrl.trimEnd('/') + "/models/" + model + ":streamGenerateContent?alt=sse"
+
+        internal fun buildHeaders(apiKey: String): Map<String, String> =
+            mapOf("x-goog-api-key" to apiKey)
     }
 }

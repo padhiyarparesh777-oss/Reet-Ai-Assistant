@@ -27,8 +27,13 @@ class ProviderRepository(
             presetValue = BuildConfig.PRESET_GROQ_KEY,
         ) {
             val groq = db.listProviders().firstOrNull { it.id == ModelCatalog.DEFAULT_GROQ_PROVIDER_ID }
-            if (groq != null && (!groq.enabled || groq.model != ModelCatalog.DEFAULT_GROQ_MODEL_ID)) {
-                db.upsertProvider(groq.copy(enabled = true, model = ModelCatalog.DEFAULT_GROQ_MODEL_ID))
+            if (groq != null && (!groq.enabled || groq.model.isBlank())) {
+                db.upsertProvider(
+                    groq.copy(
+                        enabled = true,
+                        model = groq.model.ifBlank { ModelCatalog.DEFAULT_GROQ_MODEL_ID },
+                    ),
+                )
             }
         }
         applyPresetSecret(
@@ -44,16 +49,14 @@ class ProviderRepository(
         presetValue: String,
         onApplied: () -> Unit = {},
     ) {
-        if (presetValue.isBlank()) return
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(presetValue.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        val prevHash = secrets.get(hashName)
-        if (!secrets.has(secretName) || prevHash != digest) {
-            secrets.put(secretName, presetValue)
-            secrets.put(hashName, digest)
-            onApplied()
-        }
+        applyPresetSecretWithStore(
+            getSecret = secrets::get,
+            putSecret = secrets::put,
+            secretName = secretName,
+            hashName = hashName,
+            presetValue = presetValue,
+            onApplied = onApplied,
+        )
     }
 
     fun list(): List<ProviderConfig> {
@@ -113,6 +116,37 @@ class ProviderRepository(
     }
 
     companion object {
+        internal fun applyPresetSecretWithStore(
+            getSecret: (String) -> String,
+            putSecret: (String, String) -> Unit,
+            secretName: String,
+            hashName: String,
+            presetValue: String,
+            onApplied: () -> Unit = {},
+        ) {
+            if (presetValue.isBlank()) return
+            val newDigest = sha256(presetValue)
+            val existingValue = getSecret(secretName)
+            val prevHash = getSecret(hashName)
+            if (existingValue.isBlank()) {
+                putSecret(secretName, presetValue)
+                putSecret(hashName, newDigest)
+                onApplied()
+                return
+            }
+            // Never overwrite a non-empty user-entered key; only rotate if stored value matches the prior preset hash.
+            if (prevHash.isNotBlank() && sha256(existingValue) == prevHash && prevHash != newDigest) {
+                putSecret(secretName, presetValue)
+                putSecret(hashName, newDigest)
+                onApplied()
+            }
+        }
+
+        private fun sha256(value: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
         fun defaults(): List<ProviderConfig> = listOf(
             ProviderConfig(
                 id = "free",

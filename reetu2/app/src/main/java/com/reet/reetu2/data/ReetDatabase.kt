@@ -831,6 +831,7 @@ class ReetDatabase(context: Context) :
         db.delete("usage_events", null, null)
         db.delete("notes", null, null)
         db.delete("reminders", null, null)
+        db.delete("memories", null, null)
     }
 
     companion object {

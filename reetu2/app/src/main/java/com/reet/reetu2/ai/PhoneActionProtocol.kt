@@ -37,21 +37,26 @@ object PhoneActionProtocol {
     )
 
     private val QUESTION_WORD_REGEX = Regex(
-        """\b(?:kya|kaise|kaisa|kaisi|kab|kaun|kahan|kaha|kyun|kyu|who|what|when|where|why|how|explain|define)\b""",
+        """\b(?:kya|kaise|kaisa|kaisi|kab|kaun|kahan|kaha|kyun|kyu|kitna|kitni|kitne|kaunsa|kaunsi|kaunse|batao|bata|who|what|when|where|why|how|should|can|could|did|does|will|would|explain|define|meaning|matlab|samjhao|is\s+(?:it|this|that|there|my|the)|are\s+(?:you|there|we)|do\s+(?:i|you|we))\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val NEGATIVE_IMPERATIVE_REGEX = Regex(
+        """\b(?:mat|nahi|nahin|never|dont|don['’]?t|do\s+not|didnt|didn['’]?t|not|stop)\b|\bna\s+(?:karo|kar|kardo|lagao|laga|kholo|khol|chalao|chala|jalao|jala|bhejo|bhej|dabao|daba|badhao|band|jao|likho|type|open|set|turn|call|do|dial)\b|^na\b""",
         RegexOption.IGNORE_CASE,
     )
 
     private val NUMBER_WORDS: Map<String, Int> = mapOf(
         "zero" to 0, "shunya" to 0,
         "ek" to 1, "one" to 1,
-        "do" to 2, "two" to 2,
+        "two" to 2,
         "teen" to 3, "three" to 3,
         "char" to 4, "chaar" to 4, "four" to 4,
         "paanch" to 5, "panch" to 5, "five" to 5,
         "chhah" to 6, "chhe" to 6, "che" to 6, "six" to 6,
         "saat" to 7, "sat" to 7, "seven" to 7,
         "aath" to 8, "ath" to 8, "eight" to 8,
-        "nau" to 9, "no" to 9, "nine" to 9,
+        "nau" to 9, "nine" to 9,
         "das" to 10, "ten" to 10,
         "gyarah" to 11, "eleven" to 11,
         "barah" to 12, "twelve" to 12,
@@ -171,6 +176,7 @@ object PhoneActionProtocol {
         "जाओ" to "jao",
         "करो" to "karo",
         "लो" to "lo",
+        "डायल" to "dial",
         "स्क्रॉल" to "scroll",
         "स्वाइप" to "swipe",
         "टैप" to "tap",
@@ -221,6 +227,9 @@ object PhoneActionProtocol {
         "के" to "ke",
         "से" to "se",
         "और" to "aur",
+        "नहीं" to "nahi",
+        "मत" to "mat",
+        "ना" to "na",
         "हैं" to "hain",
         "है" to "hai",
         "पचास" to "pachas",
@@ -243,6 +252,13 @@ object PhoneActionProtocol {
         "एक" to "ek",
         "आधा" to "aadha",
     )
+
+    private val DEVANAGARI_REPLACEMENT_REGEXES: List<Pair<Regex, String>> by lazy {
+        DEVANAGARI_REPLACEMENTS.map { (src, dst) ->
+            val pattern = "(?<![\\p{L}\\p{M}])" + Regex.escape(src) + "(?![\\p{L}\\p{M}])"
+            Regex(pattern) to " $dst "
+        }
+    }
 
     fun extractActionTags(rawText: String): Pair<String, List<PhoneActionCall>> {
         val actions = mutableListOf<PhoneActionCall>()
@@ -327,32 +343,143 @@ object PhoneActionProtocol {
         val risk = extractTopLevelStringField(text, "risk").orEmpty().trim()
 
         val args = linkedMapOf<String, String>()
-        val argsHeader = Regex(""""args"\s*:\s*\{""").find(text)
-        if (argsHeader != null) {
-            val bodyStart = argsHeader.range.last + 1
-            val bodyEnd = findMatchingBrace(text, bodyStart - 1)
-            if (bodyEnd > bodyStart) {
-                val argsBody = text.substring(bodyStart, bodyEnd)
-                val strPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-                strPair.findAll(argsBody).forEach { m ->
-                    args[unescapeJson(m.groupValues[1])] = unescapeJson(m.groupValues[2])
-                }
-                val primPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*(-?\d+(?:\.\d+)?|true|false)""")
-                primPair.findAll(argsBody).forEach { m ->
-                    val k = unescapeJson(m.groupValues[1])
-                    if (k !in args) args[k] = m.groupValues[2]
-                }
+        val argsBody = extractTopLevelObjectField(text, "args")
+        if (!argsBody.isNullOrEmpty()) {
+            val strPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+            strPair.findAll(argsBody).forEach { m ->
+                args[unescapeJson(m.groupValues[1])] = unescapeJson(m.groupValues[2])
+            }
+            val primPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*(-?\d+(?:\.\d+)?|true|false)""")
+            primPair.findAll(argsBody).forEach { m ->
+                val k = unescapeJson(m.groupValues[1])
+                if (k !in args) args[k] = m.groupValues[2]
             }
         }
         return PhoneActionCall(tool = tool, args = args, id = id, risk = risk)
     }
 
-    private fun extractTopLevelStringField(json: String, field: String): String? =
-        Regex(""""$field"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-            .find(json)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?.let(::unescapeJson)
+    private fun extractTopLevelObjectField(json: String, field: String): String? {
+        var depth = 0
+        var i = 0
+        while (i < json.length) {
+            val ch = json[i]
+            when {
+                ch == '"' -> {
+                    val parsed = readJsonString(json, i) ?: return null
+                    val value = parsed.first
+                    val end = parsed.second
+                    if (depth == 1) {
+                        var j = end
+                        while (j < json.length && json[j].isWhitespace()) j++
+                        if (j < json.length && json[j] == ':') {
+                            var k = j + 1
+                            while (k < json.length && json[k].isWhitespace()) k++
+                            if (value == field) {
+                                if (k < json.length && json[k] == '{') {
+                                    val closeIdx = findMatchingBrace(json, k)
+                                    return if (closeIdx > k) json.substring(k + 1, closeIdx) else null
+                                }
+                                return null
+                            }
+                            if (k < json.length && json[k] == '"') {
+                                val nestedValue = readJsonString(json, k)
+                                if (nestedValue != null) {
+                                    i = nestedValue.second
+                                    continue
+                                }
+                            }
+                            i = k
+                            continue
+                        }
+                    }
+                    i = end
+                }
+                ch == '{' || ch == '[' -> {
+                    depth++
+                    i++
+                }
+                ch == '}' || ch == ']' -> {
+                    depth--
+                    i++
+                }
+                else -> i++
+            }
+        }
+        return null
+    }
+
+    private fun readJsonString(text: String, quoteIndex: Int): Pair<String, Int>? {
+        if (quoteIndex !in text.indices || text[quoteIndex] != '"') return null
+        var escaped = false
+        val raw = StringBuilder()
+        var i = quoteIndex + 1
+        while (i < text.length) {
+            val ch = text[i]
+            if (escaped) {
+                raw.append('\\').append(ch)
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                return unescapeJson(raw.toString()) to (i + 1)
+            } else {
+                raw.append(ch)
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun extractTopLevelStringField(json: String, field: String): String? {
+        var depth = 0
+        var i = 0
+        while (i < json.length) {
+            val ch = json[i]
+            when {
+                ch == '"' -> {
+                    val parsed = readJsonString(json, i) ?: return null
+                    val value = parsed.first
+                    val end = parsed.second
+                    if (depth == 1) {
+                        var j = end
+                        while (j < json.length && json[j].isWhitespace()) j++
+                        if (j < json.length && json[j] == ':') {
+                            if (value == field) {
+                                var k = j + 1
+                                while (k < json.length && json[k].isWhitespace()) k++
+                                if (k < json.length && json[k] == '"') {
+                                    return readJsonString(json, k)?.first
+                                }
+                                return null
+                            }
+                            var k = j + 1
+                            while (k < json.length && json[k].isWhitespace()) k++
+                            if (k < json.length && json[k] == '"') {
+                                val nestedValue = readJsonString(json, k)
+                                if (nestedValue != null) {
+                                    i = nestedValue.second
+                                    continue
+                                }
+                            }
+                            i = k
+                            continue
+                        }
+                    }
+                    i = end
+                }
+                ch == '{' || ch == '[' -> {
+                    depth++
+                    i++
+                }
+                ch == '}' || ch == ']' -> {
+                    depth--
+                    i++
+                }
+                else -> i++
+            }
+        }
+        return null
+    }
 
     private fun findMatchingBrace(text: String, openIdx: Int): Int {
         var depth = 0
@@ -383,12 +510,46 @@ object PhoneActionProtocol {
         return -1
     }
 
-    private fun unescapeJson(raw: String): String =
-        raw.replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-            .replace("\\n", "\n")
-            .replace("\\r", "\r")
-            .replace("\\t", "\t")
+    private fun unescapeJson(raw: String): String {
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"' -> { out.append('"'); i += 2 }
+                    '\\' -> { out.append('\\'); i += 2 }
+                    '/' -> { out.append('/'); i += 2 }
+                    'n' -> { out.append('\n'); i += 2 }
+                    'r' -> { out.append('\r'); i += 2 }
+                    't' -> { out.append('\t'); i += 2 }
+                    'b' -> { out.append('\b'); i += 2 }
+                    'f' -> { out.append('\u000C'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < raw.length) {
+                            val hex = raw.substring(i + 2, i + 6)
+                            val code = hex.toIntOrNull(16)
+                            if (code != null) {
+                                out.append(code.toChar())
+                                i += 6
+                            } else {
+                                out.append(next)
+                                i += 2
+                            }
+                        } else {
+                            out.append(next)
+                            i += 2
+                        }
+                    }
+                    else -> { out.append(next); i += 2 }
+                }
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
+    }
 
     /**
      * Normalizes Hindi Devanagari digits/verbs, wake prefixes, whitespace, and
@@ -402,9 +563,9 @@ object PhoneActionProtocol {
             }
         }
         var out = digitMapped
-        for ((src, dst) in DEVANAGARI_REPLACEMENTS) {
-            if (out.contains(src)) {
-                out = out.replace(src, " $dst ")
+        for ((pattern, replacement) in DEVANAGARI_REPLACEMENT_REGEXES) {
+            if (pattern.containsMatchIn(out)) {
+                out = pattern.replace(out, replacement)
             }
         }
         return out.lowercase(Locale.ROOT)
@@ -424,6 +585,13 @@ object PhoneActionProtocol {
         val clean = raw.trim().lowercase(Locale.ROOT).removeSuffix("%").trim()
         clean.toIntOrNull()?.let { return it }
         return NUMBER_WORDS[clean]
+    }
+
+    /** Hindi "do" (2) is only a number before a unit (baje/minute/second), not English "do". */
+    private fun parseUnitNumber(raw: String): Int? {
+        val clean = raw.trim().lowercase(Locale.ROOT)
+        if (clean == "do") return 2
+        return parseNumberWordOrInt(clean)
     }
 
     /**
@@ -451,11 +619,11 @@ object PhoneActionProtocol {
             return adjustMeridiem(2) to 30
         }
         Regex("""\b(?:saade|sade)\s+([a-z0-9]+)\b""").find(norm)?.let { m ->
-            val h = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val h = parseUnitNumber(m.groupValues[1]) ?: return@let
             if (h in 1..23) return adjustMeridiem(h) to 30
         }
         Regex("""\bpaune\s+([a-z0-9]+)\b""").find(norm)?.let { m ->
-            val targetH = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val targetH = parseUnitNumber(m.groupValues[1]) ?: return@let
             if (targetH in 1..23) {
                 val baseH = if (targetH == 1) 12 else targetH - 1
                 val finalH = if (targetH == 1 && !isPmHint && isAmHint) 0 else adjustMeridiem(baseH)
@@ -463,7 +631,7 @@ object PhoneActionProtocol {
             }
         }
         Regex("""\bsawa\s+([a-z0-9]+)\b""").find(norm)?.let { m ->
-            val h = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val h = parseUnitNumber(m.groupValues[1]) ?: return@let
             if (h in 1..23) return adjustMeridiem(h) to 15
         }
 
@@ -481,7 +649,7 @@ object PhoneActionProtocol {
 
         // `7 baje 30` or `7 baje` or `at 5`
         Regex("""\b([a-z0-9]+)\s+baje(?:\s+(\d{1,2}))?\b""").find(norm)?.let { m ->
-            val h = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val h = parseUnitNumber(m.groupValues[1]) ?: return@let
             val min = m.groupValues[2].toIntOrNull() ?: 0
             if (h in 0..23 && min in 0..59) return adjustMeridiem(h) to min
         }
@@ -506,15 +674,15 @@ object PhoneActionProtocol {
         if (Regex("""\b(?:aadha|half)\s+(?:minute|min)\b""").containsMatchIn(norm)) return 30
 
         Regex("""\b([a-z0-9]+)\s*(?:seconds?|secs?|sec)\b""").find(norm)?.let { m ->
-            val v = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val v = parseUnitNumber(m.groupValues[1]) ?: return@let
             if (v > 0) return v
         }
         Regex("""\b([a-z0-9]+)\s*(?:minutes?|mins?|min)\b""").find(norm)?.let { m ->
-            val v = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val v = parseUnitNumber(m.groupValues[1]) ?: return@let
             if (v > 0) return v * 60
         }
         Regex("""\b([a-z0-9]+)\s*(?:hours?|hrs?|hr|ghanta|ghante)\b""").find(norm)?.let { m ->
-            val v = parseNumberWordOrInt(m.groupValues[1]) ?: return@let
+            val v = parseUnitNumber(m.groupValues[1]) ?: return@let
             if (v > 0) return v * 3600
         }
         return null
@@ -575,7 +743,7 @@ object PhoneActionProtocol {
             RegexOption.IGNORE_CASE,
         )
         rememberRegex.find(rawNoWake)?.let { m ->
-            val fact = m.groupValues[1].trim()
+            val fact = stripOuterQuotes(m.groupValues[1])
             if (fact.length >= 4 && !fact.endsWith("?")) {
                 return PhoneActionCall("remember_fact", mapOf("fact" to fact))
             }
@@ -587,7 +755,7 @@ object PhoneActionProtocol {
             RegexOption.IGNORE_CASE,
         )
         noteRegex.find(rawNoWake)?.let { m ->
-            val content = m.groupValues[1].trim()
+            val content = stripOuterQuotes(m.groupValues[1])
             if (content.length >= 3) {
                 return PhoneActionCall("save_note", mapOf("content" to content))
             }
@@ -599,19 +767,37 @@ object PhoneActionProtocol {
             RegexOption.IGNORE_CASE,
         ).find(rawNoWake)
         if (typeSendMatch != null) {
-            val content = typeSendMatch.groupValues[1].trim()
+            val content = stripOuterQuotes(typeSendMatch.groupValues[1])
             if (content.isNotBlank()) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "true"))
         }
 
-        // 2. Reject any question words or multi-step conjunctions for all remaining commands.
+        // 1d. Explicitly quoted type payload (e.g. type "don't worry") preserved before negative guard.
+        val quotedTypeMatch = Regex(
+            """^(?:type|likho|write)\s+(?:"([^"]+)"|'([^']+)'|“([^”]+)”|‘([^’]+)’)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+        if (quotedTypeMatch != null) {
+            val content = (1..4).firstNotNullOfOrNull { idx ->
+                quotedTypeMatch.groupValues.getOrNull(idx)?.takeIf { it.isNotEmpty() }
+            }?.trim().orEmpty()
+            if (content.isNotBlank()) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "false"))
+        }
+
+        // 2. Reject any question words, negative imperatives, or multi-step conjunctions for all remaining commands.
         if (QUESTION_WORD_REGEX.containsMatchIn(norm)) return null
         if (MULTI_STEP_CONNECTOR_REGEX.containsMatchIn(norm)) return null
+        val negativeCheckBase = norm.replace("do not disturb", "dnd")
+        if (NEGATIVE_IMPERATIVE_REGEX.containsMatchIn(negativeCheckBase)) return null
 
         // Type without send (after conjunction rejection so "type X and Y" isn't split strangely if unintended)
-        val typeMatch = Regex("""^(?:type|likho)\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)
+        val typeMatch = Regex("""^(?:type|likho|write)\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)
+            ?: Regex("""^(?:type|likho|write)\s+(.+)$""", RegexOption.IGNORE_CASE).find(norm)
         if (typeMatch != null) {
-            val content = typeMatch.groupValues[1].trim()
-            if (content.isNotBlank()) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "false"))
+            val content = stripOuterQuotes(typeMatch.groupValues[1])
+            val lowerContent = content.lowercase(Locale.ROOT)
+            val looksMeta = Regex("""^(?:of|about|a|an|the)\b""").containsMatchIn(lowerContent) ||
+                lowerContent in setOf("phone", "message", "text")
+            if (content.isNotBlank() && !looksMeta) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "false"))
         }
         if (norm in setOf("press send", "press enter", "send button dabao", "click send", "send dabao")) {
             return PhoneActionCall("press_send")
@@ -690,8 +876,13 @@ object PhoneActionProtocol {
         ).find(rawNoWake)
             ?: Regex("""^["']?(.+?)["']?\s+(?:pe|par)\s+(?:touch|click|tap)\s+karo$""", RegexOption.IGNORE_CASE).find(rawNoWake)
         if (tapTextMatch != null) {
-            val target = tapTextMatch.groupValues[1].trim()
-            if (target.isNotBlank() && !target.equals("screen", ignoreCase = true)) {
+            val target = stripOuterQuotes(tapTextMatch.groupValues[1])
+            val lowerTarget = target.lowercase(Locale.ROOT)
+            val looksNonCommand = lowerTarget.startsWith("here") ||
+                lowerTarget.contains("to see") ||
+                lowerTarget.contains("meaning") ||
+                lowerTarget.contains("matlab")
+            if (target.isNotBlank() && !target.equals("screen", ignoreCase = true) && !looksNonCommand) {
                 return PhoneActionCall("tap_text", mapOf("text" to target))
             }
         }
@@ -711,10 +902,22 @@ object PhoneActionProtocol {
         }
 
         // 7. Flashlight.
-        if (norm in setOf("flashlight on", "torch on", "flashlight on karo", "torch on karo", "torch jalao", "flashlight jalao", "turn on flashlight", "torch chalu karo")) {
+        if (norm in setOf(
+                "flashlight on", "torch on", "flashlight on karo", "torch on karo",
+                "torch on kar do", "flashlight on kar do", "torch jalao", "flashlight jalao",
+                "torch chalao", "torch chala do", "flashlight chalao", "flashlight chala do",
+                "turn on flashlight", "turn flashlight on", "turn on torch", "turn torch on",
+                "torch chalu karo",
+            )
+        ) {
             return PhoneActionCall("toggle_flashlight", mapOf("enabled" to "true"))
         }
-        if (norm in setOf("flashlight off", "torch off", "flashlight off karo", "torch off karo", "torch band karo", "flashlight band karo", "turn off flashlight")) {
+        if (norm in setOf(
+                "flashlight off", "torch off", "flashlight off karo", "torch off karo",
+                "torch off kar do", "flashlight off kar do", "torch band karo", "flashlight band karo",
+                "turn off flashlight", "turn flashlight off", "turn off torch", "turn torch off",
+            )
+        ) {
             return PhoneActionCall("toggle_flashlight", mapOf("enabled" to "false"))
         }
 
@@ -810,11 +1013,19 @@ object PhoneActionProtocol {
         }
 
         // 12. Settings panels (check BEFORE quick_toggle so "wifi settings kholo" opens settings, not quick toggle!).
+        val bareSettingsPattern = "(?:wifi|wi-fi|bluetooth|display|brightness|accessibility|keyboard|gboard|battery|location|volume|internet|device admin|hotspot|airplane|dnd|do not disturb|notification|notifications|apps|nfc|security|sound)"
+        val qualifiedSettingsPattern = "(?:$bareSettingsPattern|app)"
         val settingsMatch = Regex(
-            """^(?:open|kholo)\s+(wifi|wi-fi|bluetooth|display|brightness|accessibility|keyboard|gboard|battery|location|volume|internet|device admin|hotspot|airplane)\s*(?:settings|panel)?$""",
+            """^(?:open|kholo)\s+($bareSettingsPattern)$""",
+            RegexOption.IGNORE_CASE,
         ).find(norm)
             ?: Regex(
-                """^(wifi|wi-fi|bluetooth|display|brightness|accessibility|keyboard|gboard|battery|location|volume|internet|device admin|hotspot|airplane)\s+(?:settings|panel)(?:\s+(?:kholo|open))?$""",
+                """^(?:open|kholo)\s+($qualifiedSettingsPattern)\s+(?:settings|panel)$""",
+                RegexOption.IGNORE_CASE,
+            ).find(norm)
+            ?: Regex(
+                """^($qualifiedSettingsPattern)\s+(?:settings|panel)(?:\s+(?:kholo|open))?$""",
+                RegexOption.IGNORE_CASE,
             ).find(norm)
         if (settingsMatch != null) {
             return PhoneActionCall("open_settings", mapOf("panel" to settingsMatch.groupValues[1].trim()))
@@ -842,7 +1053,7 @@ object PhoneActionProtocol {
         // 16. Forget memory / Delete note.
         Regex("""^(?:ye\s+memory\s+delete\s+karo|forget\s+that|forget\s+memory)\s*[:,-]?\s*(.+)$""", RegexOption.IGNORE_CASE)
             .find(rawNoWake)?.let { m ->
-                val q = m.groupValues[1].trim()
+                val q = stripOuterQuotes(m.groupValues[1])
                 if (q.isNotBlank()) return PhoneActionCall("forget_fact", mapOf("query" to q))
             }
 
@@ -854,7 +1065,7 @@ object PhoneActionProtocol {
             ?: closeRegex1.find(norm)
             ?: closeRegex2.find(norm)
         if (closeMatch != null) {
-            val target = closeMatch.groupValues[1].trim()
+            val target = stripOuterQuotes(closeMatch.groupValues[1])
             val normalizedTarget = if (target == "ये ऐप" || target == "यह ऐप") "current" else target
             return PhoneActionCall("close_app", mapOf("app" to normalizedTarget))
         }
@@ -866,22 +1077,43 @@ object PhoneActionProtocol {
             ?: openRegex1.find(norm)
             ?: openRegex2.find(norm)
         if (openMatch != null) {
-            val target = openMatch.groupValues[1].trim()
-            return PhoneActionCall("open_app", mapOf("app" to target))
+            val target = stripOuterQuotes(openMatch.groupValues[1])
+            val lowerTarget = target.lowercase(Locale.ROOT)
+            val invalidOpen = Regex("""^(?:typing|type|to|a|an|the|source)\b""").containsMatchIn(lowerTarget) ||
+                Regex("""\b(?:gaana|gana|song|video|torch|flashlight)\b""").containsMatchIn(lowerTarget) ||
+                lowerTarget.startsWith("koi ")
+            if (target.isNotBlank() && !invalidOpen) {
+                return PhoneActionCall("open_app", mapOf("app" to target))
+            }
         }
 
         return null
     }
 
     private fun matchQuickToggle(norm: String): PhoneActionCall? {
-        val m = Regex(
-            """^(?:turn\s+(on|off)\s+)?(wifi|wi-fi|bluetooth|mobile\s+data|data|airplane\s+mode|flight\s+mode|airplane|hotspot|location)(?:\s+(on|off|chalu|band))?(?:\s+karo)?$""",
-        ).find(norm) ?: return null
+        val settingPattern = "(wifi|wi-fi|bluetooth|mobile\\s+data|data|airplane\\s+mode|flight\\s+mode|airplane|hotspot|location)"
+        data class Match(val setting: String, val stateWord: String)
 
-        val stateWord = m.groupValues[1].ifBlank { m.groupValues[3] }
-        if (stateWord.isBlank()) return null
-        val enabled = if (stateWord in setOf("on", "chalu")) "true" else "false"
-        val rawSetting = m.groupValues[2].trim()
+        val parsed: Match? = Regex(
+            """^(?:turn|switch)\s+(on|off)\s+$settingPattern$""",
+            RegexOption.IGNORE_CASE,
+        ).find(norm)?.let { m ->
+            Match(m.groupValues[2].trim(), m.groupValues[1])
+        } ?: Regex(
+            """^(?:turn|switch)\s+$settingPattern\s+(on|off)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(norm)?.let { m ->
+            Match(m.groupValues[1].trim(), m.groupValues[2])
+        } ?: Regex(
+            """^$settingPattern\s+(?:ko\s+)?(on|off|chalu|band)(?:\s+(?:karo|kar\s+do|kardo))?$""",
+            RegexOption.IGNORE_CASE,
+        ).find(norm)?.let { m ->
+            Match(m.groupValues[1].trim(), m.groupValues[2])
+        }
+        if (parsed == null || parsed.setting.isBlank() || parsed.stateWord.isBlank()) return null
+
+        val enabled = if (parsed.stateWord in setOf("on", "chalu")) "true" else "false"
+        val rawSetting = parsed.setting
         val setting = when {
             rawSetting.contains("wifi") || rawSetting.contains("wi-fi") -> "wifi"
             rawSetting.contains("bluetooth") -> "bluetooth"
@@ -945,32 +1177,69 @@ object PhoneActionProtocol {
     }
 
     private fun matchCallOrDial(rawNoWake: String, norm: String): PhoneActionCall? {
-        // Dialer prefill: "9876543210 dial karo" or "dial 9876543210"
-        Regex("""^dial\s+([+0-9][0-9\s-]{4,18})$""").find(norm)?.let { m ->
-            return PhoneActionCall("dial_number", mapOf("phone" to m.groupValues[1].replace(Regex("""[\s-]"""), "")))
-        }
-        Regex("""^([+0-9][0-9\s-]{4,18})\s+dial\s+karo$""").find(norm)?.let { m ->
-            return PhoneActionCall("dial_number", mapOf("phone" to m.groupValues[1].replace(Regex("""[\s-]"""), "")))
+        val pronounPrefixRegex = Regex("""^(?:me|mujhe|mere|meri|mera|i|we|us|him|her|them)\b""", RegexOption.IGNORE_CASE)
+
+        // Dialer prefill: "9876543210 dial karo", "dial 9876543210", "dial Rahul", "Rahul ko dial karo"
+        val dialRaw = Regex("""^dial\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""^(.+?)\s+(?:ko\s+)?dial\s+karo$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""^dial\s+(.+)$""", RegexOption.IGNORE_CASE).find(norm)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""^(.+?)\s+(?:ko\s+)?dial\s+karo$""", RegexOption.IGNORE_CASE).find(norm)?.groupValues?.getOrNull(1)?.trim()
+        if (!dialRaw.isNullOrBlank()) {
+            val target = stripOuterQuotes(dialRaw)
+            val digits = target.replace(Regex("""[\s-]"""), "")
+            return when {
+                digits.matches(Regex("""^\+?[0-9*#]{5,16}$""")) ->
+                    PhoneActionCall("dial_number", mapOf("phone" to digits))
+                target.length in 2..40 &&
+                    !target.contains('?') &&
+                    !pronounPrefixRegex.containsMatchIn(target) &&
+                    target.lowercase(Locale.ROOT) !in setOf("pad", "tone", "number") ->
+                    PhoneActionCall("dial_number", mapOf("name" to target))
+                else -> null
+            }
         }
 
         // Direct call (always passes through ActionGate T2 confirmation!):
-        // "9876543210 pe call karo" / "Rahul ko call karo" / "Rahul ko phone lagao" / "call Rahul"
-        val hindiTarget = Regex(
+        // "9876543210 pe call karo" / "Rahul ko call karo" / "राहुल को कॉल करो" / "call Rahul"
+        val callPattern = Regex(
             """^(.+?)\s+(?:pe|par|ko)\s+(?:call\s+karo|phone\s+lagao|call\s+lagao|phone\s+karo)$""",
             RegexOption.IGNORE_CASE,
-        ).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
-            ?: Regex("""^call\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
+        )
+        val englishCallPattern = Regex("""^call\s+(.+)$""", RegexOption.IGNORE_CASE)
+        val hindiTarget = callPattern.find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
+            ?: englishCallPattern.find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
+            ?: callPattern.find(norm)?.groupValues?.getOrNull(1)?.trim()
+            ?: englishCallPattern.find(norm)?.groupValues?.getOrNull(1)?.trim()
 
         if (!hindiTarget.isNullOrBlank()) {
+            if (pronounPrefixRegex.containsMatchIn(hindiTarget)) {
+                return null
+            }
             val digits = hindiTarget.replace(Regex("""[\s-]"""), "")
             return if (digits.matches(Regex("""^\+?\d{5,15}$"""))) {
                 PhoneActionCall("call_number", mapOf("phone" to digits))
-            } else if (hindiTarget.length in 2..40) {
+            } else if (hindiTarget.length in 2..40 && !hindiTarget.contains('?')) {
                 PhoneActionCall("call_number", mapOf("name" to hindiTarget))
             } else {
                 null
             }
         }
         return null
+    }
+
+    private fun stripOuterQuotes(raw: String): String {
+        var text = raw.trim()
+        val pairs = listOf('"' to '"', '\'' to '\'', '“' to '”', '‘' to '’')
+        while (true) {
+            var changed = false
+            for ((open, close) in pairs) {
+                if (text.length >= 2 && text.first() == open && text.last() == close) {
+                    text = text.substring(1, text.length - 1).trim()
+                    changed = true
+                }
+            }
+            if (!changed) break
+        }
+        return text
     }
 }

@@ -290,7 +290,9 @@ class UsageRepository(private val db: ReetDatabase) {
 /** Local SQLite memories for user preferences, routines, people, and explicit facts. */
 class MemoryRepository(private val db: ReetDatabase) {
 
-    fun list(): List<MemoryItem> = db.listMemories()
+    fun list(): List<MemoryItem> = db.listMemories().filterNot {
+        MemoryEngine.isSensitiveSecret(it.fact) || MemoryEngine.isLegacyRomanceFact(it)
+    }
 
     fun saveFact(
         fact: String,
@@ -311,11 +313,24 @@ class MemoryRepository(private val db: ReetDatabase) {
             updatedAt = now,
             synced = synced,
         )
+        // Central guard for every entry point (chat, tools, Settings import, cloud sync).
+        if (clean.isBlank() || MemoryEngine.isSensitiveSecret(clean) ||
+            MemoryEngine.isLegacyRomanceFact(item)
+        ) {
+            return item.copy(id = -1L)
+        }
         val rowId = db.upsertMemory(item)
         return item.copy(id = rowId)
     }
 
-    fun upsertRemote(item: MemoryItem): Long = db.upsertMemory(item.copy(synced = true))
+    fun upsertRemote(item: MemoryItem): Long {
+        if (item.fact.isBlank() || MemoryEngine.isSensitiveSecret(item.fact) ||
+            MemoryEngine.isLegacyRomanceFact(item)
+        ) {
+            return -1L
+        }
+        return db.upsertMemory(item.copy(synced = true))
+    }
 
     /** No-op in Reetu2.0 (retained for SettingsViewModel compatibility); cleans any legacy romance facts instead. */
     fun seedDefaultReetFacts() {
@@ -336,7 +351,9 @@ class MemoryRepository(private val db: ReetDatabase) {
     fun findMatching(query: String): List<MemoryItem> {
         val clean = query.trim()
         if (clean.isEmpty()) return emptyList()
-        val items = db.listMemories().filterNot { MemoryEngine.isLegacyRomanceFact(it) }
+        val items = db.listMemories().filterNot {
+            MemoryEngine.isLegacyRomanceFact(it) || MemoryEngine.isSensitiveSecret(it.fact)
+        }
         val direct = items.filter { it.fact.contains(clean, ignoreCase = true) }
         if (direct.isNotEmpty()) return direct
         val tokens = MemoryEngine.extractKeywords(clean).split(" ").filter { it.isNotBlank() }.toSet()

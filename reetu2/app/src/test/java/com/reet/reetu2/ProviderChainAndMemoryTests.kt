@@ -1,8 +1,10 @@
 package com.reet.reetu2
 
 import com.reet.reetu2.ai.AiProvider
+import com.reet.reetu2.ai.AnthropicProvider
 import com.reet.reetu2.ai.ChatRequest
 import com.reet.reetu2.ai.ChatTurn
+import com.reet.reetu2.ai.GeminiProvider
 import com.reet.reetu2.ai.MemoryEngine
 import com.reet.reetu2.ai.ProviderChain
 import com.reet.reetu2.ai.ProviderReply
@@ -12,6 +14,7 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.data.ProviderRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -32,8 +35,10 @@ class ProviderChainAndMemoryTests {
     )
 
     @Test
-    fun candidateOrderFollowsFreeThenGroqThenUserProvidersThenProxy() {
-        val candidates = ProviderChain.buildCandidates(
+    fun candidateOrderPrioritizesActiveModelAndProxyAndKeepsFreeLast() {
+        // With proxy enabled and default activeModelKey ("groq::openai/gpt-oss-20b"),
+        // proxy routes via activeModelKey's provider ("groq") FIRST, then direct Groq -> Gemini -> OpenRouter -> Free.
+        val withProxy = ProviderChain.buildCandidates(
             configs = sampleConfigs(),
             settings = AppSettings(),
             proxy = ProxyConfig(enabled = true, url = "https://proxy.example.com", token = "tok"),
@@ -42,12 +47,31 @@ class ProviderChainAndMemoryTests {
         )
 
         assertEquals(
-            listOf("free", "groq", "gemini", "openrouter", "free"),
-            candidates.map { it.config.id },
+            listOf("groq", "groq", "gemini", "openrouter", "free"),
+            withProxy.map { it.config.id },
         )
-        assertFalse(candidates.first().useProxy)
-        assertTrue(candidates.last().useProxy)
-        assertEquals("gsk_preset_123", candidates[1].apiKey)
+        assertTrue(withProxy.first().useProxy)
+        assertFalse(withProxy[1].useProxy)
+        assertEquals("gsk_preset_123", withProxy[1].apiKey)
+        assertEquals("free", withProxy.last().config.id)
+
+        // When user selects Gemini + OpenRouter fallback without proxy, selected precedes Groq and Free is last.
+        val geminiFirst = ProviderChain.buildCandidates(
+            configs = sampleConfigs(),
+            settings = AppSettings(
+                activeModelKey = "gemini::gemini-2.5-pro",
+                fallbackModelKey = "openrouter::qwen/qwen3-32b",
+            ),
+            proxy = ProxyConfig(enabled = false),
+            apiKeyFor = { cfg -> if (cfg.id == "gemini" || cfg.id == "openrouter") "key_${cfg.id}" else "" },
+            presetGroqKey = "gsk_preset_123",
+        )
+        assertEquals(
+            listOf("gemini", "openrouter", "groq", "free"),
+            geminiFirst.map { it.config.id },
+        )
+        assertEquals("gemini-2.5-pro", geminiFirst.first().model.id)
+        assertEquals("qwen/qwen3-32b", geminiFirst[1].model.id)
     }
 
     @Test
@@ -85,11 +109,11 @@ class ProviderChainAndMemoryTests {
                     override val label = candidate.label
                     override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply =
                         when (candidate.config.id) {
-                            "free" -> ProviderReply.Failure("429 busy")
-                            "groq" -> {
-                                onDelta("Groq ")
+                            "groq" -> ProviderReply.Failure("429 busy")
+                            "gemini" -> {
+                                onDelta("Gemini ")
                                 onDelta("answered")
-                                ProviderReply.Success("Groq answered", TokenUsage(10, 5))
+                                ProviderReply.Success("Gemini answered", TokenUsage(10, 5))
                             }
                             else -> error("Should not reach ${candidate.config.id}")
                         }
@@ -100,8 +124,8 @@ class ProviderChainAndMemoryTests {
 
         assertTrue(result.ok)
         assertTrue(result.switchedAfterZeroChars)
-        assertEquals("Groq answered", result.text)
-        assertEquals("Groq answered", emittedChunks.joinToString(""))
+        assertEquals("Gemini answered", result.text)
+        assertEquals("Gemini answered", emittedChunks.joinToString(""))
         assertEquals(2, result.attemptedLabels.size)
     }
 
@@ -123,7 +147,7 @@ class ProviderChainAndMemoryTests {
                 object : AiProvider {
                     override val label = candidate.label
                     override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply {
-                        return if (candidate.config.id == "free") {
+                        return if (candidate.config.id == "groq") {
                             onDelta("Partial ")
                             ProviderReply.Failure("stream dropped")
                         } else {
@@ -207,7 +231,48 @@ class ProviderChainAndMemoryTests {
     }
 
     @Test
-    fun memoryEngineFiltersLegacyRomanceAndSupportsUsefulMemories() {
+    fun applyPresetSecretPreservesUserKeyAndRotatesOldPreset() {
+        val store = mutableMapOf("groq_api_key" to "gsk_user_custom_key")
+        var appliedCount = 0
+
+        ProviderRepository.applyPresetSecretWithStore(
+            getSecret = { store[it].orEmpty() },
+            putSecret = { k, v -> store[k] = v },
+            secretName = "groq_api_key",
+            hashName = "preset_groq_key_hash",
+            presetValue = "gsk_preset_v1",
+            onApplied = { appliedCount++ },
+        )
+        assertEquals("gsk_user_custom_key", store["groq_api_key"])
+        assertEquals(0, appliedCount)
+
+        // When empty, preset is seeded; when preset rotates from old hash, it updates.
+        val freshStore = mutableMapOf<String, String>()
+        ProviderRepository.applyPresetSecretWithStore(
+            getSecret = { freshStore[it].orEmpty() },
+            putSecret = { k, v -> freshStore[k] = v },
+            secretName = "groq_api_key",
+            hashName = "preset_groq_key_hash",
+            presetValue = "gsk_preset_v1",
+            onApplied = { appliedCount++ },
+        )
+        assertEquals("gsk_preset_v1", freshStore["groq_api_key"])
+        assertEquals(1, appliedCount)
+
+        ProviderRepository.applyPresetSecretWithStore(
+            getSecret = { freshStore[it].orEmpty() },
+            putSecret = { k, v -> freshStore[k] = v },
+            secretName = "groq_api_key",
+            hashName = "preset_groq_key_hash",
+            presetValue = "gsk_preset_v2",
+            onApplied = { appliedCount++ },
+        )
+        assertEquals("gsk_preset_v2", freshStore["groq_api_key"])
+        assertEquals(2, appliedCount)
+    }
+
+    @Test
+    fun memoryEnginePreservesDevanagariMatrasAndFiltersSecretsAndRomance() {
         val legacy = MemoryItem(
             id = 1L,
             docId = MemoryEngine.stableDocId("We have met 3 times in person so far."),
@@ -215,24 +280,66 @@ class ProviderChainAndMemoryTests {
             category = "relationship",
             source = "preset",
         )
-        val valid = MemoryItem(
+        val importedRomance = MemoryItem(
             id = 2L,
-            docId = MemoryEngine.stableDocId("Mera roll number 21BCE1234 hai"),
-            fact = "Mera roll number 21BCE1234 hai",
-            category = "about",
-            keywords = "roll number 21bce1234",
+            docId = "imp_1",
+            fact = "Reet is the user's girlfriend",
+            category = "reet",
+            source = "import",
+        )
+        val validHindi = MemoryItem(
+            id = 3L,
+            docId = MemoryEngine.stableDocId("मेरा ऑफिस सुबह दस बजे शुरू होता है"),
+            fact = "मेरा ऑफिस सुबह दस बजे शुरू होता है",
+            category = "routine",
+            keywords = MemoryEngine.extractKeywords("मेरा ऑफिस सुबह दस बजे शुरू होता है"),
             source = "tool",
         )
 
         assertTrue(MemoryEngine.isLegacyRomanceFact(legacy))
-        assertFalse(MemoryEngine.isLegacyRomanceFact(valid))
+        assertTrue(MemoryEngine.isLegacyRomanceFact(importedRomance))
+        assertFalse(MemoryEngine.isLegacyRomanceFact(validHindi))
 
-        val retrieved = MemoryEngine.retrieveRelevant("roll number", listOf(legacy, valid), limit = 24)
-        assertEquals(listOf(valid), retrieved)
+        // Devanagari matras (\p{M}) must stay intact in extracted keywords!
+        assertTrue(validHindi.keywords.contains("ऑफिस"))
+        assertTrue(validHindi.keywords.contains("सुबह"))
 
-        // Explicit remember works in Hindi/Hinglish/English; secrets rejected.
+        val retrieved = MemoryEngine.retrieveRelevant("ऑफिस", listOf(legacy, importedRomance, validHindi), limit = 24)
+        assertEquals(listOf(validHindi), retrieved)
+
+        // Secrets & API tokens rejected.
         assertTrue(MemoryEngine.extractMemories("yaad rakho mera roll number 21BCE1234 hai").isNotEmpty())
         assertTrue(MemoryEngine.extractMemories("remember that my office starts at 10").isNotEmpty())
         assertTrue(MemoryEngine.extractMemories("yaad rakho my OTP is 123456").isEmpty())
+        assertTrue(MemoryEngine.isSensitiveSecret("my upi pin is 1234"))
+        assertTrue(MemoryEngine.isSensitiveSecret("token sk-1234567890abcdef1234"))
+        assertTrue(MemoryEngine.isSensitiveSecret("AIzaSyDummyKeyValue1234567890"))
+    }
+
+    @Test
+    fun geminiUsesKeyHeaderAndAnthropicNormalizesTurns() {
+        val url = GeminiProvider.buildRequestUrl("https://generativelanguage.googleapis.com/v1beta/", "gemini-2.5-flash")
+        assertFalse("Gemini URL must not expose API key", url.contains("key="))
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+            url,
+        )
+        assertEquals(mapOf("x-goog-api-key" to "gem_secret"), GeminiProvider.buildHeaders("gem_secret"))
+
+        val normalized = AnthropicProvider.normalizeTurnsForAnthropic(
+            listOf(
+                ChatTurn("assistant", "Stale leading assistant turn"),
+                ChatTurn("user", "First"),
+                ChatTurn("user", "Second"),
+                ChatTurn("assistant", "   "),
+                ChatTurn("assistant", "Reply 1"),
+                ChatTurn("assistant", "Reply 2"),
+            ),
+        )
+        assertEquals(2, normalized.size)
+        assertEquals("user", normalized[0].role)
+        assertEquals(2, normalized[0].blocks.size)
+        assertEquals("assistant", normalized[1].role)
+        assertEquals(2, normalized[1].blocks.size)
     }
 }

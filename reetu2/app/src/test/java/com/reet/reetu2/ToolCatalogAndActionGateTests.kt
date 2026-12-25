@@ -33,13 +33,10 @@ class ToolCatalogAndActionGateTests {
             assertTrue("Tool ${spec.name} missing description", spec.description.isNotBlank())
         }
 
-        // No T3 tool may ever appear in the LLM allowlist.
         val allLlmTools = ToolCatalog.llmAllowedTools(grantedPermissions = null)
         assertTrue(allLlmTools.none { it.riskTier == RiskTier.T3_REFUSE })
         assertTrue(allLlmTools.none { it.name in setOf("read_password", "run_root", "adb_command", "bypass_security", "send_sms_silent") })
 
-        // Dynamic permission filtering hides accessibility tools when ACCESSIBILITY is off,
-        // while always keeping device_status / get_battery / open_settings.
         val noA11yTools = ToolCatalog.llmAllowedTools(grantedPermissions = setOf(ToolPermission.NONE))
             .map { it.name }
             .toSet()
@@ -51,7 +48,7 @@ class ToolCatalogAndActionGateTests {
     }
 
     @Test
-    fun actionGateEnforcesRiskTiersAndConfirmations() {
+    fun actionGateEnforcesRiskTiersSensitiveTapsUnknownToolsAndStrictConfirmations() {
         val now = 1_000_000L
 
         // T0 / T1 auto-allowed
@@ -64,36 +61,73 @@ class ToolCatalogAndActionGateTests {
         val composeSms = ActionGate.evaluate(PhoneActionCall("compose_sms", mapOf("phone" to "9876543210", "message" to "hi")), nowMs = now)
         assertTrue(composeSms is GateDecision.Allow)
 
-        // T2 require confirmation
+        val normalTap = ActionGate.evaluate(PhoneActionCall("tap_text", mapOf("text" to "Settings")), nowMs = now)
+        assertTrue(normalTap is GateDecision.Allow)
+
+        // T2 require confirmation (direct + sensitive UI targets)
         val callDecision = ActionGate.evaluate(PhoneActionCall("call_number", mapOf("name" to "Rahul")), nowMs = now)
         assertTrue(callDecision is GateDecision.RequireConfirmation)
         assertTrue((callDecision as GateDecision.RequireConfirmation).promptHinglish.contains("Rahul"))
 
-        val sendDecision = ActionGate.evaluate(PhoneActionCall("press_send"), nowMs = now)
-        assertTrue(sendDecision is GateDecision.RequireConfirmation)
+        assertTrue(ActionGate.evaluate(PhoneActionCall("press_send"), nowMs = now) is GateDecision.RequireConfirmation)
+        assertTrue(ActionGate.evaluate(PhoneActionCall("type_text", mapOf("text" to "hi", "submit" to "true")), nowMs = now) is GateDecision.RequireConfirmation)
+        assertTrue(ActionGate.evaluate(PhoneActionCall("forget_fact", mapOf("all" to "true")), nowMs = now) is GateDecision.RequireConfirmation)
 
-        val typeSendDecision = ActionGate.evaluate(PhoneActionCall("type_text", mapOf("text" to "hi", "submit" to "true")), nowMs = now)
-        assertTrue(typeSendDecision is GateDecision.RequireConfirmation)
+        val sensitiveTargets = listOf("Send", "submit", "Pay ₹500", "Transfer", "Delete chat", "Uninstall", "Force stop", "Confirm")
+        sensitiveTargets.forEach { target ->
+            assertTrue(
+                "tap_text('$target') must require T2 confirmation",
+                ActionGate.evaluate(PhoneActionCall("tap_text", mapOf("text" to target)), nowMs = now) is GateDecision.RequireConfirmation,
+            )
+            assertTrue(
+                "tap_node('$target') must require T2 confirmation",
+                ActionGate.evaluate(PhoneActionCall("tap_node", mapOf("index" to "3", "label" to target)), nowMs = now) is GateDecision.RequireConfirmation,
+            )
+        }
 
-        val wipeMemories = ActionGate.evaluate(PhoneActionCall("forget_fact", mapOf("all" to "true")), nowMs = now)
-        assertTrue(wipeMemories is GateDecision.RequireConfirmation)
-
-        // T3 refused
+        // Unknown tools & T3 refused
+        assertTrue(ActionGate.evaluate(PhoneActionCall("unknown_evil_tool"), nowMs = now) is GateDecision.Refuse)
         assertTrue(ActionGate.evaluate(PhoneActionCall("read_password"), nowMs = now) is GateDecision.Refuse)
         assertTrue(ActionGate.evaluate(PhoneActionCall("run_root"), nowMs = now) is GateDecision.Refuse)
         assertTrue(ActionGate.evaluate(PhoneActionCall("type_text", mapOf("text" to "1234", "is_password" to "true")), nowMs = now) is GateDecision.Refuse)
         assertTrue(ActionGate.evaluate(PhoneActionCall("remember_fact", mapOf("fact" to "My ATM pin is 4321")), nowMs = now) is GateDecision.Refuse)
-        assertTrue(ActionGate.evaluate(PhoneActionCall("open_url", mapOf("url" to "javascript:alert(1)")), nowMs = now) is GateDecision.Refuse)
+        assertTrue(ActionGate.evaluate(PhoneActionCall("save_note", mapOf("title" to "Bank", "content" to "UPI pin 1234")), nowMs = now) is GateDecision.Refuse)
+        assertTrue(ActionGate.evaluate(PhoneActionCall("save_note", mapOf("content" to "password for gmail is abc")), nowMs = now) is GateDecision.Refuse)
 
-        // Confirmation intent classification
+        // open_url allowlist vs unsafe schemes
+        listOf(
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "content://media/external/images/media/1",
+            "intent://scan/#Intent;end",
+            "//evil.com/phish",
+            "/data/local/tmp/x",
+            "C:\\Windows\\System32",
+        ).forEach { unsafe ->
+            assertTrue(
+                "open_url('$unsafe') must be refused",
+                ActionGate.evaluate(PhoneActionCall("open_url", mapOf("url" to unsafe)), nowMs = now) is GateDecision.Refuse,
+            )
+        }
+        assertTrue(ActionGate.evaluate(PhoneActionCall("open_url", mapOf("url" to "https://example.com")), nowMs = now) is GateDecision.Allow)
+        assertTrue(ActionGate.evaluate(PhoneActionCall("open_url", mapOf("query" to "weather in Delhi")), nowMs = now) is GateDecision.Allow)
+
+        // Strict confirmation intent classification
         assertEquals(ConfirmIntent.APPROVE, ActionGate.classifyConfirmation("haan kar do"))
         assertEquals(ConfirmIntent.APPROVE, ActionGate.classifyConfirmation("Yes"))
+        assertEquals(ConfirmIntent.APPROVE, ActionGate.classifyConfirmation("yes please do it"))
         assertEquals(ConfirmIntent.APPROVE, ActionGate.classifyConfirmation("हाँ"))
         assertEquals(ConfirmIntent.REJECT, ActionGate.classifyConfirmation("nahi"))
         assertEquals(ConfirmIntent.REJECT, ActionGate.classifyConfirmation("cancel"))
         assertEquals(ConfirmIntent.REJECT, ActionGate.classifyConfirmation("ruko"))
         assertEquals(ConfirmIntent.REJECT, ActionGate.classifyConfirmation("नहीं"))
+        assertEquals(ConfirmIntent.REJECT, ActionGate.classifyConfirmation("yes, don't"))
+        assertEquals(ConfirmIntent.REJECT, ActionGate.classifyConfirmation("yes, don’t"))
+        assertEquals(ConfirmIntent.REJECT, ActionGate.classifyConfirmation("ok rehne do"))
         assertEquals(ConfirmIntent.UNRELATED, ActionGate.classifyConfirmation("brightness 50 karo"))
+        assertEquals(ConfirmIntent.UNRELATED, ActionGate.classifyConfirmation("haan ab battery batao"))
+        assertEquals(ConfirmIntent.UNRELATED, ActionGate.classifyConfirmation("ok brightness 40% karo"))
+        assertEquals(ConfirmIntent.UNRELATED, ActionGate.classifyConfirmation("no battery batao"))
 
         // Expiry check
         val pending = PendingConfirmation(
@@ -128,7 +162,6 @@ class ToolCatalogAndActionGateTests {
         assertFalse("Accessibility OFF should filter tap_text from prompt", warmPrompt.contains("- tap_text "))
         assertFalse("T3 tools must never appear in prompt", warmPrompt.contains("read_password"))
 
-        // Verify memory cap at 24
         val memoryLines = warmPrompt.lines().count { it.startsWith("- [routine] User routine item") }
         assertEquals(24, memoryLines)
 

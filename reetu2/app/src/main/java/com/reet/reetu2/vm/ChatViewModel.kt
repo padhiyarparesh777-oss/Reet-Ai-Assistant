@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.ActionGate
+import com.reet.reetu2.ai.AgentLoopRunner
 import com.reet.reetu2.ai.ChatEngine
 import com.reet.reetu2.ai.ChatTurn
 import com.reet.reetu2.ai.ConfirmIntent
@@ -17,6 +18,7 @@ import com.reet.reetu2.ai.PendingConfirmation
 import com.reet.reetu2.ai.PhoneActionCall
 import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.ai.ProviderChain
+import com.reet.reetu2.ai.RequestSessionGuard
 import com.reet.reetu2.ai.ToolCatalog
 import com.reet.reetu2.ai.ToolPermission
 import com.reet.reetu2.ai.TranscriptionOutcome
@@ -34,18 +36,18 @@ import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.data.ChatRepository
+import com.reet.reetu2.data.ReminderScheduler
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.PhoneControlManager
-import com.reet.reetu2.phone.PhoneExecutionResult
 import com.reet.reetu2.phone.ReetAccessibilityService
 import com.reet.reetu2.util.FileIngest
 import com.reet.reetu2.util.Notifier
 import com.reet.reetu2.util.ShareUtils
 import com.reet.reetu2.voice.TtsPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,6 +86,7 @@ data class ChatUiState(
     val pendingConfirmation: PendingConfirmation? = null,
     val reetuStyle: ReetuStyle = ReetuStyle.WARM,
     val lastProviderLabel: String = "",
+    val voiceMuted: Boolean = false,
 ) {
     val isEmptyChat: Boolean get() = messages.isEmpty()
     val activeModel: ModelSpec? get() = ModelCatalog.resolveActive(models, activeModelKey)
@@ -96,8 +99,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
+    private val requestGuard = RequestSessionGuard()
     private var streamingJob: Job? = null
-    private var requestInFlight = false
     private var settings: AppSettings = AppSettings()
 
     private var ttsPlayer: TtsPlayer? = null
@@ -127,6 +130,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshConversations()
             refreshModels()
+            surfaceMissedRemindersIfAny()
+        }
+        viewModelScope.launch {
+            ReminderScheduler.missedAlerts.collect {
+                surfaceMissedRemindersIfAny()
+            }
+        }
+    }
+
+    private suspend fun surfaceMissedRemindersIfAny() {
+        val missed = withContext(Dispatchers.IO) {
+            ReminderScheduler.consumeMissedNotifications(app)
+        }
+        if (missed.isNotEmpty()) {
+            val titles = missed.joinToString(", ") { it.title }
+            _state.update {
+                it.copy(
+                    banner = "Reminder alert miss hua ($titles) kyunki Notifications permission OFF hai — Permissions Center me ON karo.",
+                )
+            }
         }
     }
 
@@ -175,6 +198,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             refreshModels()
+            surfaceMissedRemindersIfAny()
         }
     }
 
@@ -361,6 +385,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDraft(text: String) = _state.update { it.copy(draft = text) }
 
+    fun setVoiceMuted(muted: Boolean) {
+        if (muted) stopSpeaking()
+        _state.update { it.copy(voiceMuted = muted) }
+    }
+
+    fun toggleVoiceMute() {
+        setVoiceMuted(!_state.value.voiceMuted)
+    }
+
     fun addAttachments(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -507,13 +540,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmPendingAction() {
         val pending = _state.value.pendingConfirmation ?: return
-        if (requestInFlight || _state.value.isStreaming) return
+        if (requestGuard.requestInFlight || _state.value.isStreaming) return
         stopSpeaking()
         launchRequest {
             settings = app.settingsRepository.current()
             val conversationId = pending.conversationId.takeIf { it > 0L }
                 ?: ensureActiveConversation(pending.detail.ifBlank { "Action confirmation" }, settings)
             _state.update { it.copy(pendingConfirmation = null) }
+            if (ActionGate.isExpired(pending)) {
+                val expiredReply = "Confirmation time khatam ho gaya. Command dobara bolo."
+                appendAssistantOutcomeMessage(
+                    conversationId = conversationId,
+                    content = expiredReply,
+                    modelLabel = phoneModelLabel(settings),
+                    isError = true,
+                    steps = emptyList(),
+                    speakTextIfEnabled = expiredReply,
+                    currentSettings = settings,
+                    speakOverride = pending.speakAfter,
+                )
+                return@launchRequest
+            }
             executeApprovedAction(
                 conversationId = conversationId,
                 call = pending.call,
@@ -541,7 +588,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val id = withContext(Dispatchers.IO) { app.chatRepository.addMessage(msg) }
                 _state.update { it.copy(messages = it.messages + msg.copy(id = id)) }
             }
-            if (settings.autoPlayResponses || (pending.speakAfter && settings.speakInlineVoiceReplies)) {
+            if (shouldSpeakOutput(settings, pending.speakAfter)) {
                 speakText("Theek hai, cancel kar diya.", settings)
             }
         }
@@ -560,7 +607,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sendInternal(speakOverride: Boolean) {
         val snapshot = _state.value
-        if (snapshot.isStreaming || requestInFlight) return
+        if (snapshot.isStreaming || requestGuard.requestInFlight) return
         val text = snapshot.draft.trim()
         if (text.isEmpty() && snapshot.pendingAttachments.isEmpty()) return
 
@@ -601,56 +648,59 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            // 1. Check active T2 confirmation first.
+            // 1. Check or clear active T2 confirmation.
             val pending = _state.value.pendingConfirmation
-            if (pending != null && snapshot.pendingAttachments.isEmpty()) {
-                val intent = ActionGate.classifyConfirmation(text)
-                if (ActionGate.isExpired(pending)) {
+            if (pending != null) {
+                if (snapshot.pendingAttachments.isNotEmpty()) {
                     _state.update { it.copy(pendingConfirmation = null) }
-                    if (intent != ConfirmIntent.UNRELATED) {
-                        val expiredReply = "Confirmation time khatam ho gaya. Command dobara bolo."
-                        appendAssistantOutcomeMessage(
-                            conversationId = conversationId,
-                            content = expiredReply,
-                            modelLabel = phoneModelLabel(settings),
-                            isError = false,
-                            steps = emptyList(),
-                            speakTextIfEnabled = expiredReply,
-                            currentSettings = settings,
-                            speakOverride = speakOverride,
-                        )
-                        return@launchRequest
-                    }
-                    // Expired + unrelated -> treat as new command below.
                 } else {
-                    when (intent) {
-                        ConfirmIntent.APPROVE -> {
-                            _state.update { it.copy(pendingConfirmation = null) }
-                            executeApprovedAction(
-                                conversationId = conversationId,
-                                call = pending.call,
-                                currentSettings = settings,
-                                speakOverride = speakOverride || pending.speakAfter,
-                            )
-                            return@launchRequest
-                        }
-                        ConfirmIntent.REJECT -> {
-                            _state.update { it.copy(pendingConfirmation = null) }
-                            val cancelledText = "Theek hai, cancel kar diya."
+                    val intent = ActionGate.classifyConfirmation(text)
+                    if (ActionGate.isExpired(pending)) {
+                        _state.update { it.copy(pendingConfirmation = null) }
+                        if (intent != ConfirmIntent.UNRELATED) {
+                            val expiredReply = "Confirmation time khatam ho gaya. Command dobara bolo."
                             appendAssistantOutcomeMessage(
                                 conversationId = conversationId,
-                                content = cancelledText,
+                                content = expiredReply,
                                 modelLabel = phoneModelLabel(settings),
-                                isError = false,
+                                isError = true,
                                 steps = emptyList(),
-                                speakTextIfEnabled = cancelledText,
+                                speakTextIfEnabled = expiredReply,
                                 currentSettings = settings,
-                                speakOverride = speakOverride || pending.speakAfter,
+                                speakOverride = speakOverride,
                             )
                             return@launchRequest
                         }
-                        ConfirmIntent.UNRELATED -> {
-                            _state.update { it.copy(pendingConfirmation = null) }
+                    } else {
+                        when (intent) {
+                            ConfirmIntent.APPROVE -> {
+                                _state.update { it.copy(pendingConfirmation = null) }
+                                executeApprovedAction(
+                                    conversationId = conversationId,
+                                    call = pending.call,
+                                    currentSettings = settings,
+                                    speakOverride = speakOverride || pending.speakAfter,
+                                )
+                                return@launchRequest
+                            }
+                            ConfirmIntent.REJECT -> {
+                                _state.update { it.copy(pendingConfirmation = null) }
+                                val cancelledText = "Theek hai, cancel kar diya."
+                                appendAssistantOutcomeMessage(
+                                    conversationId = conversationId,
+                                    content = cancelledText,
+                                    modelLabel = phoneModelLabel(settings),
+                                    isError = false,
+                                    steps = emptyList(),
+                                    speakTextIfEnabled = cancelledText,
+                                    currentSettings = settings,
+                                    speakOverride = speakOverride || pending.speakAfter,
+                                )
+                                return@launchRequest
+                            }
+                            ConfirmIntent.UNRELATED -> {
+                                _state.update { it.copy(pendingConfirmation = null) }
+                            }
                         }
                     }
                 }
@@ -664,7 +714,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             // 3. Deterministic fast-path (works offline even if every AI provider fails).
             val directAction = if (
                 settings.phoneControlEnabled &&
-                settings.autoExecuteActions &&
                 snapshot.pendingAttachments.isEmpty()
             ) {
                 PhoneActionProtocol.matchDirectCommand(text)
@@ -716,21 +765,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         currentSettings: AppSettings,
         speakOverride: Boolean,
     ) {
+        val enriched = enrichCallForGate(action)
+        val preflight = PhoneControlManager.preflightTarget(app, enriched, currentSettings)
+        if (preflight.error != null) {
+            val err = preflight.error
+            val step = AgentLoopRunner.toActionStep(enriched, err, 0L)
+            appendAssistantOutcomeMessage(
+                conversationId = conversationId,
+                content = err.message,
+                modelLabel = phoneModelLabel(currentSettings),
+                isError = true,
+                steps = listOf(step),
+                speakTextIfEnabled = err.message,
+                currentSettings = currentSettings,
+                speakOverride = speakOverride,
+            )
+            return
+        }
+
+        val confirmTimeoutMs = if (speakOverride) {
+            ActionGate.DEFAULT_VOICE_TIMEOUT_MS
+        } else {
+            ActionGate.DEFAULT_CHAT_TIMEOUT_MS
+        }
+        val call = preflight.call
+
         when (
             val decision = ActionGate.evaluate(
-                call = action,
-                confirmTimeoutMs = ActionGate.DEFAULT_CHAT_TIMEOUT_MS,
+                call = call,
+                confirmTimeoutMs = confirmTimeoutMs,
             )
         ) {
             is GateDecision.Refuse -> {
                 val step = ActionStep(
-                    id = action.id.ifBlank { "fast_${System.currentTimeMillis()}" },
-                    tool = action.tool,
-                    title = ToolCatalog.titleFor(action.tool),
+                    id = call.id.ifBlank { "fast_${System.currentTimeMillis()}" },
+                    tool = call.tool,
+                    title = ToolCatalog.titleFor(call.tool),
                     ok = false,
                     message = decision.reason,
                     status = ActionStepStatus.FAILED,
-                    argsSummary = formatArgsSummary(action.args),
+                    argsSummary = AgentLoopRunner.formatArgsSummary(call.args),
                 )
                 appendAssistantOutcomeMessage(
                     conversationId = conversationId,
@@ -755,13 +829,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     speakAfter = speakOverride,
                 )
                 val step = ActionStep(
-                    id = action.id.ifBlank { "confirm_${System.currentTimeMillis()}" },
-                    tool = action.tool,
-                    title = ToolCatalog.titleFor(action.tool),
+                    id = call.id.ifBlank { "confirm_${System.currentTimeMillis()}" },
+                    tool = call.tool,
+                    title = ToolCatalog.titleFor(call.tool),
                     ok = false,
                     message = decision.promptHinglish,
                     status = ActionStepStatus.WARNING,
-                    argsSummary = formatArgsSummary(action.args),
+                    argsSummary = AgentLoopRunner.formatArgsSummary(call.args),
                 )
                 _state.update { it.copy(pendingConfirmation = pending) }
                 appendAssistantOutcomeMessage(
@@ -777,6 +851,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             is GateDecision.Allow -> {
+                if (!currentSettings.autoExecuteActions) {
+                    val (prompt, detail) = ActionGate.confirmationPrompt(decision.call)
+                    val now = System.currentTimeMillis()
+                    val pending = PendingConfirmation(
+                        call = decision.call,
+                        promptHinglish = prompt,
+                        detail = detail,
+                        createdAtMs = now,
+                        expiresAtMs = now + confirmTimeoutMs,
+                        conversationId = conversationId,
+                        speakAfter = speakOverride,
+                    )
+                    val step = ActionStep(
+                        id = call.id.ifBlank { "confirm_${System.currentTimeMillis()}" },
+                        tool = call.tool,
+                        title = ToolCatalog.titleFor(call.tool),
+                        ok = false,
+                        message = prompt,
+                        status = ActionStepStatus.WARNING,
+                        argsSummary = AgentLoopRunner.formatArgsSummary(call.args),
+                    )
+                    _state.update { it.copy(pendingConfirmation = pending) }
+                    appendAssistantOutcomeMessage(
+                        conversationId = conversationId,
+                        content = prompt,
+                        modelLabel = phoneModelLabel(currentSettings),
+                        isError = false,
+                        steps = listOf(step),
+                        speakTextIfEnabled = prompt,
+                        currentSettings = currentSettings,
+                        speakOverride = speakOverride,
+                    )
+                    return
+                }
                 executeApprovedAction(
                     conversationId = conversationId,
                     call = decision.call,
@@ -796,7 +904,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val started = SystemClock.elapsedRealtime()
         val result = PhoneControlManager.execute(app, call, currentSettings)
         val durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
-        val step = toActionStep(call, result, durationMs)
+        val step = AgentLoopRunner.toActionStep(call, result, durationMs)
         appendAssistantOutcomeMessage(
             conversationId = conversationId,
             content = result.message,
@@ -842,32 +950,55 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshConversations()
-        if (currentSettings.autoPlayResponses || (speakOverride && currentSettings.speakInlineVoiceReplies)) {
-            speakText(conciseSpokenText(speakTextIfEnabled), currentSettings)
+        if (shouldSpeakOutput(currentSettings, speakOverride)) {
+            speakText(AgentLoopRunner.conciseSpokenText(speakTextIfEnabled), currentSettings)
         }
+    }
+
+    private fun shouldSpeakOutput(currentSettings: AppSettings, speakOverride: Boolean): Boolean =
+        currentSettings.autoPlayResponses || (speakOverride && !_state.value.voiceMuted)
+
+    private fun enrichCallForGate(call: PhoneActionCall): PhoneActionCall {
+        val tool = call.tool.trim().lowercase(java.util.Locale.ROOT)
+        if (tool != "tap_node") return call
+        val existingLabel = listOfNotNull(
+            call.args["label"],
+            call.args["text"],
+            call.args["target"],
+        ).firstOrNull { it.isNotBlank() }
+        if (existingLabel != null) return call
+        val index = call.args["index"]?.toIntOrNull() ?: return call
+        val nodeLabel = ReetAccessibilityService.labelForNodeIndex(index)?.trim().orEmpty()
+        if (nodeLabel.isBlank()) return call
+        val patched = call.args.toMutableMap().apply { put("label", nodeLabel) }
+        return call.copy(args = patched)
     }
 
     private fun launchRequest(block: suspend () -> Unit) {
-        if (requestInFlight) return
-        requestInFlight = true
-        viewModelScope.launch {
-            try {
-                block()
-            } finally {
-                requestInFlight = false
-            }
+        val launched = requestGuard.tryLaunch(
+            scope = viewModelScope,
+            isStreamingNow = { _state.value.isStreaming },
+            onFinallyReset = {
+                _state.update { it.copy(isStreaming = false, streamingMessageId = null) }
+            },
+            block = block,
+        )
+        if (launched != null) {
+            streamingJob = launched
         }
     }
 
-    private fun generateReply(
+    private suspend fun generateReply(
         conversationId: Long,
         history: List<Message>,
         currentSettings: AppSettings,
         speakOverride: Boolean = false,
     ) {
-        streamingJob = viewModelScope.launch {
+        _state.update { it.copy(isStreaming = true, currentActionSteps = emptyList()) }
+        var placeholderId = -1L
+        try {
             val placeholder = Message(conversationId = conversationId, role = Role.ASSISTANT, content = "")
-            val placeholderId = withContext(Dispatchers.IO) { app.chatRepository.addMessage(placeholder) }
+            placeholderId = withContext(Dispatchers.IO) { app.chatRepository.addMessage(placeholder) }
             _state.update { current ->
                 current.copy(
                     messages = current.messages + placeholder.copy(id = placeholderId),
@@ -888,7 +1019,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { app.projectRepository.files(it.id) }
             }.orEmpty()
             val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
-            val perms = PermissionHub.snapshot(app)
+            val perms = withContext(Dispatchers.IO) { PermissionHub.snapshot(app) }
             val grantedSet = toToolPermissions(perms)
             val permsSummary =
                 "Accessibility=${if (perms.accessibilityOn) "ON" else "OFF"}, " +
@@ -899,231 +1030,87 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "Contacts=${if (perms.contactsGranted) "ON" else "OFF"}, " +
                     "CallPhone=${if (perms.callPhoneGranted) "ON" else "OFF"}, " +
                     "Notifications=${if (perms.notificationsGranted) "ON" else "OFF"}"
+            val lastUserPrompt = history.lastOrNull { it.role == Role.USER }?.content.orEmpty()
 
-            val workingTurns = baseTurns.toMutableList()
-            val allActionOutcomes = mutableListOf<PhoneExecutionResult>()
-            val allActionSteps = mutableListOf<ActionStep>()
-            val savedMemoryFacts = mutableListOf<String>()
-            // Cap multi-step agent rounds strictly at 6 per spec.
-            val maxRounds = if (currentSettings.phoneControlEnabled && currentSettings.multiStepAgent) {
-                currentSettings.phoneAgentMaxSteps.coerceIn(1, 6)
-            } else {
-                1
-            }
-
-            var finalResult: ChatEngine.Result? = null
-            var latestVisibleText = ""
-            var pendingFromLoop: PendingConfirmation? = null
-
-            for (stepIndex in 0 until maxRounds) {
-                val screenSnapshot = if (stepIndex > 0 && ReetAccessibilityService.isEnabled()) {
-                    ReetAccessibilityService.readCurrentScreen()
-                } else {
-                    ""
-                }
-
-                val buffer = StringBuilder()
-                var lastFlush = 0L
-                val result = app.chatEngine.reply(
-                    turns = workingTurns,
-                    assistant = assistant,
-                    settings = currentSettings,
-                    project = project,
-                    projectFiles = projectFiles,
-                    memories = memories,
-                    phonePermissionsSummary = permsSummary,
-                    screenContext = screenSnapshot,
-                    grantedPermissions = grantedSet,
-                ) { chunk ->
-                    buffer.append(chunk)
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastFlush >= 60L) {
-                        lastFlush = now
-                        val cleanPreview = PhoneActionProtocol.stripControlTagsForDisplay(buffer.toString())
-                        _state.update { current ->
-                            current.copy(
-                                messages = current.messages.map {
-                                    if (it.id == placeholderId) it.copy(content = cleanPreview) else it
-                                },
-                            )
-                        }
-                    }
-                }
-                finalResult = result
-                if (!result.ok) break
-
-                val (noMemText, aiMemories) = MemoryEngine.extractAiMemoryTags(result.text)
-                if (currentSettings.autoSaveMemories && aiMemories.isNotEmpty()) {
+            val runOutcome = AgentLoopRunner.run(
+                initialTurns = baseTurns,
+                settings = currentSettings,
+                conversationId = conversationId,
+                lastUserPrompt = lastUserPrompt,
+                speakOverride = speakOverride,
+                voiceMuted = _state.value.voiceMuted,
+                streamRound = { turns, screenSnapshot, onDelta ->
+                    val res = app.chatEngine.reply(
+                        turns = turns,
+                        assistant = assistant,
+                        settings = currentSettings,
+                        project = project,
+                        projectFiles = projectFiles,
+                        memories = memories,
+                        phonePermissionsSummary = permsSummary,
+                        screenContext = screenSnapshot,
+                        grantedPermissions = grantedSet,
+                        onDelta = onDelta,
+                    )
+                    AgentLoopRunner.StreamRoundResult(
+                        ok = res.ok,
+                        text = res.text,
+                        modelLabel = res.modelLabel,
+                        error = res.error,
+                        sources = res.sources,
+                        searchNote = res.searchNote,
+                    )
+                },
+                enrichCall = ::enrichCallForGate,
+                preflightTool = { call -> PhoneControlManager.preflightTarget(app, call, currentSettings) },
+                executeTool = { call, isFollowUpStep ->
+                    PhoneControlManager.execute(app, call, currentSettings, isFollowUpStep)
+                },
+                readScreen = { withContext(Dispatchers.IO) { ReetAccessibilityService.readCurrentScreen() } },
+                isAccessibilityEnabled = { ReetAccessibilityService.isEnabled() },
+                saveMemories = { facts ->
                     withContext(Dispatchers.IO) {
-                        aiMemories.forEach { fact ->
+                        facts.forEach { fact ->
                             if (!MemoryEngine.isSensitiveSecret(fact)) {
                                 app.memoryRepository.saveFact(fact = fact, source = "ai")
                             }
                         }
                     }
-                    savedMemoryFacts.addAll(aiMemories)
-                }
-
-                val (cleanVisible, actionCalls) = PhoneActionProtocol.extractActionTags(noMemText)
-                latestVisibleText = cleanVisible
-
-                val canExecute = currentSettings.phoneControlEnabled &&
-                    currentSettings.allowAiPhoneActions &&
-                    currentSettings.autoExecuteActions &&
-                    actionCalls.isNotEmpty()
-                if (!canExecute) break
-
-                val roundOutcomes = mutableListOf<PhoneExecutionResult>()
-                var hardStopOnFailure = false
-
-                for (call in actionCalls) {
-                    when (
-                        val decision = ActionGate.evaluate(
-                            call = call,
-                            confirmTimeoutMs = ActionGate.DEFAULT_CHAT_TIMEOUT_MS,
+                },
+                onVisiblePreview = { cleanPreview ->
+                    _state.update { current ->
+                        current.copy(
+                            messages = current.messages.map {
+                                if (it.id == placeholderId) it.copy(content = cleanPreview) else it
+                            },
                         )
-                    ) {
-                        is GateDecision.Refuse -> {
-                            val outcome = PhoneExecutionResult(
-                                tool = call.tool,
-                                ok = false,
-                                message = decision.reason,
-                            )
-                            roundOutcomes.add(outcome)
-                            allActionOutcomes.add(outcome)
-                            allActionSteps.add(toActionStep(call, outcome, 0L))
-                            hardStopOnFailure = true
-                            break
-                        }
-
-                        is GateDecision.RequireConfirmation -> {
-                            pendingFromLoop = PendingConfirmation(
-                                call = decision.call,
-                                promptHinglish = decision.promptHinglish,
-                                detail = decision.detail,
-                                createdAtMs = System.currentTimeMillis(),
-                                expiresAtMs = decision.expiresAtMs,
-                                conversationId = conversationId,
-                                speakAfter = speakOverride,
-                            )
-                            val step = ActionStep(
-                                id = call.id.ifBlank { "confirm_${allActionSteps.size + 1}" },
-                                tool = call.tool,
-                                title = ToolCatalog.titleFor(call.tool),
-                                ok = false,
-                                message = decision.promptHinglish,
-                                status = ActionStepStatus.WARNING,
-                                argsSummary = formatArgsSummary(call.args),
-                            )
-                            allActionSteps.add(step)
-                            _state.update {
-                                it.copy(
-                                    pendingConfirmation = pendingFromLoop,
-                                    currentActionSteps = allActionSteps.toList(),
-                                )
-                            }
-                            hardStopOnFailure = true
-                            break
-                        }
-
-                        is GateDecision.Allow -> {
-                            val started = SystemClock.elapsedRealtime()
-                            val outcome = PhoneControlManager.execute(app, decision.call, currentSettings)
-                            val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
-                            roundOutcomes.add(outcome)
-                            allActionOutcomes.add(outcome)
-                            allActionSteps.add(toActionStep(decision.call, outcome, elapsed))
-                            _state.update { it.copy(currentActionSteps = allActionSteps.toList()) }
-
-                            if (!outcome.ok) {
-                                // Stop immediately if permission missing, guided panel opened, or non-UI error.
-                                if (outcome.missingPermission != null ||
-                                    outcome.guided ||
-                                    outcome.tool !in setOf("tap_text", "tap_node", "read_screen")
-                                ) {
-                                    hardStopOnFailure = true
-                                }
-                                break
-                            }
-                            if (outcome.needsObservation) delay(450L)
-                        }
                     }
-                }
-
-                if (pendingFromLoop != null || hardStopOnFailure) break
-
-                val lastUserPrompt = history.lastOrNull { it.role == Role.USER }?.content.orEmpty()
-                val explicitObserve = roundOutcomes.any { it.ok && it.tool in setOf("read_screen", "list_apps", "wait") }
-                val chainedUiStep = ReetAccessibilityService.isEnabled() &&
-                    PhoneActionProtocol.looksMultiStepPrompt(lastUserPrompt) &&
-                    roundOutcomes.any { it.ok && it.needsObservation }
-                val retryableUiFail = ReetAccessibilityService.isEnabled() &&
-                    roundOutcomes.any { !it.ok && it.tool in setOf("tap_text", "tap_node") }
-                val needsFollowUp = currentSettings.multiStepAgent &&
-                    stepIndex + 1 < maxRounds &&
-                    (explicitObserve || chainedUiStep || retryableUiFail)
-                if (!needsFollowUp) break
-                if (!explicitObserve) delay(650L)
-
-                workingTurns.add(ChatTurn(role = "assistant", text = cleanVisible.ifBlank { "Checking device..." }))
-                val feedback = buildString {
-                    appendLine("Device tool execution output:")
-                    roundOutcomes.forEach { r ->
-                        appendLine("- ${r.tool} (ok=${r.ok}): ${r.message}")
+                },
+                onActionStepProgress = { steps ->
+                    _state.update { it.copy(currentActionSteps = steps) }
+                },
+                onPendingConfirmation = { pending ->
+                    _state.update { it.copy(pendingConfirmation = pending) }
+                },
+                onSpeakEarlyChunk = { speechChunk ->
+                    withContext(Dispatchers.Main) {
+                        speakText(speechChunk, currentSettings)
                     }
-                    if (ReetAccessibilityService.isEnabled()) {
-                        appendLine("\nUpdated screen:")
-                        appendLine(ReetAccessibilityService.readCurrentScreen())
-                    }
-                    appendLine(
-                        "Continue with the next action tag ONLY if more steps remain; " +
-                            "if a tool failed (ok=false) and cannot be retried, report the failure honestly without claiming success.",
-                    )
-                }
-                workingTurns.add(ChatTurn(role = "user", text = feedback))
-            }
+                },
+                elapsedRealtimeMs = { SystemClock.elapsedRealtime() },
+            )
 
-            if (savedMemoryFacts.isNotEmpty() && currentSettings.cloudSyncEnabled) {
+            if (runOutcome.savedMemoryFacts.isNotEmpty() && currentSettings.cloudSyncEnabled) {
                 syncMemoriesInBackground(currentSettings)
             }
-
-            val resolvedResult = finalResult
-            val cleanedReplyText = PhoneActionProtocol.stripControlTagsForDisplay(latestVisibleText)
-            val lastOutcome = allActionOutcomes.lastOrNull()
-            val actionFailed = lastOutcome != null && !lastOutcome.ok
-
-            val assembledBody = when {
-                pendingFromLoop != null -> pendingFromLoop.promptHinglish
-                resolvedResult?.ok == true -> {
-                    val baseText = when {
-                        lastOutcome != null && actionFailed -> lastOutcome.message
-                        lastOutcome != null && cleanedReplyText.isBlank() -> lastOutcome.message
-                        else -> cleanedReplyText
-                    }
-                    if (resolvedResult.sources.isNotEmpty()) {
-                        appendSources(baseText, resolvedResult.sources)
-                    } else {
-                        baseText
-                    }
-                }
-                allActionOutcomes.isNotEmpty() -> buildString {
-                    lastOutcome?.let { appendLine(it.message) }
-                    append(resolvedResult?.error?.ifBlank { null } ?: ProviderChain.ALL_FAILED_HINGLISH_ERROR)
-                }.trim()
-                else -> resolvedResult?.error?.ifBlank { null } ?: ProviderChain.ALL_FAILED_HINGLISH_ERROR
-            }.ifBlank { "Done." }
-
-            val ok = (resolvedResult?.ok == true && !actionFailed) || pendingFromLoop != null
-            val modelLabel = resolvedResult?.modelLabel.orEmpty()
-            val searchNote = resolvedResult?.searchNote.orEmpty()
 
             withContext(Dispatchers.IO) {
                 app.chatRepository.updateMessageResult(
                     id = placeholderId,
-                    content = assembledBody,
-                    modelLabel = modelLabel,
-                    isError = !ok,
-                    actionSteps = allActionSteps,
+                    content = runOutcome.assembledBody,
+                    modelLabel = runOutcome.modelLabel,
+                    isError = !runOutcome.ok,
+                    actionSteps = runOutcome.actionSteps,
                 )
             }
             _state.update { current ->
@@ -1131,10 +1118,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     messages = current.messages.map {
                         if (it.id == placeholderId) {
                             it.copy(
-                                content = assembledBody,
-                                modelLabel = modelLabel,
-                                isError = !ok,
-                                actionSteps = allActionSteps,
+                                content = runOutcome.assembledBody,
+                                modelLabel = runOutcome.modelLabel,
+                                isError = !runOutcome.ok,
+                                actionSteps = runOutcome.actionSteps,
                             )
                         } else {
                             it
@@ -1142,14 +1129,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     isStreaming = false,
                     streamingMessageId = null,
-                    currentActionSteps = allActionSteps,
-                    messageActionSteps = if (allActionSteps.isEmpty()) {
+                    currentActionSteps = runOutcome.actionSteps,
+                    messageActionSteps = if (runOutcome.actionSteps.isEmpty()) {
                         current.messageActionSteps
                     } else {
-                        current.messageActionSteps + (placeholderId to allActionSteps)
+                        current.messageActionSteps + (placeholderId to runOutcome.actionSteps)
                     },
-                    lastProviderLabel = modelLabel,
-                    banner = searchNote.ifBlank { null } ?: current.banner,
+                    lastProviderLabel = runOutcome.modelLabel,
+                    banner = runOutcome.searchNote.ifBlank { null } ?: current.banner,
                 )
             }
 
@@ -1163,24 +1150,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val spokenSummary = when {
-                pendingFromLoop != null -> pendingFromLoop.promptHinglish
-                allActionOutcomes.isNotEmpty() -> conciseSpokenText(allActionOutcomes.last().message)
-                resolvedResult?.ok == true -> conciseSpokenText(cleanedReplyText)
-                else -> conciseSpokenText(assembledBody)
-            }
-
-            if (ok && currentSettings.notificationsEnabled) {
+            if (runOutcome.ok && currentSettings.notificationsEnabled) {
                 Notifier.replyReady(
                     app,
                     _state.value.activeTitle.ifBlank { "Reetu2.0" },
-                    spokenSummary,
+                    runOutcome.spokenSummary,
                 )
             }
 
-            if (currentSettings.autoPlayResponses || (speakOverride && currentSettings.speakInlineVoiceReplies)) {
-                speakText(spokenSummary, currentSettings)
+            if (runOutcome.shouldSpeakFinal) {
+                speakText(runOutcome.spokenSummary, currentSettings)
             }
+        } catch (c: CancellationException) {
+            throw c
+        } finally {
+            _state.update { it.copy(isStreaming = false, streamingMessageId = null) }
         }
     }
 
@@ -1194,49 +1178,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (perms.contactsGranted) add(ToolPermission.CONTACTS)
         if (perms.callPhoneGranted) add(ToolPermission.CALL_PHONE)
         if (perms.notificationsGranted) add(ToolPermission.NOTIFICATIONS)
-    }
-
-    private fun toActionStep(
-        call: PhoneActionCall,
-        result: PhoneExecutionResult,
-        durationMs: Long,
-    ): ActionStep {
-        val status = when {
-            result.ok -> ActionStepStatus.SUCCESS
-            result.guided -> ActionStepStatus.WARNING
-            else -> ActionStepStatus.FAILED
-        }
-        return ActionStep(
-            id = call.id.ifBlank { "${call.tool}_${System.currentTimeMillis()}" },
-            tool = result.tool,
-            title = result.title,
-            ok = result.ok,
-            message = result.message,
-            timestamp = System.currentTimeMillis(),
-            status = status,
-            durationMs = durationMs,
-            valuePreview = result.message.take(64),
-            argsSummary = formatArgsSummary(call.args),
-        )
-    }
-
-    private fun formatArgsSummary(args: Map<String, String>): String =
-        args.entries.filter { it.value.isNotBlank() }
-            .joinToString(", ") { "${it.key}=${it.value.take(32)}" }
-
-    private fun phoneModelLabel(currentSettings: AppSettings): String =
-        if (currentSettings.reetuStyle == ReetuStyle.JARVIS) "Reetu · Jarvis" else "Reetu · Phone Control"
-
-    /** Limits spoken replies to <= 25 words / 1-2 short sentences (outcome-first). */
-    private fun conciseSpokenText(raw: String, maxWords: Int = 25): String {
-        val clean = PhoneActionProtocol.stripControlTagsForDisplay(raw)
-            .replace(Regex("""[*_`#>|~]"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (clean.isEmpty()) return ""
-        val words = clean.split(" ").filter { it.isNotBlank() }
-        if (words.size <= maxWords) return clean
-        return words.take(maxWords).joinToString(" ").trimEnd('.', ',', ';') + "."
     }
 
     private suspend fun captureUserMemories(userText: String, currentSettings: AppSettings) {
@@ -1265,26 +1206,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stop() {
         val streamingId = _state.value.streamingMessageId
+        val preservedSteps = _state.value.currentActionSteps
+        val preservedLabel = _state.value.lastProviderLabel
+        requestGuard.cancelActive()
         streamingJob?.cancel()
         streamingJob = null
         if (streamingId != null) {
             val current = _state.value.messages.firstOrNull { it.id == streamingId }
-            val text = current?.content?.ifBlank { "(stopped)" } ?: "(stopped)"
-            val saved = Message(
-                id = streamingId,
-                conversationId = _state.value.activeConversationId ?: 0L,
-                role = Role.ASSISTANT,
-                content = text,
-            )
+            val fallbackText = if (preservedSteps.isNotEmpty()) {
+                preservedSteps.last().message.ifBlank { "(stopped)" }
+            } else {
+                "(stopped)"
+            }
+            val text = current?.content?.ifBlank { fallbackText } ?: fallbackText
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { app.chatRepository.updateMessageContent(saved.id, saved.content) }
+                runCatching {
+                    app.chatRepository.updateMessageResult(
+                        id = streamingId,
+                        content = text,
+                        modelLabel = preservedLabel,
+                        isError = false,
+                        actionSteps = preservedSteps,
+                    )
+                }
             }
             _state.update { state ->
                 state.copy(
                     isStreaming = false,
                     streamingMessageId = null,
+                    currentActionSteps = preservedSteps,
+                    messageActionSteps = if (preservedSteps.isEmpty()) {
+                        state.messageActionSteps
+                    } else {
+                        state.messageActionSteps + (streamingId to preservedSteps)
+                    },
                     messages = state.messages.map {
-                        if (it.id == streamingId) it.copy(content = text) else it
+                        if (it.id == streamingId) {
+                            it.copy(content = text, modelLabel = preservedLabel, actionSteps = preservedSteps)
+                        } else {
+                            it
+                        }
                     },
                 )
             }
@@ -1295,12 +1256,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun regenerate(messageId: Long) {
         val snapshot = _state.value
-        if (snapshot.isStreaming || requestInFlight) return
+        if (snapshot.isStreaming || requestGuard.requestInFlight) return
         val conversationId = snapshot.activeConversationId ?: return
         val index = snapshot.messages.indexOfFirst { it.id == messageId }
         if (index < 0) return
         val target = snapshot.messages[index]
         launchRequest {
+            _state.update { it.copy(pendingConfirmation = null) }
             if (target.role == Role.USER) {
                 val remaining = snapshot.messages.take(index + 1)
                 withContext(Dispatchers.IO) { app.chatRepository.truncateFrom(conversationId, messageId + 1) }
@@ -1320,13 +1282,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun editUserMessage(message: Message, newText: String) {
         val snapshot = _state.value
-        if (snapshot.isStreaming || requestInFlight) return
+        if (snapshot.isStreaming || requestGuard.requestInFlight) return
         val conversationId = snapshot.activeConversationId ?: return
         val index = snapshot.messages.indexOfFirst { it.id == message.id }
         if (index < 0) return
         val clean = newText.trim()
         if (clean.isEmpty()) return
         launchRequest {
+            _state.update { it.copy(pendingConfirmation = null) }
             withContext(Dispatchers.IO) {
                 app.chatRepository.updateMessageContent(message.id, clean)
                 app.chatRepository.truncateFrom(conversationId, message.id + 1)
@@ -1373,9 +1336,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun speakText(text: String, current: AppSettings) {
+    private suspend fun speakText(text: String, current: AppSettings) {
         if (text.isBlank()) return
-        tts().speak(text, current, app.providerRepository.elevenLabsKey())
+        val elevenKey = withContext(Dispatchers.IO) { app.providerRepository.elevenLabsKey() }
+        tts().speak(text, current, elevenKey)
     }
 
     fun stopSpeaking() {
@@ -1414,6 +1378,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         ttsPlayer?.shutdown()
+        requestGuard.cancelActive()
         streamingJob?.cancel()
         super.onCleared()
     }
@@ -1458,13 +1423,4 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
     }
-
-    private fun appendSources(text: String, sources: List<com.reet.reetu2.core.SearchResult>): String =
-        buildString {
-            append(text.trimEnd())
-            append("\n\n**Sources**\n")
-            sources.forEachIndexed { index, source ->
-                append("${index + 1}. [${source.title}](${source.url})\n")
-            }
-        }
 }
