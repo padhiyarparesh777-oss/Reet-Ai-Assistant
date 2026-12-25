@@ -55,6 +55,7 @@ data class PermissionSnapshot(
             bluetoothGranted,
             mediaGranted,
             locationGranted,
+            exactAlarmGranted,
         )
 
     val grantedCount: Int get() = allStates.count { it }

@@ -2,17 +2,29 @@ package com.reet.reetu2.phone
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.math.abs
 
 class ReetAccessibilityService : AccessibilityService() {
 
@@ -22,7 +34,7 @@ class ReetAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Screen reads are performed on demand via rootInActiveWindow.
+        // Screen reads are performed on demand via allWindowRoots / rootInActiveWindow.
     }
 
     override fun onInterrupt() = Unit
@@ -44,7 +56,22 @@ class ReetAccessibilityService : AccessibilityService() {
         @Volatile
         private var lastIndexedCoords: List<Pair<Float, Float>> = emptyList()
 
+        @Volatile
+        private var lastIndexedNodes: List<IndexedNode> = emptyList()
+
         fun isEnabled(): Boolean = instance != null
+
+        fun launchActivity(intent: Intent): Boolean {
+            val svc = instance ?: return false
+            val launchIntent = Intent(intent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            svc.startActivity(launchIntent)
+            return true
+        }
+
+        fun labelForNodeIndex(index: Int): String? =
+            lastIndexedNodes.getOrNull(index)?.label
 
         fun openAccessibilitySettings(context: Context): String {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
@@ -56,7 +83,7 @@ class ReetAccessibilityService : AccessibilityService() {
 
         fun performGlobal(action: String): String {
             val svc = instance ?: return notEnabledMessage()
-            val code = when (action.trim().lowercase()) {
+            val code = when (action.trim().lowercase(Locale.ROOT)) {
                 "back" -> GLOBAL_ACTION_BACK
                 "home" -> GLOBAL_ACTION_HOME
                 "recents", "recent" -> GLOBAL_ACTION_RECENTS
@@ -73,10 +100,11 @@ class ReetAccessibilityService : AccessibilityService() {
 
         fun readCurrentScreen(maxItems: Int = 50): String {
             val svc = instance ?: return notEnabledMessage()
-            val root = svc.rootInActiveWindow ?: return "No readable active window right now."
-            val pkg = root.packageName?.toString().orEmpty()
-            val items = mutableListOf<IndexedNode>()
-            collectIndexedNodes(root, items, maxItems, depth = 0)
+            val roots = allWindowRoots(svc, includeIme = false)
+            if (roots.isEmpty()) return "No readable active window right now."
+            val pkg = roots.firstOrNull()?.packageName?.toString().orEmpty()
+            val items = collectAllIndexedNodes(roots, maxItems)
+            lastIndexedNodes = items
             lastIndexedCoords = items.map { it.centerX to it.centerY }
             return if (items.isEmpty()) {
                 "Active app: $pkg (no visible UI elements detected)."
@@ -88,19 +116,43 @@ class ReetAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun tapNodeByIndex(index: Int): String {
-            instance ?: return notEnabledMessage()
-            val coords = lastIndexedCoords.getOrNull(index)
+        suspend fun tapNodeByIndex(index: Int, longPress: Boolean = false): String {
+            val svc = instance ?: return notEnabledMessage()
+            val previousNodes = lastIndexedNodes
+            val prev = previousNodes.getOrNull(index)
                 ?: return "No UI element at index [$index]. Read the screen first."
-            return tapCoordinates(coords.first, coords.second)
+
+            val roots = allWindowRoots(svc, includeIme = false)
+            val refreshed = if (roots.isNotEmpty()) collectAllIndexedNodes(roots, maxItems = 50) else emptyList()
+            if (refreshed.isNotEmpty()) {
+                lastIndexedNodes = refreshed
+                lastIndexedCoords = refreshed.map { it.centerX to it.centerY }
+                val sameIndex = refreshed.getOrNull(index)
+                val target = when {
+                    sameIndex != null && sameIndex.label == prev.label -> sameIndex
+                    prev.label.isNotBlank() && prev.label != "(empty input)" ->
+                        refreshed
+                            .filter { it.label == prev.label && it.roleTag == prev.roleTag }
+                            .minByOrNull { abs(it.centerX - prev.centerX) + abs(it.centerY - prev.centerY) }
+                            ?: refreshed
+                                .filter { it.label == prev.label }
+                                .minByOrNull { abs(it.centerX - prev.centerX) + abs(it.centerY - prev.centerY) }
+                    else -> sameIndex
+                }
+                if (target == null) {
+                    return "UI element [$index] ('${prev.label}') screen par ab nahi dikh raha — read_screen dobara chalao."
+                }
+                return tapCoordinates(target.centerX, target.centerY, longPress = longPress)
+            }
+            return tapCoordinates(prev.centerX, prev.centerY, longPress = longPress)
         }
 
-        fun tapRegion(region: String): String {
+        suspend fun tapRegion(region: String): String {
             val svc = instance ?: return notEnabledMessage()
             val bounds = screenBounds(svc)
             val w = bounds.width().toFloat()
             val h = bounds.height().toFloat()
-            val (rx, ry) = when (region.trim().lowercase()) {
+            val (rx, ry) = when (region.trim().lowercase(Locale.ROOT)) {
                 "top" -> 0.5f to 0.18f
                 "bottom" -> 0.5f to 0.82f
                 "left" -> 0.16f to 0.5f
@@ -114,21 +166,28 @@ class ReetAccessibilityService : AccessibilityService() {
             return tapCoordinates(w * rx, h * ry)
         }
 
-        fun tapCoordinates(x: Float, y: Float): String {
+        suspend fun tapCoordinates(x: Float, y: Float, longPress: Boolean = false): String {
             val svc = instance ?: return notEnabledMessage()
-            val path = Path().apply { moveTo(x.coerceAtLeast(1f), y.coerceAtLeast(1f)) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+            val safeX = x.coerceAtLeast(1f)
+            val safeY = y.coerceAtLeast(1f)
+            val path = Path().apply { moveTo(safeX, safeY) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, if (longPress) 650L else 65L)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            val ok = svc.dispatchGesture(gesture, null, null)
-            return if (ok) "Touched screen at (${x.toInt()}, ${y.toInt()})." else "Screen touch gesture failed."
+            val ok = dispatchGestureAwaiting(svc, gesture)
+            return if (ok) {
+                if (longPress) "Long-pressed screen at (${safeX.toInt()}, ${safeY.toInt()})."
+                else "Touched screen at (${safeX.toInt()}, ${safeY.toInt()})."
+            } else {
+                "Screen touch gesture failed."
+            }
         }
 
-        fun swipeDirection(direction: String): String {
+        suspend fun swipeDirection(direction: String): String {
             val svc = instance ?: return notEnabledMessage()
             val bounds = screenBounds(svc)
             val cx = bounds.width() * 0.5f
             val cy = bounds.height() * 0.5f
-            return when (direction.trim().lowercase()) {
+            return when (direction.trim().lowercase(Locale.ROOT)) {
                 "up" -> swipeGesture(cx, bounds.height() * 0.72f, cx, bounds.height() * 0.22f)
                 "down" -> swipeGesture(cx, bounds.height() * 0.28f, cx, bounds.height() * 0.78f)
                 "left" -> swipeGesture(bounds.width() * 0.82f, cy, bounds.width() * 0.18f, cy)
@@ -137,7 +196,7 @@ class ReetAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun swipeGesture(
+        suspend fun swipeGesture(
             x1: Float,
             y1: Float,
             x2: Float,
@@ -160,71 +219,126 @@ class ReetAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun clickByText(labelQuery: String): String {
+        suspend fun clickByText(labelQuery: String, longPress: Boolean = false): String {
             val svc = instance ?: return notEnabledMessage()
             val query = labelQuery.trim()
             if (query.isEmpty()) return "Specify button or text to touch."
-            val root = svc.rootInActiveWindow ?: return "No active screen available to touch."
-            val matchNode = findMatchingNode(root, query, depth = 0)
+            val roots = allWindowRoots(svc, includeIme = false)
+            if (roots.isEmpty()) return "No active screen available to touch."
+            val matchNode = roots.firstNotNullOfOrNull { findMatchingNode(it, query, depth = 0) }
                 ?: return "No visible item found matching '$query' on current screen."
             val clickable = findClickableAncestor(matchNode)
             val targetLabel = matchNode.text?.toString()
                 ?: matchNode.contentDescription?.toString()
                 ?: query
+
+            if (longPress) {
+                val longClicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) ?: false
+                if (longClicked) return "Touched '$targetLabel' (long-press) on screen."
+                val rect = Rect()
+                matchNode.getBoundsInScreen(rect)
+                return if (!rect.isEmpty) {
+                    tapCoordinates(rect.exactCenterX(), rect.exactCenterY(), longPress = true)
+                } else {
+                    "Found '$targetLabel' but it could not be long-pressed."
+                }
+            }
+
             val clicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
             if (clicked) return "Touched '$targetLabel' on screen."
 
             val rect = Rect()
             matchNode.getBoundsInScreen(rect)
-            return if (!rect.isEmpty) {
-                tapCoordinates(rect.exactCenterX(), rect.exactCenterY())
+            if (!rect.isEmpty) {
+                return tapCoordinates(rect.exactCenterX(), rect.exactCenterY())
+            }
+            val longClickFallback = clickable?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) ?: false
+            return if (longClickFallback) {
+                "Touched '$targetLabel' on screen."
             } else {
                 "Found '$targetLabel' but it could not be clicked."
             }
         }
 
-        fun scrollScreen(direction: String): String {
+        suspend fun scrollScreen(direction: String): String {
             val svc = instance ?: return notEnabledMessage()
             val down = !direction.trim().equals("up", ignoreCase = true)
-            val root = svc.rootInActiveWindow
-            if (root != null) {
-                val scrollable = findScrollableNode(root, depth = 0)
-                if (scrollable != null) {
-                    val action = if (down) {
-                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                    } else {
-                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                    }
-                    if (scrollable.performAction(action)) {
-                        return "Scrolled ${if (down) "down" else "up"}."
-                    }
+            val roots = allWindowRoots(svc, includeIme = false)
+            val scrollable = roots.firstNotNullOfOrNull { findBestVerticalScrollable(it) }
+            if (scrollable != null) {
+                val action = if (down) {
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                } else {
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                }
+                if (scrollable.performAction(action)) {
+                    return "Scrolled ${if (down) "down" else "up"}."
                 }
             }
             return swipeDirection(if (down) "up" else "down")
         }
 
         /**
-         * Injects text into the active input field (including fields typed with Gboard)
+         * Injects text into the active input field (respecting password and visible-bounds guards),
+         * falling back to `ACTION_PASTE` when `ACTION_SET_TEXT` is unsupported or `append` is true,
          * and optionally triggers IME Enter / clicks a visible Send button.
          */
-        fun typeIntoActiveField(text: String, submitAfter: Boolean = false): String {
+        suspend fun typeIntoActiveField(
+            text: String,
+            submitAfter: Boolean = false,
+            append: Boolean = false,
+        ): String {
             val svc = instance ?: return notEnabledMessage()
-            val root = svc.rootInActiveWindow ?: return "No active screen available."
-            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?: findEditableNode(root, depth = 0)
-                ?: return "No active text box / keyboard target found on screen."
-            if (focused.isPassword) {
+            val roots = allWindowRoots(svc, includeIme = false)
+            if (roots.isEmpty()) return "No active screen available."
+
+            val focusedInput = roots.firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
+            if (focusedInput?.isPassword == true) {
                 return "Blocked: cannot type into password fields for security."
             }
-            focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            val focusedRect = Rect()
+            focusedInput?.getBoundsInScreen(focusedRect)
+            val targetNode = if (
+                focusedInput != null &&
+                focusedInput.isVisibleToUser &&
+                !focusedRect.isEmpty &&
+                focusedInput.isEditable
+            ) {
+                focusedInput
+            } else {
+                roots.firstNotNullOfOrNull { findEditableNode(it, depth = 0) }
+            } ?: return "No active text box / keyboard target found on screen."
+
+            if (targetNode.isPassword) {
+                return "Blocked: cannot type into password fields for security."
             }
-            val ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            if (!ok) return "Active input box did not accept automated text."
+            val targetRect = Rect()
+            targetNode.getBoundsInScreen(targetRect)
+            if (!targetNode.isVisibleToUser || targetRect.isEmpty) {
+                return "Active text box is not visible on screen."
+            }
+
+            if (!targetNode.isFocused) {
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+
+            var typed = false
+            if (!append) {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }
+                typed = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+
+            if (!typed) {
+                typed = pasteTextIntoNode(svc, targetNode, text)
+            }
+
+            if (!typed) return "Active input box did not accept automated text."
             if (!submitAfter) return "Typed text into active input box."
 
-            val submitted = triggerSubmit(svc, focused)
+            val submitted = triggerSubmit(svc, targetNode)
             return if (submitted) {
                 "Typed text into active box and submitted."
             } else {
@@ -232,10 +346,33 @@ class ReetAccessibilityService : AccessibilityService() {
             }
         }
 
+        private suspend fun pasteTextIntoNode(
+            svc: ReetAccessibilityService,
+            targetNode: AccessibilityNodeInfo,
+            text: String,
+        ): Boolean = withContext(Dispatchers.Main) {
+            runCatching {
+                val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("reet_input", text))
+                var pasted = targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                if (!pasted) {
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                    delay(120L)
+                    pasted = targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    runCatching { cm.clearPrimaryClip() }
+                }
+                pasted
+            }.getOrDefault(false)
+        }
+
         fun pressSendOrEnter(): String {
             val svc = instance ?: return notEnabledMessage()
-            val root = svc.rootInActiveWindow ?: return "No active screen available."
-            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditableNode(root, depth = 0)
+            val roots = allWindowRoots(svc, includeIme = false)
+            if (roots.isEmpty()) return "No active screen available."
+            val focused = roots.firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
+                ?: roots.firstNotNullOfOrNull { findEditableNode(it, depth = 0) }
             return if (triggerSubmit(svc, focused)) {
                 "Submitted active input / clicked Send."
             } else {
@@ -254,8 +391,9 @@ class ReetAccessibilityService : AccessibilityService() {
         )
 
         /**
-         * Guided Quick Settings tile toggle: opens Quick Settings, finds tile by label,
-         * checks state, taps if needed, and reads back verified post-tap state.
+         * Guided Quick Settings tile toggle across multi-window SystemUI / ColorOS panels:
+         * checks page 1, swipes horizontally to page 2 if missing, reads non-checkable/SSID states,
+         * taps and verifies state, and ALWAYS closes the Quick Settings shade afterwards.
          */
         suspend fun toggleQuickSettingsTile(
             candidateLabels: List<String>,
@@ -282,12 +420,26 @@ class ReetAccessibilityService : AccessibilityService() {
             }
             delay(650L)
 
-            var root = svc.rootInActiveWindow
-            var tile = root?.let { findQuickTileNode(it, candidateLabels) }
+            var tile = systemAndActiveRoots(svc).firstNotNullOfOrNull { findQuickTileNode(it, candidateLabels) }
             if (tile == null) {
                 delay(450L)
-                root = svc.rootInActiveWindow
-                tile = root?.let { findQuickTileNode(it, candidateLabels) }
+                tile = systemAndActiveRoots(svc).firstNotNullOfOrNull { findQuickTileNode(it, candidateLabels) }
+            }
+
+            // ColorOS Control Center places tiles like Hotspot/Location on page 2.
+            if (tile == null) {
+                val bounds = screenBounds(svc)
+                val tileStripY = bounds.height() * 0.35f
+                dispatchSwipe(
+                    svc = svc,
+                    x1 = bounds.width() * 0.85f,
+                    y1 = tileStripY,
+                    x2 = bounds.width() * 0.15f,
+                    y2 = tileStripY,
+                    durationMs = 260L,
+                )
+                delay(500L)
+                tile = systemAndActiveRoots(svc).firstNotNullOfOrNull { findQuickTileNode(it, candidateLabels) }
             }
 
             if (tile == null) {
@@ -302,7 +454,10 @@ class ReetAccessibilityService : AccessibilityService() {
                 )
             }
 
-            val label = (tile.text ?: tile.contentDescription)?.toString()?.trim().orEmpty()
+            val label = sequenceOf(
+                tile.text?.toString(),
+                tile.contentDescription?.toString(),
+            ).mapNotNull { it?.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
             val preState = readQuickTileStateOn(tile)
             if (desiredOn != null && preState == desiredOn) {
                 svc.performGlobalAction(GLOBAL_ACTION_BACK)
@@ -323,9 +478,11 @@ class ReetAccessibilityService : AccessibilityService() {
                 val rect = Rect()
                 tile.getBoundsInScreen(rect)
                 if (!rect.isEmpty) {
-                    val path = Path().apply { moveTo(rect.exactCenterX().coerceAtLeast(1f), rect.exactCenterY().coerceAtLeast(1f)) }
+                    val path = Path().apply {
+                        moveTo(rect.exactCenterX().coerceAtLeast(1f), rect.exactCenterY().coerceAtLeast(1f))
+                    }
                     val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
-                    clicked = svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+                    clicked = dispatchGestureAwaiting(svc, GestureDescription.Builder().addStroke(stroke).build())
                 }
             }
 
@@ -343,17 +500,15 @@ class ReetAccessibilityService : AccessibilityService() {
             }
 
             delay(650L)
-            val afterRoot = svc.rootInActiveWindow
-            val afterTile = afterRoot?.let { findQuickTileNode(it, candidateLabels) }
+            val afterTile = systemAndActiveRoots(svc).firstNotNullOfOrNull { findQuickTileNode(it, candidateLabels) }
             val postState = afterTile?.let(::readQuickTileStateOn)
             val verifiedChanged = when {
                 desiredOn != null && postState != null -> postState == desiredOn
                 desiredOn == null && postState != null && preState != null -> postState != preState
                 else -> false
             }
-            if (verifiedChanged) {
-                svc.performGlobalAction(GLOBAL_ACTION_BACK)
-            }
+            // Always close Quick Settings shade (even on unverified failure so fallback Settings panel isn't covered).
+            svc.performGlobalAction(GLOBAL_ACTION_BACK)
 
             return QuickTileAttempt(
                 serviceEnabled = true,
@@ -372,12 +527,26 @@ class ReetAccessibilityService : AccessibilityService() {
             depth: Int = 0,
         ): AccessibilityNodeInfo? {
             if (depth > 16 || node.isPassword) return null
-            val text = node.text?.toString().orEmpty()
-            val desc = node.contentDescription?.toString().orEmpty()
-            val matched = candidateLabels.any { query ->
-                text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (node.isVisibleToUser && !rect.isEmpty) {
+                val text = node.text?.toString().orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                val stateDesc = node.stateDescription?.toString().orEmpty()
+                val resId = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                val labelMatch = candidateLabels.any { query ->
+                    text.contains(query, ignoreCase = true) ||
+                        desc.contains(query, ignoreCase = true) ||
+                        stateDesc.contains(query, ignoreCase = true)
+                }
+                val viewIdMatch = (node.isClickable || node.parent?.isClickable == true) &&
+                    resId.isNotEmpty() &&
+                    candidateLabels.any { query ->
+                        val token = query.lowercase(Locale.ROOT).replace("-", "").replace(" ", "_")
+                        token.length >= 3 && resId.lowercase(Locale.ROOT).contains(token)
+                    }
+                if (labelMatch || viewIdMatch) return node
             }
-            if (matched) return node
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
                 val found = findQuickTileNode(child, candidateLabels, depth + 1)
@@ -387,27 +556,32 @@ class ReetAccessibilityService : AccessibilityService() {
         }
 
         private fun readQuickTileStateOn(node: AccessibilityNodeInfo): Boolean? {
+            val clickable = findClickableAncestor(node)
             val candidates = listOfNotNull(
                 node.stateDescription?.toString(),
                 node.contentDescription?.toString(),
                 node.text?.toString(),
                 node.parent?.stateDescription?.toString(),
                 node.parent?.contentDescription?.toString(),
+                clickable?.stateDescription?.toString(),
+                clickable?.contentDescription?.toString(),
             )
             for (raw in candidates) {
                 val lower = raw.lowercase(Locale.ROOT)
                 when {
-                    Regex("""\b(?:on|connected|enabled|active)\b""").containsMatchIn(lower) -> return true
-                    Regex("""\b(?:off|disconnected|disabled|inactive)\b""").containsMatchIn(lower) -> return false
+                    Regex("""\b(?:on|connected|enabled|active|unlocked|चालू)\b""").containsMatchIn(lower) -> return true
+                    Regex("""\b(?:off|disconnected|disabled|inactive|बंद)\b""").containsMatchIn(lower) -> return false
                 }
             }
             if (node.isCheckable) return node.isChecked
             val parent = node.parent
             if (parent != null && parent.isCheckable) return parent.isChecked
+            if (clickable != null && clickable.isCheckable) return clickable.isChecked
+            if (node.isSelected || parent?.isSelected == true || clickable?.isSelected == true) return true
             return null
         }
 
-        fun dismissRecentsCard(): String {
+        suspend fun dismissRecentsCard(): String {
             val svc = instance ?: return notEnabledMessage()
             val bounds = screenBounds(svc)
             val cx = bounds.width() * 0.5f
@@ -423,9 +597,10 @@ class ReetAccessibilityService : AccessibilityService() {
         }
 
         /** Attempts to tap the first video card inside YouTube search results when autoplay fallback is used. */
-        fun clickFirstYouTubeResult(): String {
+        suspend fun clickFirstYouTubeResult(): String {
             val svc = instance ?: return notEnabledMessage()
-            val root = svc.rootInActiveWindow ?: return "No active screen."
+            val roots = allWindowRoots(svc, includeIme = false)
+            val root = roots.firstOrNull() ?: return "No active screen."
             val pkg = root.packageName?.toString().orEmpty()
             if (!pkg.contains("youtube", ignoreCase = true)) {
                 return "YouTube is not currently in foreground ($pkg)."
@@ -447,19 +622,75 @@ class ReetAccessibilityService : AccessibilityService() {
             }
         }
 
+        private fun allWindowRoots(
+            svc: ReetAccessibilityService,
+            includeIme: Boolean,
+        ): List<AccessibilityNodeInfo> {
+            val seenIds = mutableSetOf<Int>()
+            val out = mutableListOf<AccessibilityNodeInfo>()
+            svc.rootInActiveWindow?.let { root ->
+                seenIds.add(root.windowId)
+                out.add(root)
+            }
+            val windows = runCatching { svc.windows }.getOrNull().orEmpty()
+                .filter { includeIme || it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                .sortedByDescending { it.isActive }
+            for (win in windows) {
+                val root = win.root ?: continue
+                if (seenIds.add(root.windowId)) {
+                    out.add(root)
+                }
+            }
+            return out
+        }
+
+        private fun systemAndActiveRoots(svc: ReetAccessibilityService): List<AccessibilityNodeInfo> {
+            val seenIds = mutableSetOf<Int>()
+            val out = mutableListOf<AccessibilityNodeInfo>()
+            val windows = runCatching { svc.windows }.getOrNull().orEmpty()
+                .filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                .sortedWith(
+                    compareByDescending<AccessibilityWindowInfo> {
+                        it.type == AccessibilityWindowInfo.TYPE_SYSTEM
+                    }.thenByDescending { it.isActive },
+                )
+            for (win in windows) {
+                val root = win.root ?: continue
+                if (seenIds.add(root.windowId)) out.add(root)
+            }
+            svc.rootInActiveWindow?.let { root ->
+                if (seenIds.add(root.windowId)) out.add(root)
+            }
+            return out
+        }
+
+        private fun collectAllIndexedNodes(
+            roots: List<AccessibilityNodeInfo>,
+            maxItems: Int,
+        ): List<IndexedNode> {
+            val items = mutableListOf<IndexedNode>()
+            for (root in roots) {
+                if (items.size >= maxItems) break
+                collectIndexedNodes(root, items, maxItems, depth = 0)
+            }
+            return items
+        }
+
         private fun triggerSubmit(svc: ReetAccessibilityService, focused: AccessibilityNodeInfo?): Boolean {
             if (focused != null) {
                 val imeEnter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
                 if (focused.performAction(imeEnter)) return true
             }
             val labels = listOf("Send", "Search", "Go", "Done", "Submit")
-            val root = svc.rootInActiveWindow ?: return false
-            for (label in labels) {
-                val match = findMatchingNode(root, label, depth = 0)
-                if (match != null) {
-                    val clickable = findClickableAncestor(match)
-                    if (clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
-                        return true
+            val roots = allWindowRoots(svc, includeIme = false)
+            for (root in roots) {
+                for (label in labels) {
+                    val match = findMatchingNode(root, label, depth = 0)
+                    if (match != null) {
+                        val clickable = findClickableAncestor(match)
+                        if (clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                            return true
+                        }
                     }
                 }
             }
@@ -479,6 +710,7 @@ class ReetAccessibilityService : AccessibilityService() {
             val combined = "$text $desc".trim()
             if (
                 node.isClickable &&
+                node.isVisibleToUser &&
                 !rect.isEmpty &&
                 rect.top >= minTop &&
                 rect.height() >= 110 &&
@@ -503,7 +735,7 @@ class ReetAccessibilityService : AccessibilityService() {
             return if (rect.width() > 0 && rect.height() > 0) rect else Rect(0, 0, 1080, 2400)
         }
 
-        private fun dispatchSwipe(
+        private suspend fun dispatchSwipe(
             svc: ReetAccessibilityService,
             x1: Float,
             y1: Float,
@@ -517,8 +749,33 @@ class ReetAccessibilityService : AccessibilityService() {
             }
             val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            return svc.dispatchGesture(gesture, null, null)
+            return dispatchGestureAwaiting(svc, gesture)
         }
+
+        private suspend fun dispatchGestureAwaiting(
+            svc: ReetAccessibilityService,
+            gesture: GestureDescription,
+            timeoutMs: Long = 2_500L,
+        ): Boolean = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val callback = object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                }
+                val handler = Handler(Looper.getMainLooper())
+                val dispatched = runCatching {
+                    svc.dispatchGesture(gesture, callback, handler)
+                }.getOrDefault(false)
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        } ?: false
 
         private data class IndexedNode(
             val roleTag: String,
@@ -537,7 +794,7 @@ class ReetAccessibilityService : AccessibilityService() {
             if (node.isPassword) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
-                if (!rect.isEmpty) {
+                if (node.isVisibleToUser && !rect.isEmpty) {
                     out.add(
                         IndexedNode(
                             roleTag = "password",
@@ -556,7 +813,7 @@ class ReetAccessibilityService : AccessibilityService() {
             )
                 .mapNotNull { it?.trim() }
                 .firstOrNull { it.isNotEmpty() }
-            if (label != null || node.isEditable || node.isClickable) {
+            if (node.isVisibleToUser && (label != null || node.isEditable || node.isClickable)) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 if (!rect.isEmpty && (label != null || node.isEditable)) {
@@ -589,10 +846,14 @@ class ReetAccessibilityService : AccessibilityService() {
             depth: Int,
         ): AccessibilityNodeInfo? {
             if (depth > 16 || node.isPassword) return null
-            val text = node.text?.toString().orEmpty()
-            val desc = node.contentDescription?.toString().orEmpty()
-            if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
-                return node
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (node.isVisibleToUser && !rect.isEmpty) {
+                val text = node.text?.toString().orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) {
+                    return node
+                }
             }
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
@@ -613,20 +874,50 @@ class ReetAccessibilityService : AccessibilityService() {
             return node
         }
 
-        private fun findScrollableNode(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
-            if (depth > 14) return null
-            if (node.isScrollable) return node
+        private fun findBestVerticalScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+            collectScrollables(root, depth = 0, out = candidates)
+            return candidates.maxByOrNull { it.second }?.first
+        }
+
+        private fun collectScrollables(
+            node: AccessibilityNodeInfo,
+            depth: Int,
+            out: MutableList<Pair<AccessibilityNodeInfo, Int>>,
+        ) {
+            if (depth > 16) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (node.isScrollable && node.isVisibleToUser && !rect.isEmpty) {
+                val actions = node.actionList.orEmpty().map { it.id }.toSet()
+                val supportsVertical = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id in actions ||
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id in actions
+                val supportsHorizontalOnly = !supportsVertical && (
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id in actions ||
+                        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id in actions
+                    )
+                val cls = node.className?.toString().orEmpty()
+                val isHorizontalClass = cls.contains("HorizontalScrollView", ignoreCase = true) ||
+                    cls.contains("ViewPager", ignoreCase = true) ||
+                    cls.contains("TabLayout", ignoreCase = true)
+                if (!supportsHorizontalOnly && !isHorizontalClass) {
+                    var score = rect.height()
+                    if (supportsVertical) score += 2_000
+                    if (rect.height() >= rect.width()) score += 1_000
+                    out.add(node to score)
+                }
+            }
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
-                val found = findScrollableNode(child, depth + 1)
-                if (found != null) return found
+                collectScrollables(child, depth + 1, out)
             }
-            return null
         }
 
         private fun findEditableNode(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
-            if (depth > 14) return null
-            if (node.isEditable) return node
+            if (depth > 14 || node.isPassword) return null
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (node.isEditable && node.isVisibleToUser && !rect.isEmpty) return node
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
                 val found = findEditableNode(child, depth + 1)

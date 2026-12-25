@@ -46,7 +46,7 @@ object MemoryEngine {
     )
 
     private val SECRET_GUARD_REGEX = Regex(
-        """\b(?:password|passcode|pin|otp|cvv|atm\s*pin|secret\s*key)\b""",
+        """\b(?:password|passcode|pin|otp|cvv|atm\s*pin|upi\s*pin|mpin|tpin|secret\s*key|api[\s_-]*key|access[\s_-]*token|private[\s_-]*key|bearer)\b|\b(?:sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{16,})\b|https?://[^/\s:@]+:[^/\s@]+@""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -77,13 +77,15 @@ object MemoryEngine {
             return true
         }
         val lower = item.fact.lowercase(Locale.ROOT)
-        return item.source.equals("preset", ignoreCase = true) && (
-            lower.contains("girlfriend") ||
-                lower.contains("reetly") ||
-                lower.contains("bhartiben") ||
-                lower.contains("27/08/2026") ||
-                lower.contains("16/08/2008")
-            )
+        if (lower.contains("reetly") ||
+            lower.contains("bhartiben") ||
+            lower.contains("27/08/2026") ||
+            lower.contains("16/08/2008")
+        ) {
+            return true
+        }
+        val reetRomantic = (lower.contains("reet") || lower.contains("reetu")) && lower.contains("girlfriend")
+        return reetRomantic || (item.source.equals("preset", ignoreCase = true) && lower.contains("girlfriend"))
     }
 
     fun stableDocId(fact: String): String {
@@ -95,7 +97,7 @@ object MemoryEngine {
 
     fun extractKeywords(text: String): String =
         text.lowercase(Locale.ROOT)
-            .replace(Regex("""[^\p{L}\p{N}/\s]"""), " ")
+            .replace(Regex("""[^\p{L}\p{M}\p{N}/\s]"""), " ")
             .split(Regex("""\s+"""))
             .filter { it.length >= 2 && it !in STOP_WORDS }
             .distinct()
@@ -172,7 +174,7 @@ object MemoryEngine {
         if (memories.isEmpty() || limit <= 0) return emptyList()
         val queryTokens = extractKeywords(query).split(" ").filter { it.isNotBlank() }.toSet()
         return memories
-            .filterNot(::isLegacyRomanceFact)
+            .filterNot { isLegacyRomanceFact(it) || isSensitiveSecret(it.fact) }
             .mapIndexed { idx, entry ->
                 val entryTokens = (entry.keywords + " " + extractKeywords(entry.fact))
                     .split(" ")

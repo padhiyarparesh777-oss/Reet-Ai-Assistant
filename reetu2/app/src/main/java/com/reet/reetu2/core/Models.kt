@@ -290,10 +290,12 @@ data class AppSettings(
     val multiStepAgent: Boolean = true,
     val phoneAgentMaxSteps: Int = 6,
     val floatingPetEnabled: Boolean = false,
-    // Special Features: Reetu Persona & Local Memory
-    val reetPersonaEnabled: Boolean = true,
+    // Legacy fields kept only for unowned Settings UI compilation; neutralized in SettingsRepository.
+    @Deprecated("Removed in Reetu2.0; always false.")
+    val reetPersonaEnabled: Boolean = false,
     val reetuStyle: ReetuStyle = ReetuStyle.WARM,
     val autoSaveMemories: Boolean = true,
+    @Deprecated("Removed in Reetu2.0; legacy romance backfill disabled.")
     val reetBackstorySeeded: Boolean = false,
     val romanceMemoriesCleaned: Boolean = false,
     val providerOrder: List<String> = emptyList(),

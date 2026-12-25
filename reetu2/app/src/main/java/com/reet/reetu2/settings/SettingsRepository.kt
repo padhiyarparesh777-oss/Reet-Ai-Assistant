@@ -100,7 +100,7 @@ class SettingsRepository(context: Context) {
         multiStepAgent = this[Keys.MULTI_STEP_AGENT] ?: true,
         phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
         floatingPetEnabled = this[Keys.FLOATING_PET] ?: false,
-        reetPersonaEnabled = this[Keys.REET_PERSONA] ?: true,
+        reetPersonaEnabled = false,
         reetuStyle = this[Keys.REETU_STYLE].toEnum(ReetuStyle.WARM),
         autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
         reetBackstorySeeded = this[Keys.REET_BACKSTORY_SEEDED] ?: false,
@@ -162,7 +162,7 @@ class SettingsRepository(context: Context) {
         this[Keys.MULTI_STEP_AGENT] = settings.multiStepAgent
         this[Keys.PHONE_AGENT_STEPS] = settings.phoneAgentMaxSteps.coerceIn(1, 12)
         this[Keys.FLOATING_PET] = settings.floatingPetEnabled
-        this[Keys.REET_PERSONA] = settings.reetPersonaEnabled
+        this[Keys.REET_PERSONA] = false
         this[Keys.REETU_STYLE] = settings.reetuStyle.name
         this[Keys.AUTO_SAVE_MEMORIES] = settings.autoSaveMemories
         this[Keys.REET_BACKSTORY_SEEDED] = settings.reetBackstorySeeded

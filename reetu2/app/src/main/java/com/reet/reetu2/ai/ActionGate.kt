@@ -47,8 +47,35 @@ object ActionGate {
     )
 
     private val SECRET_IN_VALUE_REGEX = Regex(
-        """\b(?:password|passcode|otp|cvv|atm\s*pin|pin\s*(?:is|hai|=|:))\b""",
+        """\b(?:password|passcode|otp|cvv|atm\s*pin|upi\s*pin|mpin|tpin|secret[\s_-]*key|api[\s_-]*key|access[\s_-]*token|private[\s_-]*key|bearer|pin\s*(?:is|hai|=|:|number))\b""",
         RegexOption.IGNORE_CASE,
+    )
+
+    private val SENSITIVE_UI_TARGET_REGEX = Regex(
+        """\b(?:send|submit|pay|payment|transfer|delete|remove|uninstall|force\s*stop|confirm|buy|purchase|order|checkout|logout|log\s*out|deactivate|disable)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val URL_SCHEME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:""")
+    private val HTTP_HOST_REGEX = Regex("""^https?://[^\s/]+""", RegexOption.IGNORE_CASE)
+
+    private val APPROVE_WORDS = setOf(
+        "haan", "han", "ha", "haa", "yes", "yep", "yeah", "ok", "okay", "sure",
+        "confirm", "theek", "thik", "chalega", "ji",
+        "हाँ", "हां", "जी", "ठीक",
+    )
+
+    private val REJECT_WORDS = setOf(
+        "nahi", "na", "no", "nope", "cancel", "ruko", "ruk", "mat", "chhodo",
+        "chodo", "rehne", "drop", "stop", "abort", "dont", "नहीं", "मत", "रुको",
+        "कैंसल", "रद्द", "छोड़ो",
+    )
+
+    private val CONFIRM_FILLER_WORDS = setOf(
+        "kar", "karo", "kardo", "do", "de", "dena", "dijiye", "please", "plz",
+        "abhi", "jaldi", "turant", "bhai", "yaar", "hai", "it", "this", "that",
+        "bhej", "bhejo", "laga", "lagao",
+        "करो", "कर", "दो", "दे", "है",
     )
 
     private val APPROVE_SET = setOf(
@@ -62,7 +89,7 @@ object ActionGate {
     private val REJECT_SET = setOf(
         "nahi", "na", "no", "nope", "cancel", "ruko", "ruk", "mat karo", "mat",
         "chhodo", "chodo", "rehne do", "rehndo", "drop", "stop", "abort",
-        "dont", "don't", "nahi cancel", "mat bhejo", "cancel karo",
+        "dont", "nahi cancel", "mat bhejo", "cancel karo",
         "नहीं", "मत करो", "रुको", "कैंसल", "रद्द", "छोड़ो",
     )
 
@@ -74,9 +101,10 @@ object ActionGate {
         val tool = call.tool.trim().lowercase(Locale.ROOT)
         val args = call.args
         val spec = ToolCatalog.find(tool)
+            ?: return GateDecision.Refuse(call, "Unknown tool '$tool' allowed nahi hai.")
 
         // 1. T3 Refuse: disallowed tools, security/root/ADB args, password/OTP handling.
-        if (spec?.riskTier == RiskTier.T3_REFUSE) {
+        if (spec.riskTier == RiskTier.T3_REFUSE) {
             return GateDecision.Refuse(
                 call,
                 "Security restriction: '$tool' allowed nahi hai.",
@@ -95,22 +123,52 @@ object ActionGate {
                 "Password fields me automated typing security ke liye blocked hai.",
             )
         }
-        if (tool == "remember_fact" && SECRET_IN_VALUE_REGEX.containsMatchIn(args["fact"].orEmpty())) {
+        val secretPayload = when (tool) {
+            "remember_fact" -> listOfNotNull(args["fact"], args["text"], args["memory"]).joinToString(" ")
+            "save_note" -> listOfNotNull(args["title"], args["content"], args["text"], args["note"]).joinToString(" ")
+            else -> ""
+        }
+        if (secretPayload.isNotBlank() && (
+                MemoryEngine.isSensitiveSecret(secretPayload) ||
+                    SECRET_IN_VALUE_REGEX.containsMatchIn(secretPayload)
+                )
+        ) {
             return GateDecision.Refuse(
                 call,
-                "Passwords, PIN, aur OTP memory me save nahi kar sakti.",
+                "Passwords, PIN, aur OTP memory ya notes me save nahi kar sakti.",
             )
         }
         if (tool == "open_url") {
-            val rawUrl = (args["url"] ?: args["query"]).orEmpty().trim().lowercase(Locale.ROOT)
-            if (rawUrl.startsWith("javascript:") || rawUrl.startsWith("file://")) {
+            val rawUrl = (args["url"] ?: args["query"]).orEmpty().trim()
+            val lowerUrl = rawUrl.lowercase(Locale.ROOT)
+            if (rawUrl.any { it.isISOControl() }) {
+                return GateDecision.Refuse(call, "Unsafe URL allowed nahi hai.")
+            }
+            val scheme = URL_SCHEME_REGEX.find(rawUrl)?.value?.lowercase(Locale.ROOT)
+            if (scheme != null && scheme != "http:" && scheme != "https:") {
                 return GateDecision.Refuse(call, "Unsafe URL scheme allowed nahi hai.")
+            }
+            if ((scheme == "http:" || scheme == "https:") && !HTTP_HOST_REGEX.containsMatchIn(rawUrl)) {
+                return GateDecision.Refuse(call, "Valid http/https URL chahiye.")
+            }
+            if (lowerUrl.startsWith("//") || rawUrl.startsWith("/") || rawUrl.contains("\\")) {
+                return GateDecision.Refuse(call, "Unsafe URL allowed nahi hai.")
             }
         }
 
-        // 2. T2 Require Confirmation: direct calls, sends, mass wipes.
+        val sensitiveUiTarget = when (tool) {
+            "tap_text", "tap_node" -> listOfNotNull(
+                args["text"], args["label"], args["target"], args["description"], args["content"],
+            ).joinToString(" ")
+            else -> ""
+        }
+        val sensitiveUiTap = tool in setOf("tap_text", "tap_node") &&
+            SENSITIVE_UI_TARGET_REGEX.containsMatchIn(sensitiveUiTarget)
+
+        // 2. T2 Require Confirmation: direct calls, sends, mass wipes, sensitive UI taps.
         val requiresConfirm = when {
-            spec?.riskTier == RiskTier.T2_CONFIRM -> true
+            spec.riskTier == RiskTier.T2_CONFIRM -> true
+            sensitiveUiTap -> true
             tool == "type_text" && args["submit"]?.equals("true", ignoreCase = true) == true -> true
             tool == "forget_fact" && args["all"]?.equals("true", ignoreCase = true) == true -> true
             tool == "delete_note" && args["all"]?.equals("true", ignoreCase = true) == true -> true
@@ -128,17 +186,20 @@ object ActionGate {
         }
 
         // 3. T0 / T1 Allow.
-        val tier = spec?.riskTier ?: RiskTier.T1_AUTO_SAFE
-        return GateDecision.Allow(tier, call)
+        return GateDecision.Allow(spec.riskTier, call)
     }
 
     fun isExpired(pending: PendingConfirmation, nowMs: Long = System.currentTimeMillis()): Boolean =
         nowMs > pending.expiresAtMs
 
+    fun confirmationPrompt(call: PhoneActionCall): Pair<String, String> =
+        buildConfirmPrompt(call.tool.trim().lowercase(Locale.ROOT), call.args)
+
     fun classifyConfirmation(userInput: String): ConfirmIntent {
         val cleaned = userInput.trim()
             .lowercase(Locale.ROOT)
-            .replace(Regex("""[.,!?;:'"()]+"""), " ")
+            .replace(Regex("""['’]"""), "")
+            .replace(Regex("""[.,!?;:"()\-]+"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (cleaned.isEmpty()) return ConfirmIntent.UNRELATED
@@ -146,14 +207,17 @@ object ActionGate {
         if (cleaned in REJECT_SET) return ConfirmIntent.REJECT
         if (cleaned in APPROVE_SET) return ConfirmIntent.APPROVE
 
-        val words = cleaned.split(" ")
-        if (words.size <= 4) {
-            if (words.any { it in setOf("nahi", "no", "cancel", "ruko", "mat", "नहीं", "रुको") }) {
-                return ConfirmIntent.REJECT
-            }
-            if (words.any { it in setOf("haan", "han", "yes", "ok", "okay", "हाँ", "हां") }) {
-                return ConfirmIntent.APPROVE
-            }
+        val words = cleaned.split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 5) return ConfirmIntent.UNRELATED
+        val hasReject = words.any { it in REJECT_WORDS }
+        val hasApprove = words.any { it in APPROVE_WORDS }
+        if (hasReject) {
+            val allKnown = words.all { it in REJECT_WORDS || it in APPROVE_WORDS || it in CONFIRM_FILLER_WORDS }
+            return if (allKnown) ConfirmIntent.REJECT else ConfirmIntent.UNRELATED
+        }
+        if (hasApprove) {
+            val allKnown = words.all { it in APPROVE_WORDS || it in CONFIRM_FILLER_WORDS }
+            return if (allKnown) ConfirmIntent.APPROVE else ConfirmIntent.UNRELATED
         }
         return ConfirmIntent.UNRELATED
     }
@@ -161,8 +225,11 @@ object ActionGate {
     private fun buildConfirmPrompt(tool: String, args: Map<String, String>): Pair<String, String> =
         when (tool) {
             "call_number" -> {
-                val target = (args["name"] ?: args["phone"]).orEmpty().trim().ifBlank { "is number" }
-                "$target ko call karun?" to "Direct phone call: $target"
+                val name = args["name"].orEmpty().trim()
+                val phone = args["phone"].orEmpty().trim()
+                val target = name.ifBlank { phone }.ifBlank { "is number" }
+                val detailTarget = if (name.isNotBlank() && phone.isNotBlank()) "$name ($phone)" else target
+                "$target ko call karun?" to "Direct phone call: $detailTarget"
             }
             "press_send" -> "Send button dabaaun?" to "Submit / tap Send on active screen"
             "type_text" -> {
@@ -171,6 +238,11 @@ object ActionGate {
             }
             "forget_fact" -> "Saari saved memories delete kar doon?" to "Clear all local memories"
             "delete_note" -> "Saare saved notes delete kar doon?" to "Clear all local notes"
+            "tap_text", "tap_node" -> {
+                val target = (args["text"] ?: args["label"] ?: args["target"]).orEmpty().trim()
+                val label = target.ifBlank { "sensitive button" }
+                "$label tap karun?" to "Sensitive UI tap: $label"
+            }
             else -> "${ToolCatalog.titleFor(tool)} chalau?" to tool
         }
 }

@@ -298,21 +298,21 @@ class ReetUnitTests {
         assertEquals("set_dnd", dndCmd?.tool)
         assertEquals("true", dndCmd?.args?.get("enabled"))
 
-        val rawReply = "Haan jaan, abhi play kar rahi hoon! " +
+        val rawReply = "Theek hai, abhi play kar rahi hoon! " +
             "[[REET_ACTION: {\"tool\": \"play_youtube\", \"args\": {\"query\": \"Raataan Lambiyan\", \"auto\": true}}]]" +
             "\n[[REET_MEMORY: User loves listening to Raataan Lambiyan.]]"
         val (noMem, memFacts) = MemoryEngine.extractAiMemoryTags(rawReply)
         assertEquals(listOf("User loves listening to Raataan Lambiyan."), memFacts)
         val (cleanVisible, actions) = PhoneActionProtocol.extractActionTags(noMem)
-        assertEquals("Haan jaan, abhi play kar rahi hoon!", cleanVisible)
+        assertEquals("Theek hai, abhi play kar rahi hoon!", cleanVisible)
         assertEquals(1, actions.size)
         assertEquals("play_youtube", actions[0].tool)
         assertEquals("Raataan Lambiyan", actions[0].args["query"])
 
         // Ensure single-bracket, bare [REET MEMORY], and partial tags never leak into visible chat.
-        val noisyReply = "Main yahi hoon jaan! [REET_ACTION: {\"tool\": \"device_status\"}]\n" +
+        val noisyReply = "Main yahi hoon! [REET_ACTION: {\"tool\": \"device_status\"}]\n" +
             "[REET MEMORY: User called her Reetu]\n[REET MEMORY]"
-        assertEquals("Main yahi hoon jaan!", PhoneActionProtocol.stripControlTagsForDisplay(noisyReply))
+        assertEquals("Main yahi hoon!", PhoneActionProtocol.stripControlTagsForDisplay(noisyReply))
         assertEquals(1, PhoneActionProtocol.extractActionTags(noisyReply).second.size)
 
         assertEquals(
@@ -320,8 +320,8 @@ class ReetUnitTests {
             PhoneActionProtocol.stripControlTagsForDisplay("Opening now...\n[[REET_ACTION: {\"tool\":"),
         )
         assertEquals(
-            "Hello jaan",
-            PhoneActionProtocol.stripControlTagsForDisplay("Hello jaan\n[REET MEMORY: "),
+            "Hello",
+            PhoneActionProtocol.stripControlTagsForDisplay("Hello\n[REET MEMORY: "),
         )
     }
 
@@ -361,9 +361,9 @@ class ReetUnitTests {
     @Test
     fun neuralTtsUtilsCleansTextAndParsesGradioAudioUrl() {
         val cleaned = NeuralTtsUtils.prepareSpeechText(
-            "Haan **jaan**, [link](https://example.com)!\n\n**Phone Actions**\n- ✓ `open_app`: Opened\n\n_Saved to memory: X_",
+            "Theek hai **User**, [link](https://example.com)!\n\n**Phone Actions**\n- ✓ `open_app`: Opened\n\n_Saved to memory: X_",
         )
-        assertEquals("Haan jaan, link!", cleaned)
+        assertEquals("Theek hai User, link!", cleaned)
 
         val sse = """event: complete
 data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=/tmp/test.mp3", "size": null}]"""

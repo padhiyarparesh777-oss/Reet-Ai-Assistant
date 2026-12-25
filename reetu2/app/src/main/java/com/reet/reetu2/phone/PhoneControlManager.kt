@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Resources
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.LocationManager
@@ -16,6 +17,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
@@ -25,6 +27,9 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.MemoryEngine
 import com.reet.reetu2.ai.PhoneActionCall
@@ -63,9 +68,14 @@ private data class ToolOutcome(
     val missingPermission: String? = null,
 )
 
+private class BackgroundLaunchBlockedException : RuntimeException()
+
 /**
  * Executes phone automation, system settings, contacts, notes, reminders,
  * local memory, and guided Quick Settings flows via sanctioned Android APIs.
+ *
+ * Heavy blocking work (PackageManager, Contacts, StatFs, Settings, SQLite, network)
+ * runs on [Dispatchers.IO], while Activity launches and Clipboard access stay on the caller (Main).
  */
 object PhoneControlManager {
 
@@ -150,16 +160,101 @@ object PhoneControlManager {
         "telegram" to "org.telegram.messenger",
     )
 
+    private val DIRECT_PHONE_REGEX = Regex("""^\+?[0-9*#]{5,16}$""")
+    private val URL_SCHEME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:""")
+    private val HTTP_HOST_REGEX = Regex("""^https?://[^\s/]+""", RegexOption.IGNORE_CASE)
+
+    data class PreflightResult(
+        val call: PhoneActionCall,
+        val error: PhoneExecutionResult? = null,
+    )
+
+    internal fun isDirectPhoneNumber(raw: String): Boolean {
+        val cleaned = raw.trim().replace(Regex("""[\s()-]"""), "")
+        return cleaned.isNotEmpty() && DIRECT_PHONE_REGEX.matches(cleaned)
+    }
+
+    internal fun normalizeWhatsAppNumber(raw: String): String {
+        var digits = raw.replace(Regex("""[^0-9]"""), "")
+        if (digits.startsWith("00") && digits.length > 10) {
+            digits = digits.substring(2)
+        }
+        return when {
+            digits.length == 10 && digits.first() in '6'..'9' -> "91$digits"
+            digits.length == 11 && digits.startsWith("0") -> "91${digits.substring(1)}"
+            digits.length == 12 && digits.startsWith("91") -> digits
+            else -> digits
+        }
+    }
+
+    internal fun validateOpenUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return null
+        val lower = trimmed.lowercase(Locale.ROOT)
+        val scheme = URL_SCHEME_REGEX.find(trimmed)?.value?.dropLast(1)?.lowercase(Locale.ROOT)
+        if (scheme != null && scheme != "http" && scheme != "https") return null
+        if ((scheme == "http" || scheme == "https") && !HTTP_HOST_REGEX.containsMatchIn(trimmed)) return null
+        if (lower.startsWith("//") || trimmed.startsWith("/") || trimmed.contains('\\')) return null
+        return when {
+            scheme == "http" || scheme == "https" -> trimmed
+            !trimmed.contains(' ') && trimmed.contains('.') -> "https://$trimmed"
+            else -> "https://www.google.com/search?q=" + URLEncoder.encode(trimmed, "UTF-8")
+        }
+    }
+
+    /**
+     * Resolves contact targets BEFORE T2 confirmation so ambiguous/unknown contacts fail
+     * early instead of after the user already approved a call/message.
+     */
+    suspend fun preflightTarget(
+        context: Context,
+        call: PhoneActionCall,
+        settings: AppSettings,
+    ): PreflightResult {
+        val tool = call.tool.trim().lowercase(Locale.ROOT)
+        if (tool !in setOf("call_number", "dial_number", "compose_sms", "open_whatsapp")) {
+            return PreflightResult(call)
+        }
+        val rawPhone = call.args["phone"].orEmpty().trim()
+        val rawName = call.args["name"].orEmpty().trim()
+        if (isDirectPhoneNumber(rawPhone)) return PreflightResult(call)
+
+        val resolved = withContext(Dispatchers.IO) {
+            resolvePhoneTarget(context, rawPhone, rawName)
+        }
+        if (resolved.error != null) {
+            return PreflightResult(
+                call = call,
+                error = PhoneExecutionResult(
+                    tool = tool,
+                    ok = false,
+                    message = resolved.error.message,
+                    title = ToolCatalog.titleFor(tool),
+                    guided = resolved.error.guided,
+                    missingPermission = resolved.error.missingPermission,
+                ),
+            )
+        }
+        val digits = resolved.digits ?: return PreflightResult(call)
+        val patchedArgs = call.args.toMutableMap().apply {
+            put("phone", digits)
+            resolved.displayLabel?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+        }
+        return PreflightResult(call.copy(args = patchedArgs))
+    }
+
     suspend fun executeDetailed(
         context: Context,
         call: PhoneActionCall,
         settings: AppSettings,
-    ): PhoneExecutionResult = execute(context, call, settings)
+        isFollowUpStep: Boolean = false,
+    ): PhoneExecutionResult = execute(context, call, settings, isFollowUpStep)
 
     suspend fun execute(
         context: Context,
         call: PhoneActionCall,
         settings: AppSettings,
+        isFollowUpStep: Boolean = false,
     ): PhoneExecutionResult {
         val tool = call.tool.trim().lowercase(Locale.ROOT)
         if (!settings.phoneControlEnabled) {
@@ -172,7 +267,7 @@ object PhoneControlManager {
         }
 
         val args = call.args
-        val outcome = runCatching {
+        val outcome = try {
             when (tool) {
                 "wait" -> {
                     val ms = (args["ms"]?.toLongOrNull() ?: 700L).coerceIn(100L, 5000L)
@@ -180,24 +275,50 @@ object PhoneControlManager {
                     ToolOutcome(true, "Waited ${ms}ms.")
                 }
                 "done" -> ToolOutcome(true, args["summary"].orEmpty().ifBlank { "Done." })
-                "open_app" -> openApp(context, args["app"] ?: args["name"].orEmpty())
-                "close_app" -> closeApp(context, args["app"] ?: args["name"].orEmpty())
-                "list_apps" -> listInstalledApps(context, args["filter"].orEmpty())
+                "open_app" -> openApp(context, args["app"] ?: args["name"].orEmpty(), isFollowUpStep)
+                "close_app" -> closeApp(context, args["app"] ?: args["name"].orEmpty(), isFollowUpStep)
+                "list_apps" -> withContext(Dispatchers.IO) {
+                    listInstalledApps(context, args["filter"].orEmpty())
+                }
                 "play_youtube" -> playYouTubeDirect(
                     context = context,
                     query = args["query"] ?: args["song"].orEmpty(),
                     autoTapWithAccessibility = settings.youtubeAutoPlay,
+                    isFollowUpStep = isFollowUpStep,
                 )
-                "play_spotify" -> openSpotifySearch(context, args["query"].orEmpty())
-                "read_screen" -> wrapAccessibilityRead(ReetAccessibilityService.readCurrentScreen())
-                "tap_text" -> wrapAccessibilityTap(ReetAccessibilityService.clickByText(args["text"] ?: args["label"].orEmpty()))
-                "tap_node" -> wrapAccessibilityTap(ReetAccessibilityService.tapNodeByIndex(args["index"]?.toIntOrNull() ?: -1))
-                "tap_xy" -> wrapAccessibilityTap(
-                    ReetAccessibilityService.tapCoordinates(
-                        args["x"]?.toFloatOrNull() ?: 540f,
-                        args["y"]?.toFloatOrNull() ?: 960f,
-                    ),
-                )
+                "play_spotify" -> openSpotifySearch(context, args["query"].orEmpty(), isFollowUpStep)
+                "read_screen" -> {
+                    val msg = withContext(Dispatchers.IO) { ReetAccessibilityService.readCurrentScreen() }
+                    wrapAccessibilityRead(msg)
+                }
+                "tap_text" -> {
+                    val longPress = args["long_press"]?.equals("true", ignoreCase = true) == true
+                    wrapAccessibilityTap(
+                        ReetAccessibilityService.clickByText(
+                            labelQuery = args["text"] ?: args["label"].orEmpty(),
+                            longPress = longPress,
+                        ),
+                    )
+                }
+                "tap_node" -> {
+                    val longPress = args["long_press"]?.equals("true", ignoreCase = true) == true
+                    wrapAccessibilityTap(
+                        ReetAccessibilityService.tapNodeByIndex(
+                            index = args["index"]?.toIntOrNull() ?: -1,
+                            longPress = longPress,
+                        ),
+                    )
+                }
+                "tap_xy" -> {
+                    val longPress = args["long_press"]?.equals("true", ignoreCase = true) == true
+                    wrapAccessibilityTap(
+                        ReetAccessibilityService.tapCoordinates(
+                            x = args["x"]?.toFloatOrNull() ?: 540f,
+                            y = args["y"]?.toFloatOrNull() ?: 960f,
+                            longPress = longPress,
+                        ),
+                    )
+                }
                 "tap_region" -> wrapAccessibilityTap(ReetAccessibilityService.tapRegion(args["region"].orEmpty()))
                 "swipe" -> {
                     val dir = args["direction"].orEmpty()
@@ -225,6 +346,7 @@ object PhoneControlManager {
                     val msg = ReetAccessibilityService.typeIntoActiveField(
                         text = args["text"].orEmpty(),
                         submitAfter = args["submit"]?.equals("true", ignoreCase = true) == true,
+                        append = args["append"]?.equals("true", ignoreCase = true) == true,
                     )
                     ToolOutcome(
                         msg.startsWith("Typed text"),
@@ -285,28 +407,53 @@ object PhoneControlManager {
                     context = context,
                     setting = args["setting"].orEmpty(),
                     enabledArg = args["enabled"] ?: "toggle",
+                    isFollowUpStep = isFollowUpStep,
                 )
                 "media_control" -> controlMedia(context, args["command"] ?: "play_pause")
-                "open_settings" -> openSettingsPanel(context, args["panel"] ?: "settings")
-                "set_alarm" -> setAlarm(
-                    context = context,
-                    hour = args["hour"]?.toIntOrNull() ?: 7,
-                    minutes = args["minute"]?.toIntOrNull() ?: 0,
-                    message = args["message"].orEmpty(),
-                )
-                "set_timer" -> setTimer(
-                    context = context,
-                    seconds = args["seconds"]?.toIntOrNull() ?: 60,
-                    message = args["message"].orEmpty(),
-                )
-                "create_calendar_event" -> createCalendarEvent(
-                    context = context,
-                    title = args["title"].orEmpty(),
-                    hour = args["hour"]?.toIntOrNull() ?: 10,
-                    minutes = args["minute"]?.toIntOrNull() ?: 0,
-                    daysFromToday = args["days_from_today"]?.toIntOrNull() ?: 0,
-                    description = args["description"].orEmpty(),
-                )
+                "open_settings" -> openSettingsPanel(context, args["panel"] ?: "settings", isFollowUpStep)
+                "set_alarm" -> {
+                    val hour = args["hour"]?.toIntOrNull()
+                    if (hour == null || hour !in 0..23) {
+                        ToolOutcome(false, "Alarm ka time batao (jaise '7 baje ka alarm lagao').")
+                    } else {
+                        setAlarm(
+                            context = context,
+                            hour = hour,
+                            minutes = args["minute"]?.toIntOrNull() ?: 0,
+                            message = args["message"].orEmpty(),
+                            isFollowUpStep = isFollowUpStep,
+                        )
+                    }
+                }
+                "set_timer" -> {
+                    val seconds = args["seconds"]?.toIntOrNull()
+                    if (seconds == null || seconds <= 0) {
+                        ToolOutcome(false, "Timer ka duration batao (jaise '10 minute ka timer lagao').")
+                    } else {
+                        setTimer(
+                            context = context,
+                            seconds = seconds,
+                            message = args["message"].orEmpty(),
+                            isFollowUpStep = isFollowUpStep,
+                        )
+                    }
+                }
+                "create_calendar_event" -> {
+                    val hour = args["hour"]?.toIntOrNull()
+                    if (hour == null || hour !in 0..23) {
+                        ToolOutcome(false, "Calendar event ka time batao (hour/minute).")
+                    } else {
+                        createCalendarEvent(
+                            context = context,
+                            title = args["title"].orEmpty(),
+                            hour = hour,
+                            minutes = args["minute"]?.toIntOrNull() ?: 0,
+                            daysFromToday = args["days_from_today"]?.toIntOrNull() ?: 0,
+                            description = args["description"].orEmpty(),
+                            isFollowUpStep = isFollowUpStep,
+                        )
+                    }
+                }
                 "set_reminder" -> setReminder(
                     context = context,
                     title = args["title"] ?: args["message"] ?: args["text"].orEmpty(),
@@ -316,52 +463,79 @@ object PhoneControlManager {
                     minute = args["minute"]?.toIntOrNull(),
                     timeMillis = args["time_millis"]?.toLongOrNull(),
                 )
-                "dial_number" -> openDialer(context, args["phone"].orEmpty(), args["name"].orEmpty())
-                "call_number" -> callNumber(context, args["phone"].orEmpty(), args["name"].orEmpty())
+                "dial_number" -> openDialer(context, args["phone"].orEmpty(), args["name"].orEmpty(), isFollowUpStep)
+                "call_number" -> callNumber(context, args["phone"].orEmpty(), args["name"].orEmpty(), isFollowUpStep)
                 "compose_sms" -> composeSms(
                     context = context,
                     phoneNumber = args["phone"].orEmpty(),
                     contactName = args["name"].orEmpty(),
                     message = args["message"].orEmpty(),
+                    isFollowUpStep = isFollowUpStep,
                 )
                 "open_whatsapp" -> openWhatsAppChat(
                     context = context,
                     phoneNumber = args["phone"].orEmpty(),
                     contactName = args["name"].orEmpty(),
                     message = args["message"].orEmpty(),
+                    isFollowUpStep = isFollowUpStep,
                 )
-                "find_contact" -> findContact(context, args["name"].orEmpty())
+                "find_contact" -> withContext(Dispatchers.IO) {
+                    findContact(context, args["name"].orEmpty())
+                }
                 "read_clipboard" -> readClipboard(context)
-                "device_status" -> getDeviceStatus(context)
-                "get_battery" -> getBatteryInfo(context)
-                "open_url" -> openUrlOrSearch(context, args["url"] ?: args["query"].orEmpty())
-                "remember_fact" -> rememberFact(
-                    context = context,
-                    fact = args["fact"] ?: args["text"] ?: args["memory"].orEmpty(),
-                    category = args["category"].orEmpty(),
-                )
-                "forget_fact" -> forgetFact(
-                    context = context,
-                    query = args["query"] ?: args["fact"].orEmpty(),
-                    id = args["id"]?.toLongOrNull(),
-                    all = args["all"]?.equals("true", ignoreCase = true) == true,
-                )
-                "list_memories" -> listMemories(context, args["query"].orEmpty())
-                "save_note" -> saveNote(
-                    context = context,
-                    title = args["title"].orEmpty(),
-                    content = args["content"] ?: args["text"] ?: args["note"].orEmpty(),
-                )
-                "list_notes" -> listNotes(context, args["query"].orEmpty())
-                "delete_note" -> deleteNote(
-                    context = context,
-                    id = args["id"]?.toLongOrNull(),
-                    query = args["query"].orEmpty(),
-                    all = args["all"]?.equals("true", ignoreCase = true) == true,
-                )
+                "device_status" -> withContext(Dispatchers.IO) {
+                    getDeviceStatus(context)
+                }
+                "get_battery" -> withContext(Dispatchers.IO) {
+                    getBatteryInfo(context)
+                }
+                "open_url" -> openUrlOrSearch(context, args["url"] ?: args["query"].orEmpty(), isFollowUpStep)
+                "remember_fact" -> withContext(Dispatchers.IO) {
+                    rememberFact(
+                        context = context,
+                        fact = args["fact"] ?: args["text"] ?: args["memory"].orEmpty(),
+                        category = args["category"].orEmpty(),
+                    )
+                }
+                "forget_fact" -> withContext(Dispatchers.IO) {
+                    forgetFact(
+                        context = context,
+                        query = args["query"] ?: args["fact"].orEmpty(),
+                        id = args["id"]?.toLongOrNull(),
+                        all = args["all"]?.equals("true", ignoreCase = true) == true,
+                    )
+                }
+                "list_memories" -> withContext(Dispatchers.IO) {
+                    listMemories(context, args["query"].orEmpty())
+                }
+                "save_note" -> withContext(Dispatchers.IO) {
+                    saveNote(
+                        context = context,
+                        title = args["title"].orEmpty(),
+                        content = args["content"] ?: args["text"] ?: args["note"].orEmpty(),
+                    )
+                }
+                "list_notes" -> withContext(Dispatchers.IO) {
+                    listNotes(context, args["query"].orEmpty())
+                }
+                "delete_note" -> withContext(Dispatchers.IO) {
+                    deleteNote(
+                        context = context,
+                        id = args["id"]?.toLongOrNull(),
+                        query = args["query"].orEmpty(),
+                        all = args["all"]?.equals("true", ignoreCase = true) == true,
+                    )
+                }
                 else -> ToolOutcome(false, "Unknown phone action '$tool'.")
             }
-        }.getOrElse { error ->
+        } catch (_: BackgroundLaunchBlockedException) {
+            ToolOutcome(
+                ok = false,
+                message = "Reetu background me hai — Android 14+ direct screen/app launch block karta hai. Accessibility Service ON karo ya Reetu app khol kar try karo.",
+                guided = true,
+                missingPermission = "ACCESSIBILITY",
+            )
+        } catch (error: Throwable) {
             ToolOutcome(false, "Action '$tool' fail hua: ${error.message ?: "unknown error"}.")
         }
 
@@ -381,31 +555,38 @@ object PhoneControlManager {
         else ToolOutcome(false, msg, missingPermission = missingAccessibilityIfNeeded(msg))
 
     private fun wrapAccessibilityTap(msg: String): ToolOutcome =
-        if (msg.startsWith("Touched")) ToolOutcome(true, msg)
+        if (msg.startsWith("Touched") || msg.startsWith("Long-pressed")) ToolOutcome(true, msg)
         else ToolOutcome(false, msg, missingPermission = missingAccessibilityIfNeeded(msg))
 
     private fun missingAccessibilityIfNeeded(msg: String): String? =
         if (msg.startsWith("Accessibility Service is OFF")) "ACCESSIBILITY" else null
 
-    private fun openApp(context: Context, appName: String): ToolOutcome {
+    private suspend fun openApp(
+        context: Context,
+        appName: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
         val rawKey = appName.trim().lowercase(Locale.ROOT)
         if (rawKey.isEmpty()) return ToolOutcome(false, "Kaunsa app kholna hai, naam batao.")
         val key = APP_ALIASES.entries.firstOrNull { rawKey == it.key || rawKey.contains(it.key) }?.value ?: rawKey
         return when {
             key == "settings" || key.contains("phone setting") -> {
-                startSafeActivity(context, Intent(Settings.ACTION_SETTINGS))
+                startSafeActivity(context, Intent(Settings.ACTION_SETTINGS), isFollowUpStep)
                 ToolOutcome(true, "Settings khol diya.")
             }
             key.contains("camera") -> {
-                startSafeActivity(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+                startSafeActivity(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), isFollowUpStep)
                 ToolOutcome(true, "Camera khol diya.")
             }
             else -> {
-                val (label, targetPkg) = resolvePackageForName(context, key)
+                val (label, targetPkg, launch) = withContext(Dispatchers.IO) {
+                    val (resolvedLabel, pkg) = resolvePackageForName(context, key)
+                    val launchIntent = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }
+                    Triple(resolvedLabel, pkg, launchIntent)
+                }
                 if (targetPkg != null) {
-                    val launch = context.packageManager.getLaunchIntentForPackage(targetPkg)
                     if (launch != null) {
-                        startSafeActivity(context, launch)
+                        startSafeActivity(context, launch, isFollowUpStep)
                         ToolOutcome(true, "${label.ifBlank { appName }} khol diya.")
                     } else {
                         ToolOutcome(false, "'$appName' directly launch nahi ho sakta.")
@@ -417,23 +598,58 @@ object PhoneControlManager {
         }
     }
 
-    private suspend fun closeApp(context: Context, appName: String): ToolOutcome {
+    private suspend fun closeApp(
+        context: Context,
+        appName: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
         val target = appName.trim()
         val isCurrent = target.isBlank() ||
             target.lowercase(Locale.ROOT) in setOf("app", "current", "current app", "this", "screen", "ye app")
 
         if (!isCurrent) {
-            val (label, pkg) = resolvePackageForName(context, target.lowercase(Locale.ROOT))
-            if (pkg != null && pkg != context.packageName) {
+            val (label, pkg, installed) = withContext(Dispatchers.IO) {
+                val (resolvedLabel, resolvedPkg) = resolvePackageForName(context, target.lowercase(Locale.ROOT))
+                val isInstalled = resolvedPkg != null && runCatching {
+                    context.packageManager.getApplicationInfo(resolvedPkg, 0)
+                }.isSuccess
+                Triple(resolvedLabel, resolvedPkg, isInstalled)
+            }
+            if (installed && pkg != null && pkg != context.packageName) {
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                 @Suppress("DEPRECATION")
                 am.killBackgroundProcesses(pkg)
+                // Android 14+ restricts killing other apps' background processes; report honestly
+                // and open the sanctioned App Info screen where the user can tap Force stop.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val infoIntent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$pkg"),
+                    )
+                    val opened = runCatching {
+                        startSafeActivity(context, infoIntent, isFollowUpStep)
+                        true
+                    }.getOrDefault(false)
+                    return if (opened) {
+                        ToolOutcome(
+                            ok = false,
+                            message = "Android 14+ '$label' ko background se force-close nahi karne deta — App Info khol diya, wahan Force stop tap karo.",
+                            guided = true,
+                        )
+                    } else {
+                        ToolOutcome(
+                            ok = false,
+                            message = "Android 14+ '$label' ko background se force-close nahi karne deta (App Info open nahi ho paya).",
+                            guided = true,
+                        )
+                    }
+                }
                 if (ReetAccessibilityService.isEnabled()) {
                     ReetAccessibilityService.performGlobal("home")
                 }
                 return ToolOutcome(
                     ok = true,
-                    message = "${label.ifBlank { target }} ko background close request bheja aur home pe aa gayi (Android force-stop allow nahi karta).",
+                    message = "${label.ifBlank { target }} ko background close request bheja aur home pe aa gayi.",
                     guided = true,
                 )
             }
@@ -453,13 +669,22 @@ object PhoneControlManager {
         delay(250L)
         ReetAccessibilityService.performGlobal("home")
         val ok = dismissed.startsWith("Dismissed")
-        return ToolOutcome(ok, if (ok) "Current app Recents se hata diya." else dismissed)
+        return if (ok) {
+            ToolOutcome(
+                ok = true,
+                message = "Current app ke liye Recents dismiss gesture bheja aur home pe aa gaye — ColorOS pe padlock-locked app ho to recents me rah sakta hai.",
+                guided = true,
+            )
+        } else {
+            ToolOutcome(ok = false, message = dismissed)
+        }
     }
 
     private suspend fun playYouTubeDirect(
         context: Context,
         query: String,
         autoTapWithAccessibility: Boolean,
+        isFollowUpStep: Boolean,
     ): ToolOutcome {
         val clean = query.trim()
         if (clean.isEmpty()) return ToolOutcome(false, "YouTube pe kya play karna hai, naam batao.")
@@ -470,12 +695,16 @@ object PhoneControlManager {
             val intent = Intent(Intent.ACTION_VIEW, watchUri).apply {
                 setPackage("com.google.android.youtube")
             }
-            val openedInApp = runCatching {
-                startSafeActivity(context, intent)
+            val openedInApp = try {
+                startSafeActivity(context, intent, isFollowUpStep)
                 true
-            }.getOrDefault(false)
+            } catch (b: BackgroundLaunchBlockedException) {
+                throw b
+            } catch (_: Exception) {
+                false
+            }
             if (!openedInApp) {
-                startSafeActivity(context, Intent(Intent.ACTION_VIEW, watchUri))
+                startSafeActivity(context, Intent(Intent.ACTION_VIEW, watchUri), isFollowUpStep)
             }
             return ToolOutcome(true, "YouTube pe '$clean' play kar diya.")
         }
@@ -483,7 +712,7 @@ object PhoneControlManager {
         val searchUri = Uri.parse(
             "https://www.youtube.com/results?search_query=" + URLEncoder.encode(clean, "UTF-8"),
         )
-        startSafeActivity(context, Intent(Intent.ACTION_VIEW, searchUri))
+        startSafeActivity(context, Intent(Intent.ACTION_VIEW, searchUri), isFollowUpStep)
         if (autoTapWithAccessibility && ReetAccessibilityService.isEnabled()) {
             delay(1700L)
             val tapOutcome = ReetAccessibilityService.clickFirstYouTubeResult()
@@ -497,16 +726,22 @@ object PhoneControlManager {
         return ToolOutcome(true, "YouTube search '$clean' ke liye khol diya.", guided = true)
     }
 
-    private fun openSpotifySearch(context: Context, query: String): ToolOutcome {
+    private fun openSpotifySearch(
+        context: Context,
+        query: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
         val clean = query.trim()
         if (clean.isEmpty()) return ToolOutcome(false, "Spotify pe kya chalana hai, naam batao.")
         val spIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(clean)))
         return try {
-            startSafeActivity(context, spIntent)
+            startSafeActivity(context, spIntent, isFollowUpStep)
             ToolOutcome(true, "Spotify '$clean' ke liye khol diya.", guided = true)
+        } catch (b: BackgroundLaunchBlockedException) {
+            throw b
         } catch (_: Exception) {
             val webUrl = "https://open.spotify.com/search/" + Uri.encode(clean)
-            startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
+            startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)), isFollowUpStep)
             ToolOutcome(true, "Spotify web '$clean' ke liye khol diya.", guided = true)
         }
     }
@@ -563,6 +798,24 @@ object PhoneControlManager {
         }
         val maxVol = audioMgr.getStreamMaxVolume(streamType).coerceAtLeast(1)
         val cleanAction = action.trim().lowercase(Locale.ROOT)
+        val supportedActions = setOf("up", "down", "mute", "unmute", "max", "full", "status")
+        if (percent == null && (cleanAction.isBlank() || cleanAction == "status")) {
+            val nowVol = audioMgr.getStreamVolume(streamType)
+            val pct = (nowVol * 100) / maxVol
+            return ToolOutcome(true, "${streamName.replaceFirstChar { it.uppercase() }} volume abhi $pct% hai.")
+        }
+        if (percent == null && supportedActions.none {
+                cleanAction.contains(it) ||
+                    cleanAction.contains("badha") ||
+                    cleanAction.contains("kam") ||
+                    cleanAction.contains("increase") ||
+                    cleanAction.contains("decrease")
+            }
+        ) {
+            val nowVol = audioMgr.getStreamVolume(streamType)
+            val pct = (nowVol * 100) / maxVol
+            return ToolOutcome(false, "Volume action '$action' samajh nahi aaya — abhi volume $pct% hai.")
+        }
         return try {
             when {
                 percent != null -> {
@@ -594,7 +847,7 @@ object PhoneControlManager {
         }
     }
 
-    private fun adjustBrightness(
+    private suspend fun adjustBrightness(
         context: Context,
         percent: Int?,
         action: String,
@@ -609,16 +862,32 @@ object PhoneControlManager {
                 missingPermission = "WRITE_SETTINGS",
             )
         }
-        val cr = context.contentResolver
-        val rawCurrent = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128).coerceAtLeast(0)
-        // Standard Android scale is 0..255; some OEMs store 0..4095 when reading high-bit brightness.
-        val currentPct = if (rawCurrent > 255) {
-            ((rawCurrent * 100) / 4095).coerceIn(5, 100)
-        } else {
-            ((rawCurrent * 100) / 255).coerceIn(5, 100)
-        }
 
         val cleanAct = action.trim().lowercase(Locale.ROOT)
+        val (range, currentPct) = withContext(Dispatchers.IO) {
+            val res = Resources.getSystem()
+            fun frameworkInt(name: String): Int? {
+                val id = res.getIdentifier(name, "integer", "android")
+                if (id == 0) return null
+                return runCatching { res.getInteger(id) }.getOrNull()
+            }
+            val rawMin = frameworkInt("config_screenBrightnessSettingMinimum")
+            val rawMax = frameworkInt("config_screenBrightnessSettingMaximum")
+            val rawDefault = frameworkInt("config_screenBrightnessSettingDefault")
+            val cr = context.contentResolver
+            val rawCurrent = Settings.System.getInt(
+                cr,
+                Settings.System.SCREEN_BRIGHTNESS,
+                rawDefault ?: 128,
+            ).coerceAtLeast(0)
+            val resolvedRange = BrightnessScale.resolveRange(rawCurrent, rawMin, rawMax, rawDefault)
+            val pctNow = BrightnessScale.percentOf(rawCurrent, resolvedRange).coerceIn(5, 100)
+            resolvedRange to pctNow
+        }
+
+        if (percent == null && (cleanAct.isBlank() || cleanAct == "status" || cleanAct == "current")) {
+            return ToolOutcome(true, "Brightness abhi $currentPct% hai.")
+        }
         val targetPct = when {
             percent != null -> percent.coerceIn(5, 100)
             cleanAct in setOf("up", "increase", "badhao", "high", "brighter") ->
@@ -627,24 +896,42 @@ object PhoneControlManager {
                 (currentPct - delta.coerceIn(5, 50)).coerceIn(5, 100)
             cleanAct in setOf("max", "full") -> 100
             cleanAct in setOf("min") -> 5
-            else -> 60
+            else -> return ToolOutcome(false, "Brightness action '$action' samajh nahi aaya — abhi $currentPct% hai.")
         }
 
-        val value = (targetPct * 255) / 100
-        Settings.System.putInt(
-            cr,
-            Settings.System.SCREEN_BRIGHTNESS_MODE,
-            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
-        )
-        val wrote = Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, value)
-        return if (wrote) {
-            ToolOutcome(true, "Brightness $targetPct% kar di.")
-        } else {
-            ToolOutcome(false, "System ne brightness update reject kar diya.")
+        val value = BrightnessScale.valueForPercent(targetPct, range)
+        val (wrote, readBack) = withContext(Dispatchers.IO) {
+            val cr = context.contentResolver
+            runCatching {
+                Settings.System.putInt(
+                    cr,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                )
+            }
+            val putOk = runCatching {
+                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, value)
+            }.getOrDefault(false)
+            val rb = runCatching {
+                Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, -1)
+            }.getOrDefault(-1)
+            putOk to rb
         }
+        if (!wrote || readBack < 0) {
+            return ToolOutcome(false, "System ne brightness update reject kar diya.")
+        }
+        val actualPct = BrightnessScale.percentOf(readBack, range)
+        val rawTolerance = ((range.max - range.min) / 100).coerceAtLeast(1)
+        if (kotlin.math.abs(readBack - value) <= rawTolerance || kotlin.math.abs(actualPct - targetPct) <= 1) {
+            return ToolOutcome(true, "Brightness $targetPct% kar di.")
+        }
+        return ToolOutcome(
+            ok = false,
+            message = "Brightness $targetPct% set karne par system ne ${actualPct}% (raw $readBack) par rakha.",
+        )
     }
 
-    private fun setAutoRotate(context: Context, enabledArg: String): ToolOutcome {
+    private suspend fun setAutoRotate(context: Context, enabledArg: String): ToolOutcome {
         if (!Settings.System.canWrite(context)) {
             PermissionHub.openWriteSettings(context)
             return ToolOutcome(
@@ -654,15 +941,18 @@ object PhoneControlManager {
                 missingPermission = "WRITE_SETTINGS",
             )
         }
-        val cr = context.contentResolver
-        val currentOn = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
-        val targetOn = when (enabledArg.trim().lowercase(Locale.ROOT)) {
-            "true", "on", "1", "enable" -> true
-            "false", "off", "0", "disable" -> false
-            else -> !currentOn
+        val (targetOn, actualOn) = withContext(Dispatchers.IO) {
+            val cr = context.contentResolver
+            val currentOn = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+            val desired = when (enabledArg.trim().lowercase(Locale.ROOT)) {
+                "true", "on", "1", "enable" -> true
+                "false", "off", "0", "disable" -> false
+                else -> !currentOn
+            }
+            Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, if (desired) 1 else 0)
+            val read = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, -1) == 1
+            desired to read
         }
-        Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, if (targetOn) 1 else 0)
-        val actualOn = Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, -1) == 1
         return if (actualOn == targetOn) {
             ToolOutcome(true, if (targetOn) "Auto-rotate ON kar diya." else "Auto-rotate OFF kar diya.")
         } else {
@@ -670,7 +960,7 @@ object PhoneControlManager {
         }
     }
 
-    private fun setScreenTimeout(context: Context, rawSeconds: Int?): ToolOutcome {
+    private suspend fun setScreenTimeout(context: Context, rawSeconds: Int?): ToolOutcome {
         if (!Settings.System.canWrite(context)) {
             PermissionHub.openWriteSettings(context)
             return ToolOutcome(
@@ -685,13 +975,31 @@ object PhoneControlManager {
         }
         val clampedSec = rawSeconds.coerceIn(15, 600)
         val ms = clampedSec * 1000
-        Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, ms)
-        val label = if (clampedSec >= 60 && clampedSec % 60 == 0) {
-            "${clampedSec / 60} minute"
-        } else {
-            "$clampedSec second"
+        val (wrote, actualMs) = withContext(Dispatchers.IO) {
+            val cr = context.contentResolver
+            val putOk = runCatching {
+                Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, ms)
+            }.getOrDefault(false)
+            val read = runCatching {
+                Settings.System.getInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, -1)
+            }.getOrDefault(-1)
+            putOk to read
         }
-        return ToolOutcome(true, "Screen timeout $label kar diya.")
+        if (!wrote || actualMs <= 0) {
+            return ToolOutcome(false, "Screen timeout update verify nahi hua.")
+        }
+        val actualSec = (actualMs / 1000).coerceAtLeast(1)
+        fun labelFor(sec: Int): String =
+            if (sec >= 60 && sec % 60 == 0) "${sec / 60} minute" else "$sec second"
+        val snapped = kotlin.math.abs(actualSec - clampedSec) > 1
+        return if (snapped) {
+            ToolOutcome(
+                true,
+                "Screen timeout ${labelFor(actualSec)} rakha (system ne requested ${labelFor(clampedSec)} ko adjust kiya).",
+            )
+        } else {
+            ToolOutcome(true, "Screen timeout ${labelFor(actualSec)} kar diya.")
+        }
     }
 
     private fun setRingerMode(context: Context, rawMode: String): ToolOutcome {
@@ -747,6 +1055,7 @@ object PhoneControlManager {
         context: Context,
         setting: String,
         enabledArg: String,
+        isFollowUpStep: Boolean,
     ): ToolOutcome {
         val key = setting.trim().lowercase(Locale.ROOT)
         val desiredOn: Boolean? = when (enabledArg.trim().lowercase(Locale.ROOT)) {
@@ -823,13 +1132,13 @@ object PhoneControlManager {
             else -> return ToolOutcome(false, "Unknown quick toggle '$setting'.")
         }
 
-        val currentState = target.readState()
+        val currentState = withContext(Dispatchers.IO) { target.readState() }
         if (desiredOn != null && currentState == desiredOn) {
             return ToolOutcome(true, "${target.label} pehle se ${if (desiredOn) "ON" else "OFF"} hai.")
         }
 
         if (!ReetAccessibilityService.isEnabled()) {
-            openSettingsPanel(context, target.fallbackPanel)
+            openSettingsPanel(context, target.fallbackPanel, isFollowUpStep)
             return ToolOutcome(
                 ok = false,
                 message = "${target.label} direct toggle Android block karta hai — Settings panel khol diya, yahan se toggle kar do.",
@@ -840,7 +1149,8 @@ object PhoneControlManager {
 
         val attempt = ReetAccessibilityService.toggleQuickSettingsTile(target.tileLabels, desiredOn)
         if (!attempt.tileFound) {
-            openSettingsPanel(context, target.fallbackPanel)
+            delay(250L)
+            openSettingsPanel(context, target.fallbackPanel, isFollowUpStep)
             return ToolOutcome(
                 ok = false,
                 message = "Quick Settings me ${target.label} tile nahi mila — Settings panel khol diya, yahan se toggle kar do.",
@@ -856,9 +1166,8 @@ object PhoneControlManager {
             )
         }
 
-        // Cross-check real system API if readable, else Accessibility tile state readback.
         delay(250L)
-        val systemPost = target.readState()
+        val systemPost = withContext(Dispatchers.IO) { target.readState() }
         val effectivePost = systemPost ?: attempt.postStateOn
         val verified = when {
             desiredOn != null && effectivePost != null -> effectivePost == desiredOn
@@ -871,9 +1180,11 @@ object PhoneControlManager {
             val finalLabel = if (effectivePost == true) "ON" else "OFF"
             ToolOutcome(true, "${target.label} $finalLabel kar diya.", guided = true)
         } else {
+            delay(250L)
+            openSettingsPanel(context, target.fallbackPanel, isFollowUpStep)
             ToolOutcome(
                 ok = false,
-                message = "${target.label} tile tap kiya par change verify nahi hua — screen pe confirm kar do.",
+                message = "${target.label} tile tap kiya par change verify nahi hua — ${target.label} settings panel khol diya, yahan se confirm karo.",
                 guided = true,
             )
         }
@@ -899,35 +1210,78 @@ object PhoneControlManager {
         }
     }
 
-    private fun openSettingsPanel(context: Context, panel: String): ToolOutcome {
+    private fun openSettingsPanel(
+        context: Context,
+        panel: String,
+        isFollowUpStep: Boolean = false,
+    ): ToolOutcome {
         val key = panel.trim().lowercase(Locale.ROOT)
-        val action = when {
-            key.contains("wifi") || key.contains("wi-fi") -> Settings.Panel.ACTION_WIFI
+        val intent: Intent = when {
+            key.contains("wifi") || key.contains("wi-fi") ->
+                Intent(Settings.Panel.ACTION_WIFI)
             key.contains("internet") || key.contains("network") || key.contains("data") ->
-                Settings.Panel.ACTION_INTERNET_CONNECTIVITY
-            key.contains("volume") || key.contains("sound") -> Settings.Panel.ACTION_VOLUME
-            key.contains("dnd") || key.contains("disturb") -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
-            key.contains("bluetooth") -> Settings.ACTION_BLUETOOTH_SETTINGS
-            key.contains("display") || key.contains("bright") -> Settings.ACTION_DISPLAY_SETTINGS
-            key.contains("battery") -> Settings.ACTION_BATTERY_SAVER_SETTINGS
-            key.contains("location") || key.contains("gps") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
-            key.contains("airplane") || key.contains("flight") -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+                Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+            key.contains("volume") || key.contains("sound") ->
+                Intent(Settings.Panel.ACTION_VOLUME)
+            key.contains("nfc") ->
+                Intent(Settings.Panel.ACTION_NFC)
+            key.contains("dnd") || key.contains("disturb") ->
+                Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)
+            key.contains("notif") -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            key.contains("bluetooth") -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            key.contains("display") || key.contains("bright") -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            key.contains("battery") -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+            key.contains("location") || key.contains("gps") -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            key.contains("airplane") || key.contains("flight") -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
             key.contains("hotspot") || key.contains("tether") || key.contains("wireless") ->
-                Settings.ACTION_WIRELESS_SETTINGS
-            key.contains("access") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+                Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            key.contains("access") -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             key.contains("keyboard") || key.contains("gboard") || key.contains("input") ->
-                Settings.ACTION_INPUT_METHOD_SETTINGS
-            key.contains("notif") -> Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
-            key.contains("admin") -> Settings.ACTION_SECURITY_SETTINGS
-            key.contains("app") -> Settings.ACTION_APPLICATION_SETTINGS
-            else -> Settings.ACTION_SETTINGS
+                Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
+            key.contains("admin") -> Intent(Settings.ACTION_SECURITY_SETTINGS)
+            key.contains("app") -> Intent(Settings.ACTION_APPLICATION_SETTINGS)
+            else -> Intent(Settings.ACTION_SETTINGS)
         }
-        runCatching { startSafeActivity(context, Intent(action)) }
-            .onFailure { startSafeActivity(context, Intent(Settings.ACTION_SETTINGS)) }
-        return ToolOutcome(true, "${panel.replaceFirstChar { it.uppercase() }} settings khol diya.", guided = true)
+        val primary = try {
+            startSafeActivity(context, intent, isFollowUpStep)
+            true
+        } catch (b: BackgroundLaunchBlockedException) {
+            throw b
+        } catch (_: Exception) {
+            false
+        }
+        if (primary) {
+            return ToolOutcome(true, "${panel.replaceFirstChar { it.uppercase() }} settings khol diya.", guided = true)
+        }
+        if (intent.action != Settings.ACTION_SETTINGS) {
+            val fallback = try {
+                startSafeActivity(context, Intent(Settings.ACTION_SETTINGS), isFollowUpStep)
+                true
+            } catch (b: BackgroundLaunchBlockedException) {
+                throw b
+            } catch (_: Exception) {
+                false
+            }
+            if (fallback) {
+                return ToolOutcome(
+                    ok = false,
+                    message = "Is phone pe '${panel}' ka direct panel nahi khula — main Settings khol diya, yahan se dhoondo.",
+                    guided = true,
+                )
+            }
+        }
+        return ToolOutcome(false, "Settings panel kholne ke liye koi Settings app nahi mila.")
     }
 
-    private fun setAlarm(context: Context, hour: Int, minutes: Int, message: String): ToolOutcome {
+    private fun setAlarm(
+        context: Context,
+        hour: Int,
+        minutes: Int,
+        message: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
         val safeHour = hour.coerceIn(0, 23)
         val safeMin = minutes.coerceIn(0, 59)
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
@@ -937,14 +1291,19 @@ object PhoneControlManager {
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
         }
         return try {
-            startSafeActivity(context, intent)
+            startSafeActivity(context, intent, isFollowUpStep)
             ToolOutcome(true, "Alarm %02d:%02d ke liye set screen khol diya.".format(safeHour, safeMin), guided = true)
         } catch (_: ActivityNotFoundException) {
             ToolOutcome(false, "Is phone me compatible Clock/Alarm app nahi mila.")
         }
     }
 
-    private fun setTimer(context: Context, seconds: Int, message: String): ToolOutcome {
+    private fun setTimer(
+        context: Context,
+        seconds: Int,
+        message: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
         val safeSeconds = seconds.coerceAtLeast(1)
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, safeSeconds)
@@ -952,7 +1311,7 @@ object PhoneControlManager {
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
         }
         return try {
-            startSafeActivity(context, intent)
+            startSafeActivity(context, intent, isFollowUpStep)
             val label = if (safeSeconds >= 60 && safeSeconds % 60 == 0) {
                 "${safeSeconds / 60} minute"
             } else {
@@ -971,6 +1330,7 @@ object PhoneControlManager {
         minutes: Int,
         daysFromToday: Int,
         description: String,
+        isFollowUpStep: Boolean,
     ): ToolOutcome {
         val cal = Calendar.getInstance().apply {
             add(Calendar.DAY_OF_YEAR, daysFromToday.coerceIn(0, 365))
@@ -988,14 +1348,14 @@ object PhoneControlManager {
             putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMillis + 60 * 60 * 1000L)
         }
         return try {
-            startSafeActivity(context, intent)
+            startSafeActivity(context, intent, isFollowUpStep)
             ToolOutcome(true, "Calendar me '$finalTitle' event prefill kar diya — save aap kar do.", guided = true)
         } catch (_: ActivityNotFoundException) {
             ToolOutcome(false, "Phone me Calendar app nahi mila.")
         }
     }
 
-    private fun setReminder(
+    private suspend fun setReminder(
         context: Context,
         title: String,
         delayMinutes: Int?,
@@ -1023,41 +1383,60 @@ object PhoneControlManager {
             else -> return ToolOutcome(false, "Reminder ka time ya minute batao, jaise '15 minute me chai'.")
         }
 
-        val scheduled = ReminderScheduler.schedule(context, reminderRepo(context), cleanTitle, triggerAtMs)
+        val scheduled = withContext(Dispatchers.IO) {
+            ReminderScheduler.schedule(context, reminderRepo(context), cleanTitle, triggerAtMs)
+        }
         val timeLabel = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(triggerAtMs))
-        val hasNotif = PermissionHub.hasPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+        val hasNotifPerm = PermissionHub.hasPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+        val appNotifEnabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(false)
         val exactNote = if (scheduled.exactScheduled) "" else " (inexact timing)"
-        return if (!hasNotif) {
-            ToolOutcome(
-                ok = true,
-                message = "Reminder '$cleanTitle' $timeLabel ke liye save kar diya$exactNote — alert ke liye Notifications permission allow karo.",
+        return when {
+            !hasNotifPerm || !appNotifEnabled -> ToolOutcome(
+                ok = false,
+                message = "Reminder '$cleanTitle' $timeLabel ke liye save kar diya$exactNote, lekin Notifications permission OFF hai — alert abhi nahi aayega. Settings me Notifications ON karo.",
                 guided = true,
                 missingPermission = "POST_NOTIFICATIONS",
             )
-        } else {
-            ToolOutcome(true, "Reminder '$cleanTitle' $timeLabel ke liye laga diya$exactNote.")
+            !scheduled.exactScheduled -> ToolOutcome(
+                ok = true,
+                message = "Reminder '$cleanTitle' $timeLabel ke liye laga diya (inexact timing — bilkul exact time ke liye Permissions Center me Exact Alarms allow karo).",
+                guided = true,
+            )
+            else -> ToolOutcome(true, "Reminder '$cleanTitle' $timeLabel ke liye laga diya.")
         }
     }
 
-    private fun openDialer(context: Context, phoneNumber: String, contactName: String): ToolOutcome {
-        val resolved = resolvePhoneTarget(context, phoneNumber, contactName)
+    private suspend fun openDialer(
+        context: Context,
+        phoneNumber: String,
+        contactName: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
+        val resolved = withContext(Dispatchers.IO) { resolvePhoneTarget(context, phoneNumber, contactName) }
         if (resolved.error != null) return resolved.error
         val clean = resolved.digits!!
-        startSafeActivity(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
+        startSafeActivity(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")), isFollowUpStep)
         val label = resolved.displayLabel ?: clean
         return ToolOutcome(true, "$label ke liye dialer khol diya.", guided = true)
     }
 
-    private fun callNumber(context: Context, phoneNumber: String, contactName: String): ToolOutcome {
-        val resolved = resolvePhoneTarget(context, phoneNumber, contactName)
+    private suspend fun callNumber(
+        context: Context,
+        phoneNumber: String,
+        contactName: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
+        val resolved = withContext(Dispatchers.IO) { resolvePhoneTarget(context, phoneNumber, contactName) }
         if (resolved.error != null) return resolved.error
         val clean = resolved.digits!!
         val label = resolved.displayLabel ?: clean
         return if (PermissionHub.hasPermission(context, Manifest.permission.CALL_PHONE)) {
-            startSafeActivity(context, Intent(Intent.ACTION_CALL, Uri.parse("tel:$clean")))
+            startSafeActivity(context, Intent(Intent.ACTION_CALL, Uri.parse("tel:$clean")), isFollowUpStep)
             ToolOutcome(true, "$label ko call laga diya.")
         } else {
-            startSafeActivity(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
+            startSafeActivity(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")), isFollowUpStep)
             ToolOutcome(
                 ok = false,
                 message = "$label ke liye dialer khol diya (direct call ke liye Phone Call permission chahiye).",
@@ -1067,7 +1446,7 @@ object PhoneControlManager {
         }
     }
 
-    private fun setDoNotDisturb(
+    private suspend fun setDoNotDisturb(
         context: Context,
         enabledArg: String?,
         modeArg: String?,
@@ -1083,59 +1462,119 @@ object PhoneControlManager {
             )
         }
         val mode = modeArg?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val filter = when {
-            mode == "all" || mode == "off" -> NotificationManager.INTERRUPTION_FILTER_ALL
-            mode == "none" -> NotificationManager.INTERRUPTION_FILTER_NONE
-            mode == "alarms" -> NotificationManager.INTERRUPTION_FILTER_ALARMS
-            mode == "priority" || mode == "on" -> NotificationManager.INTERRUPTION_FILTER_PRIORITY
-            enabledArg?.equals("false", ignoreCase = true) == true -> NotificationManager.INTERRUPTION_FILTER_ALL
+        fun filterForMode(raw: String): Int = when (raw) {
+            "all", "off" -> NotificationManager.INTERRUPTION_FILTER_ALL
+            "none" -> NotificationManager.INTERRUPTION_FILTER_NONE
+            "alarms" -> NotificationManager.INTERRUPTION_FILTER_ALARMS
             else -> NotificationManager.INTERRUPTION_FILTER_PRIORITY
         }
-        nm.setInterruptionFilter(filter)
-        val actual = nm.currentInterruptionFilter
-        val turningOn = filter != NotificationManager.INTERRUPTION_FILTER_ALL
-        return if (actual == filter || (turningOn && actual != NotificationManager.INTERRUPTION_FILTER_ALL)) {
-            ToolOutcome(true, if (turningOn) "Do Not Disturb ON kar diya." else "Do Not Disturb OFF kar diya.")
-        } else {
-            ToolOutcome(false, "Do Not Disturb state update verify nahi hui.")
+        val explicitEnabled: Boolean? = when (enabledArg?.trim()?.lowercase(Locale.ROOT)) {
+            "true", "on", "1" -> true
+            "false", "off", "0" -> false
+            else -> null
+        }
+        val filter = when {
+            explicitEnabled == false -> NotificationManager.INTERRUPTION_FILTER_ALL
+            explicitEnabled == true -> filterForMode(mode.ifBlank { "priority" })
+            mode.isNotBlank() -> filterForMode(mode)
+            nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL ->
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            else -> NotificationManager.INTERRUPTION_FILTER_ALL
+        }
+        return try {
+            nm.setInterruptionFilter(filter)
+            delay(250L)
+            val actual = nm.currentInterruptionFilter
+            val turningOn = filter != NotificationManager.INTERRUPTION_FILTER_ALL
+            if (actual == filter) {
+                ToolOutcome(true, if (turningOn) "Do Not Disturb ON kar diya." else "Do Not Disturb OFF kar diya.")
+            } else {
+                val actualOn = actual != NotificationManager.INTERRUPTION_FILTER_ALL
+                ToolOutcome(
+                    ok = false,
+                    message = "Do Not Disturb change verify nahi hua (abhi ${if (actualOn) "ON" else "OFF"} hai). Android 15+ pe active automatic schedule ya app rules manual override block kar sakte hain — Settings → Do Not Disturb check karo.",
+                    guided = true,
+                )
+            }
+        } catch (_: SecurityException) {
+            PermissionHub.openDndSettings(context)
+            ToolOutcome(
+                ok = false,
+                message = "Do Not Disturb ke liye notification policy access chahiye — settings khol di hai.",
+                guided = true,
+                missingPermission = "ACCESS_NOTIFICATION_POLICY",
+            )
         }
     }
 
-    private fun composeSms(
+    private suspend fun composeSms(
         context: Context,
         phoneNumber: String,
         contactName: String,
         message: String,
+        isFollowUpStep: Boolean,
     ): ToolOutcome {
-        val resolved = resolvePhoneTarget(context, phoneNumber, contactName)
+        val resolved = withContext(Dispatchers.IO) { resolvePhoneTarget(context, phoneNumber, contactName) }
         if (resolved.error != null) return resolved.error
         val clean = resolved.digits!!
         val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$clean")).apply {
             putExtra("sms_body", message)
         }
-        startSafeActivity(context, intent)
+        startSafeActivity(context, intent, isFollowUpStep)
         val label = resolved.displayLabel ?: clean
         return ToolOutcome(true, "$label ke liye SMS likh diya — send aap tap kar do.", guided = true)
     }
 
-    private fun openWhatsAppChat(
+    private suspend fun openWhatsAppChat(
         context: Context,
         phoneNumber: String,
         contactName: String,
         message: String,
+        isFollowUpStep: Boolean,
     ): ToolOutcome {
         val trimmedPhone = phoneNumber.trim()
         val trimmedName = contactName.trim()
         if (trimmedPhone.isBlank() && trimmedName.isBlank()) {
-            return openApp(context, "whatsapp")
+            return openApp(context, "whatsapp", isFollowUpStep)
         }
-        val resolved = resolvePhoneTarget(context, trimmedPhone, trimmedName)
+        val resolved = withContext(Dispatchers.IO) { resolvePhoneTarget(context, trimmedPhone, trimmedName) }
         if (resolved.error != null) return resolved.error
-        val digits = resolved.digits!!.replace(Regex("""[^0-9]"""), "")
-        val url = "https://wa.me/$digits?text=" + URLEncoder.encode(message, "UTF-8")
-        startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        val digits = normalizeWhatsAppNumber(resolved.digits!!)
+        if (digits.isBlank()) return ToolOutcome(false, "WhatsApp ke liye valid phone number nahi mila.")
         val label = resolved.displayLabel ?: digits
-        return ToolOutcome(true, "WhatsApp pe $label ka chat khol diya — send aap tap kar do.", guided = true)
+        val encodedMessage = URLEncoder.encode(message, "UTF-8")
+        val url = "https://wa.me/$digits" + if (message.isNotBlank()) "?text=$encodedMessage" else ""
+        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setPackage("com.whatsapp")
+        }
+        val openedInApp = try {
+            startSafeActivity(context, appIntent, isFollowUpStep)
+            true
+        } catch (b: BackgroundLaunchBlockedException) {
+            throw b
+        } catch (_: Exception) {
+            false
+        }
+        if (openedInApp) {
+            return ToolOutcome(true, "WhatsApp pe $label ka chat khol diya — send aap tap kar do.", guided = true)
+        }
+        val webOpened = try {
+            startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)), isFollowUpStep)
+            true
+        } catch (b: BackgroundLaunchBlockedException) {
+            throw b
+        } catch (_: Exception) {
+            false
+        }
+        return if (webOpened) {
+            ToolOutcome(
+                ok = true,
+                message = "WhatsApp app install nahi mila — browser me $label ka WhatsApp chat khol diya.",
+                guided = true,
+            )
+        } else {
+            ToolOutcome(false, "WhatsApp app ya browser nahi mila — chat nahi khol saka.")
+        }
     }
 
     private fun findContact(context: Context, nameQuery: String): ToolOutcome {
@@ -1167,8 +1606,9 @@ object PhoneControlManager {
         rawPhone: String,
         rawName: String,
     ): ResolvedPhoneTarget {
-        val directDigits = rawPhone.replace(Regex("""[^0-9+*#]"""), "")
-        if (directDigits.any { it.isDigit() }) {
+        val phoneCandidate = rawPhone.trim().replace(Regex("""[\s()-]"""), "")
+        if (isDirectPhoneNumber(phoneCandidate)) {
+            val directDigits = phoneCandidate.replace(Regex("""[^0-9+*#]"""), "")
             return ResolvedPhoneTarget(digits = directDigits, displayLabel = rawName.ifBlank { null })
         }
         val lookupName = rawName.ifBlank { rawPhone }.trim()
@@ -1236,11 +1676,20 @@ object PhoneControlManager {
 
     private fun readClipboard(context: Context): ToolOutcome {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = manager.primaryClip ?: return ToolOutcome(false, "Clipboard khali hai.")
-        if (clip.itemCount == 0) return ToolOutcome(false, "Clipboard khali hai.")
+        val clip = manager.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            return ToolOutcome(
+                false,
+                "Clipboard khali hai ya Android ne background me clipboard access block kiya — app foreground me dobara try karo.",
+            )
+        }
         val text = clip.getItemAt(0).coerceToText(context)?.toString()?.trim().orEmpty()
-        return if (text.isEmpty()) ToolOutcome(false, "Clipboard me koi text nahi hai.")
-        else ToolOutcome(true, text.take(2500))
+        if (text.isEmpty()) return ToolOutcome(false, "Clipboard me koi text nahi hai.")
+        // Never expose clipboard contents to the LLM or TTS: they may contain OTPs, passwords or private text.
+        return ToolOutcome(
+            true,
+            "Clipboard me text maujood hai (${text.length} characters). Privacy ke liye content read ya speak nahi kiya — chahiye to khud paste kar lo.",
+        )
     }
 
     private fun getBatteryInfo(context: Context): ToolOutcome {
@@ -1296,22 +1745,21 @@ object PhoneControlManager {
         )
     }
 
-    private fun openUrlOrSearch(context: Context, queryOrUrl: String): ToolOutcome {
+    private fun openUrlOrSearch(
+        context: Context,
+        queryOrUrl: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
         val trimmed = queryOrUrl.trim()
         if (trimmed.isEmpty()) return ToolOutcome(false, "URL ya search query batao.")
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (lower.startsWith("javascript:") || lower.startsWith("file://")) {
-            return ToolOutcome(false, "Unsafe URL allowed nahi hai.")
+        val url = validateOpenUrl(trimmed)
+            ?: return ToolOutcome(false, "Unsafe URL scheme allowed nahi hai.")
+        return try {
+            startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)), isFollowUpStep)
+            ToolOutcome(true, "Browser me khol diya: $url")
+        } catch (_: ActivityNotFoundException) {
+            ToolOutcome(false, "Is phone me koi browser nahi mila.")
         }
-        val url = if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            trimmed
-        } else if (trimmed.contains('.') && !trimmed.contains(' ')) {
-            "https://$trimmed"
-        } else {
-            "https://www.google.com/search?q=" + URLEncoder.encode(trimmed, "UTF-8")
-        }
-        startSafeActivity(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        return ToolOutcome(true, "Browser me khol diya: $url")
     }
 
     private fun rememberFact(context: Context, fact: String, category: String): ToolOutcome {
@@ -1325,6 +1773,9 @@ object PhoneControlManager {
             category = category.ifBlank { MemoryEngine.inferCategory(clean) },
             source = "tool",
         )
+        if (saved.id < 0L) {
+            return ToolOutcome(false, "Yeh memory policy ke karan save nahi ki gayi.")
+        }
         return ToolOutcome(true, "Yaad rakh liya: ${saved.fact}")
     }
 
@@ -1377,6 +1828,9 @@ object PhoneControlManager {
     private fun saveNote(context: Context, title: String, content: String): ToolOutcome {
         val cleanContent = content.trim()
         if (cleanContent.isBlank()) return ToolOutcome(false, "Note me kya likhna hai batao.")
+        if (MemoryEngine.isSensitiveSecret("$title $cleanContent")) {
+            return ToolOutcome(false, "Passwords, PIN, OTP ya API keys note me save nahi kar sakti.")
+        }
         val saved = notesRepo(context).save(title = title.trim(), content = cleanContent)
         val preview = (saved.title.ifBlank { saved.content }).take(60)
         return ToolOutcome(true, "Note save kar liya: $preview")
@@ -1481,8 +1935,20 @@ object PhoneControlManager {
         }
     }.getOrNull()
 
-    private fun startSafeActivity(context: Context, intent: Intent) {
+    private fun isAppInForeground(): Boolean = runCatching {
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    }.getOrDefault(true)
+
+    private fun startSafeActivity(
+        context: Context,
+        intent: Intent,
+        isFollowUpStep: Boolean = false,
+    ) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (ReetAccessibilityService.launchActivity(intent)) return
+        if (isFollowUpStep || !isAppInForeground()) {
+            throw BackgroundLaunchBlockedException()
+        }
         context.startActivity(intent)
     }
 }

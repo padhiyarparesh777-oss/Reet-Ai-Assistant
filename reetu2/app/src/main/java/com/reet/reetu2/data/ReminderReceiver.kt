@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -18,7 +19,9 @@ import com.reet.reetu2.ReetApp
 
 /**
  * Receives AlarmManager reminder broadcasts and displays a local notification,
- * marking the persisted reminder fired in SQLite.
+ * marking the persisted reminder fired in SQLite only when actually delivered.
+ * If notifications are blocked/denied, keeps the reminder unfired and records a
+ * missed-reminder notice so the app surfaces it honestly instead of dropping silently.
  */
 class ReminderReceiver : BroadcastReceiver() {
 
@@ -27,21 +30,21 @@ class ReminderReceiver : BroadcastReceiver() {
         val title = intent.getStringExtra(EXTRA_REMINDER_TITLE)?.trim().orEmpty()
             .ifBlank { "Reetu Reminder" }
 
-        if (reminderId > 0L) {
-            runCatching {
-                val repo = (context.applicationContext as? ReetApp)?.reminderRepository
-                    ?: ReminderRepository(ReetDatabase(context))
-                repo.markFired(reminderId)
-            }
-        }
+        val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        val appNotificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
 
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasPermission || !appNotificationsEnabled) {
+            handleBlockedNotification(context, reminderId, title, "permission_or_app_disabled")
             return
         }
 
-        ensureChannel(context)
+        val channelReady = runCatching { ensureChannelAndCheckEnabled(context) }.getOrDefault(false)
+        if (!channelReady) {
+            handleBlockedNotification(context, reminderId, title, "channel_muted_or_blocked")
+            return
+        }
+
         val openIntent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
@@ -62,32 +65,60 @@ class ReminderReceiver : BroadcastReceiver() {
             .setContentIntent(tapPending)
             .build()
 
-        runCatching {
+        val notified = runCatching {
             val notifyId = (NOTIFICATION_BASE_ID + (reminderId.toInt().coerceAtLeast(0) % 10000))
             NotificationManagerCompat.from(context).notify(notifyId, notification)
+            true
+        }.getOrDefault(false)
+
+        if (notified) {
+            ReminderScheduler.clearMissedNotification(context, reminderId)
+            if (reminderId > 0L) {
+                runCatching {
+                    val repo = (context.applicationContext as? ReetApp)?.reminderRepository
+                        ?: ReminderRepository(ReetDatabase(context))
+                    repo.markFired(reminderId)
+                }
+            }
+        } else {
+            handleBlockedNotification(context, reminderId, title, "notify_failed")
         }
     }
 
-    private fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    private fun handleBlockedNotification(
+        context: Context,
+        reminderId: Long,
+        title: String,
+        reason: String,
+    ) {
+        Log.w(TAG, "Reminder $reminderId ('$title') could not notify ($reason); keeping unfired.")
+        ReminderScheduler.recordMissedNotification(context, reminderId, title)
+    }
+
+    private fun ensureChannelAndCheckEnabled(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        manager.createNotificationChannel(
-            NotificationChannel(
+        var channel = manager.getNotificationChannel(CHANNEL_ID)
+        if (channel == null) {
+            channel = NotificationChannel(
                 CHANNEL_ID,
                 "Reminders",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
                 description = "Scheduled voice and chat reminders from Reetu2.0."
-            },
-        )
+            }
+            manager.createNotificationChannel(channel)
+            channel = manager.getNotificationChannel(CHANNEL_ID)
+        }
+        return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     companion object {
+        private const val TAG = "ReminderReceiver"
         const val ACTION_TRIGGER_REMINDER = "com.reet.reetu2.ACTION_TRIGGER_REMINDER"
         const val EXTRA_REMINDER_ID = "reminder_id"
         const val EXTRA_REMINDER_TITLE = "reminder_title"
-        private const val CHANNEL_ID = "reet_reminders"
+        internal const val CHANNEL_ID = "reet_reminders"
         private const val NOTIFICATION_BASE_ID = 2000
     }
 }

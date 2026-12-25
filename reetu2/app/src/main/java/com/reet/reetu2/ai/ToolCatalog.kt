@@ -300,6 +300,7 @@ object ToolCatalog {
             argsSchema = "{\"panel\": \"wifi|bluetooth|internet|volume|display|accessibility|keyboard|notifications|dnd|battery|location|hotspot|airplane|apps\"}",
             argKeys = listOf("panel"),
             riskTier = RiskTier.T0_AUTO,
+            needsObservation = true,
         ),
         ToolSpec(
             name = "set_alarm",
