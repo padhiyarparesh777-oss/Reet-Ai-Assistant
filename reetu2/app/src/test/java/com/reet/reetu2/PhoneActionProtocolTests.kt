@@ -219,7 +219,7 @@ class PhoneActionProtocolTests {
 
         val tagWithExtras = """
             Theek hai.
-            [[REET_ACTION: {"id":"step_1","risk":"T1","unknown_obj":{"tool":"evil","args":{"percent":"99"}},"tool":"set_brightness","args":{"percent":"40","note":"\\u0041\\\\\"ok\\/","extraNum":12,"flag":true}}]]
+            [[REET_ACTION: {"id":"step_1","risk":"T1","unknown_obj":{"tool":"evil","args":{"percent":"99"}},"tool":"set_brightness","args":{"percent":"40","note":"\u0041\\\"ok\/","escaped":"\\u0041\\n","extraNum":12,"flag":true}}]]
         """.trimIndent()
         val (visible, calls) = PhoneActionProtocol.extractActionTags(tagWithExtras)
         assertEquals("Theek hai.", visible)
@@ -229,6 +229,7 @@ class PhoneActionProtocolTests {
         assertEquals("set_brightness", calls[0].tool)
         assertEquals("40", calls[0].args["percent"])
         assertEquals("A\\\"ok/", calls[0].args["note"])
+        assertEquals("\\u0041\\n", calls[0].args["escaped"])
         assertEquals("12", calls[0].args["extraNum"])
         assertEquals("true", calls[0].args["flag"])
     }

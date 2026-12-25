@@ -13,6 +13,11 @@ import com.reet.reetu2.phone.BrightnessScale
 import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.phone.PhoneExecutionResult
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -277,49 +282,74 @@ class AgentLoopAndDeviceTests {
 
     @Test
     fun requestSessionGuardPreventsDoubleSendAndResetsOnFailureOrCancel() = runBlocking {
-        val guard = RequestSessionGuard()
-        var isStreaming = false
-        val gate = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> },
+        )
+        try {
+            val guard = RequestSessionGuard()
+            var isStreaming = false
+            val gate = CompletableDeferred<Unit>()
 
-        val job1 = guard.tryLaunch(
-            scope = this,
-            isStreamingNow = { isStreaming },
-            onFinallyReset = { isStreaming = false },
-        ) {
-            isStreaming = true
-            gate.await()
+            val job1 = guard.tryLaunch(
+                scope = scope,
+                isStreamingNow = { isStreaming },
+                onFinallyReset = { isStreaming = false },
+            ) {
+                isStreaming = true
+                gate.await()
+            }
+            assertNotNull(job1)
+            assertTrue(guard.requestInFlight)
+
+            // Second launch while first is in flight must be rejected.
+            val job2 = guard.tryLaunch(
+                scope = scope,
+                isStreamingNow = { isStreaming },
+                onFinallyReset = { isStreaming = false },
+            ) {
+                error("Should not run")
+            }
+            assertNull(job2)
+
+            // Cancelling resets guard immediately.
+            guard.cancelActive()
+            job1!!.join()
+            assertFalse(guard.requestInFlight)
+            assertFalse(isStreaming)
+
+            // Exception inside block still resets both flags.
+            val failingJob = guard.tryLaunch(
+                scope = scope,
+                isStreamingNow = { isStreaming },
+                onFinallyReset = { isStreaming = false },
+            ) {
+                isStreaming = true
+                delay(10)
+                throw IllegalStateException("boom")
+            }
+            failingJob?.join()
+            assertFalse(guard.requestInFlight)
+            assertFalse(isStreaming)
+
+            // onError callback also prevents uncaught crash while resetting both flags.
+            var caught: Throwable? = null
+            val handledFailingJob = guard.tryLaunch(
+                scope = this,
+                isStreamingNow = { isStreaming },
+                onFinallyReset = { isStreaming = false },
+                onError = { caught = it },
+            ) {
+                isStreaming = true
+                delay(10)
+                throw IllegalStateException("handled-boom")
+            }
+            handledFailingJob?.join()
+            assertEquals("handled-boom", caught?.message)
+            assertFalse(guard.requestInFlight)
+            assertFalse(isStreaming)
+        } finally {
+            scope.cancel()
         }
-        assertNotNull(job1)
-        assertTrue(guard.requestInFlight)
-
-        // Second launch while first is in flight must be rejected.
-        val job2 = guard.tryLaunch(
-            scope = this,
-            isStreamingNow = { isStreaming },
-            onFinallyReset = { isStreaming = false },
-        ) {
-            error("Should not run")
-        }
-        assertNull(job2)
-
-        // Cancelling resets guard immediately.
-        guard.cancelActive()
-        job1!!.join()
-        assertFalse(guard.requestInFlight)
-        assertFalse(isStreaming)
-
-        // Exception inside block still resets both flags.
-        val failingJob = guard.tryLaunch(
-            scope = this,
-            isStreamingNow = { isStreaming },
-            onFinallyReset = { isStreaming = false },
-        ) {
-            isStreaming = true
-            delay(10)
-            throw IllegalStateException("boom")
-        }
-        runCatching { failingJob?.join() }
-        assertFalse(guard.requestInFlight)
-        assertFalse(isStreaming)
     }
+
 }

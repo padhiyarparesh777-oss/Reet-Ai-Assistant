@@ -981,6 +981,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             onFinallyReset = {
                 _state.update { it.copy(isStreaming = false, streamingMessageId = null) }
             },
+            onError = { t ->
+                _state.update { it.copy(banner = t.message?.takeIf { m -> m.isNotBlank() } ?: "Request failed") }
+            },
             block = block,
         )
         if (launched != null) {

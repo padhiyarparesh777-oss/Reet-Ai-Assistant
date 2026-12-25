@@ -1081,7 +1081,8 @@ object PhoneActionProtocol {
             val lowerTarget = target.lowercase(Locale.ROOT)
             val invalidOpen = Regex("""^(?:typing|type|to|a|an|the|source)\b""").containsMatchIn(lowerTarget) ||
                 Regex("""\b(?:gaana|gana|song|video|torch|flashlight)\b""").containsMatchIn(lowerTarget) ||
-                lowerTarget.startsWith("koi ")
+                lowerTarget.startsWith("koi ") ||
+                lowerTarget in setOf("app", "apps", "it", "this", "that", "something", "anything", "settings", "karo")
             if (target.isNotBlank() && !invalidOpen) {
                 return PhoneActionCall("open_app", mapOf("app" to target))
             }

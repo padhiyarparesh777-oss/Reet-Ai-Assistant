@@ -8,6 +8,7 @@ import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.phone.PhoneExecutionResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -25,34 +26,60 @@ class RequestSessionGuard {
     var activeJob: Job? = null
         private set
 
+    private val lock = Any()
+    private var sessionToken = 0L
+
     fun tryLaunch(
         scope: CoroutineScope,
         isStreamingNow: () -> Boolean,
         onFinallyReset: () -> Unit,
         block: suspend () -> Unit,
     ): Job? {
-        if (requestInFlight || isStreamingNow()) return null
-        requestInFlight = true
-        lateinit var launched: Job
-        launched = scope.launch {
-            try {
-                block()
-            } finally {
-                if (activeJob === launched) {
-                    requestInFlight = false
-                    activeJob = null
+        val job: Job
+        synchronized(lock) {
+            if (requestInFlight || isStreamingNow()) return null
+            requestInFlight = true
+            val token = ++sessionToken
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    block()
+                } finally {
+                    val currentJob = coroutineContext[Job]
+                    val shouldReset = synchronized(lock) {
+                        val isCurrent = activeJob === currentJob && sessionToken == token
+                        if (isCurrent) {
+                            requestInFlight = false
+                            activeJob = null
+                        }
+                        if (isCurrent || !requestInFlight) {
+                            // Either this was the latest request, or it was cancelled and no newer
+                            // request has started. Run the UI reset while holding the lock so a
+                            // concurrent new launch cannot have its streaming state cleared.
+                            onFinallyReset()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (!shouldReset) {
+                        // A newer request owns the state; nothing to reset here.
+                    }
                 }
-                onFinallyReset()
             }
+            activeJob = job
         }
-        activeJob = launched
-        return launched
+        job.start()
+        return job
     }
 
     fun cancelActive(): Job? {
-        val job = activeJob
-        activeJob = null
-        requestInFlight = false
+        val job: Job?
+        synchronized(lock) {
+            sessionToken++
+            job = activeJob
+            activeJob = null
+            requestInFlight = false
+        }
         job?.cancel()
         return job
     }
