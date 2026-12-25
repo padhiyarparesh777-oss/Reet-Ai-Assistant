@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -24,6 +26,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.reet.reetu2.ui.theme.LocalReetuTypography
@@ -100,8 +105,10 @@ fun SettingRow(
                 text = value,
                 style = type.bodySmall,
                 color = ReetuColors.textSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.widthIn(max = 132.dp),
             )
         }
         if (trailing != null) {
@@ -112,7 +119,7 @@ fun SettingRow(
             Icon(
                 imageVector = Icons.Outlined.ChevronRight,
                 contentDescription = null,
-                tint = ReetuColors.textMuted,
+                tint = ReetuColors.textSecondary,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -129,27 +136,60 @@ fun SettingToggleRow(
     icon: ImageVector? = null,
     enabled: Boolean = true,
 ) {
-    SettingRow(
-        title = title,
-        subtitle = subtitle,
-        icon = icon,
-        enabled = enabled,
-        modifier = modifier,
-        onClick = if (enabled) ({ onCheckedChange(!checked) }) else null,
-        trailing = {
-            Switch(
-                checked = checked,
-                onCheckedChange = if (enabled) onCheckedChange else null,
+    val type = LocalReetuTypography.current
+    val alpha = if (enabled) 1f else 0.45f
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 56.dp)
+            .clip(RoundedCornerShape(ReetuRadius.md))
+            .toggleable(
+                value = checked,
                 enabled = enabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = ReetuColors.accentInk,
-                    checkedTrackColor = ReetuColors.accent,
-                    checkedBorderColor = ReetuColors.accent,
-                    uncheckedThumbColor = ReetuColors.textSecondary,
-                    uncheckedTrackColor = ReetuColors.surface2,
-                    uncheckedBorderColor = ReetuColors.hairline,
-                ),
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
             )
-        },
-    )
+            .padding(horizontal = ReetuSpacing.md, vertical = ReetuSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = ReetuColors.textSecondary.copy(alpha = alpha),
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = type.body,
+                color = ReetuColors.textPrimary.copy(alpha = alpha),
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = type.bodySmall,
+                    color = ReetuColors.textSecondary.copy(alpha = alpha),
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(ReetuSpacing.sm))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            modifier = Modifier.clearAndSetSemantics {},
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ReetuColors.accentInk,
+                checkedTrackColor = ReetuColors.accent,
+                checkedBorderColor = ReetuColors.accent,
+                uncheckedThumbColor = ReetuColors.textSecondary,
+                uncheckedTrackColor = ReetuColors.surface2,
+                uncheckedBorderColor = ReetuColors.hairline,
+            ),
+        )
+    }
 }

@@ -2,6 +2,7 @@ package com.reet.reetu2
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -41,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -64,7 +66,9 @@ import com.reet.reetu2.ui.about.AboutScreen
 import com.reet.reetu2.ui.chat.ChatScreen
 import com.reet.reetu2.ui.components.ReetuMark
 import com.reet.reetu2.ui.explore.ExploreScreen
+import com.reet.reetu2.ui.hud.ReetuOrbStateBus
 import com.reet.reetu2.ui.hud.VoiceHudScreen
+import com.reet.reetu2.ui.hud.reduceOrbState
 import com.reet.reetu2.ui.image.ImageGenScreen
 import com.reet.reetu2.ui.library.LibraryScreen
 import com.reet.reetu2.ui.memory.MemoryScreen
@@ -86,6 +90,7 @@ import com.reet.reetu2.vm.ImageViewModel
 import com.reet.reetu2.vm.LibraryViewModel
 import com.reet.reetu2.vm.ProjectsViewModel
 import com.reet.reetu2.vm.SettingsViewModel
+import kotlinx.coroutines.flow.collect
 
 class MainActivity : FragmentActivity() {
     private var voiceTriggerSeq by mutableIntStateOf(0)
@@ -93,8 +98,12 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (intent?.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false) == true) {
-            voiceTriggerSeq++
+        if (savedInstanceState != null) {
+            voiceTriggerSeq = savedInstanceState.getInt(KEY_VOICE_TRIGGER_SEQ, 0)
+            // A restored activity must not replay a previously consumed quick-tile trigger.
+            intent?.removeExtra(ReetQuickTileService.EXTRA_OPEN_VOICE)
+        } else {
+            consumeVoiceIntent(intent)
         }
         setContent { ReetuAppShell(voiceTriggerSeq = voiceTriggerSeq) }
     }
@@ -102,9 +111,23 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false)) {
-            voiceTriggerSeq++
-        }
+        consumeVoiceIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_VOICE_TRIGGER_SEQ, voiceTriggerSeq)
+    }
+
+    private fun consumeVoiceIntent(target: Intent?) {
+        if (target?.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false) != true) return
+        target.removeExtra(ReetQuickTileService.EXTRA_OPEN_VOICE)
+        setIntent(target)
+        voiceTriggerSeq++
+    }
+
+    companion object {
+        private const val KEY_VOICE_TRIGGER_SEQ = "voice_trigger_seq"
     }
 }
 
@@ -126,7 +149,19 @@ private enum class Screen {
 private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     val context = LocalContext.current
     val app = context.applicationContext as ReetApp
-    val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val settingsState by produceState<AppSettings?>(initialValue = null, app) {
+        app.settingsRepository.settings.collect { value = it }
+    }
+    val settings = settingsState
+    if (settings == null) {
+        // Wait for the first DataStore emission before deciding whether Biometric Lock applies.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReetuColors.bg),
+        )
+        return
+    }
 
     val chatViewModel: ChatViewModel = viewModel()
     val libraryViewModel: LibraryViewModel = viewModel()
@@ -143,9 +178,15 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     }
     val screen = backStack.last()
 
-    var settingsStart by remember { mutableStateOf(SettingsStartPage.ROOT) }
-    var locked by remember { mutableStateOf(false) }
-    var lockError by remember { mutableStateOf<String?>(null) }
+    var settingsStart by rememberSaveable { mutableStateOf(SettingsStartPage.ROOT) }
+    var locked by rememberSaveable { mutableStateOf(false) }
+    var lockError by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastBiometricLock by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var consumedVoiceSeq by rememberSaveable { mutableIntStateOf(0) }
+    var handledVoiceNavSeq by rememberSaveable { mutableIntStateOf(0) }
+    val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
+    var handledStopBusSeq by rememberSaveable { mutableIntStateOf(stopBusSeq) }
+    val chatState by chatViewModel.state.collectAsStateWithLifecycle()
 
     fun navigate(target: Screen) {
         if (target == Screen.HUD) {
@@ -163,13 +204,47 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     }
 
     LaunchedEffect(voiceTriggerSeq) {
-        if (voiceTriggerSeq > 0) {
+        if (voiceTriggerSeq > handledVoiceNavSeq) {
+            handledVoiceNavSeq = voiceTriggerSeq
             backStackRaw = Screen.HUD.name
         }
     }
 
     LaunchedEffect(settings.biometricLock) {
-        if (settings.biometricLock) locked = true
+        val previous = lastBiometricLock
+        lastBiometricLock = settings.biometricLock
+        if (settings.biometricLock) {
+            if (previous == null) locked = true
+        } else {
+            locked = false
+            lockError = null
+        }
+    }
+
+    LaunchedEffect(
+        screen,
+        chatState.speaking,
+        chatState.isStreaming,
+        chatState.currentActionSteps,
+    ) {
+        if (screen != Screen.HUD && screen != Screen.CHAT) {
+            ReetuOrbStateBus.publish(
+                reduceOrbState(
+                    listening = false,
+                    speaking = chatState.speaking,
+                    isStreaming = chatState.isStreaming,
+                    hasLiveSteps = chatState.currentActionSteps.isNotEmpty(),
+                ),
+            )
+        }
+    }
+
+    LaunchedEffect(stopBusSeq) {
+        if (stopBusSeq > handledStopBusSeq) {
+            handledStopBusSeq = stopBusSeq
+            chatViewModel.stopSpeaking()
+            chatViewModel.stop()
+        }
     }
 
     LaunchedEffect(settings.floatingPetEnabled) {
@@ -184,10 +259,29 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     DisposableEffect(lifecycleOwner, settings.biometricLock, settings.floatingPetEnabled) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && settings.biometricLock) {
-                locked = true
+                val activity = context as? Activity
+                if (activity?.isChangingConfigurations != true) {
+                    locked = true
+                    lockError = null
+                }
             }
-            if (event == Lifecycle.Event.ON_RESUME && settings.floatingPetEnabled && Settings.canDrawOverlays(context)) {
-                ReetFloatingPetService.start(context)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (settings.biometricLock && locked && lockError != null) {
+                    val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    } else {
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK
+                    }
+                    if (BiometricManager.from(context).canAuthenticate(authenticators) ==
+                        BiometricManager.BIOMETRIC_SUCCESS
+                    ) {
+                        lockError = null
+                    }
+                }
+                if (settings.floatingPetEnabled && Settings.canDrawOverlays(context)) {
+                    ReetFloatingPetService.start(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -215,11 +309,26 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
             return
         }
         lockError = null
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK
-        if (BiometricManager.from(activity).canAuthenticate(authenticators) !=
-            BiometricManager.BIOMETRIC_SUCCESS
-        ) {
-            lockError = "No fingerprint or face unlock is enrolled on this device."
+        val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+        }
+        val canAuthenticate = BiometricManager.from(activity).canAuthenticate(authenticators)
+        if (canAuthenticate != BiometricManager.BIOMETRIC_SUCCESS) {
+            lockError = when (canAuthenticate) {
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+                    "No fingerprint, face, or screen lock is set up. Add a PIN/pattern or biometric in system settings."
+                BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
+                    "This device has no biometric hardware. Set a screen lock PIN/pattern to unlock."
+                BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+                    "Unlock hardware is temporarily unavailable. Try again."
+                BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED ->
+                    "A security update is required before biometric unlock can be used."
+                else ->
+                    "Unlock is unavailable. Set a screen lock PIN/pattern or biometric in system settings."
+            }
             return
         }
         val prompt = BiometricPrompt(
@@ -248,13 +357,21 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                 }
             },
         )
-        val info = BiometricPrompt.PromptInfo.Builder()
+        val infoBuilder = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Unlock Reetu2.0")
             .setSubtitle("Confirm it's you to continue")
-            .setNegativeButtonText("Cancel")
-            .setAllowedAuthenticators(authenticators)
-            .build()
-        prompt.authenticate(info)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            infoBuilder.setAllowedAuthenticators(authenticators)
+        } else {
+            infoBuilder
+                .setNegativeButtonText("Cancel")
+                .setAllowedAuthenticators(authenticators)
+        }
+        runCatching {
+            prompt.authenticate(infoBuilder.build())
+        }.onFailure { err ->
+            lockError = err.message ?: "Unable to open unlock prompt."
+        }
     }
 
     ReetuTheme(
@@ -269,7 +386,9 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                 .statusBarsPadding()
                 .displayCutoutPadding(),
         ) {
-            if (locked && settings.biometricLock) {
+            val effectiveLocked = (lastBiometricLock == null && settings.biometricLock) ||
+                (locked && settings.biometricLock)
+            if (effectiveLocked) {
                 LockScreen(
                     error = lockError,
                     onUnlock = { unlock() },
@@ -304,6 +423,8 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                         Screen.HUD -> VoiceHudScreen(
                             chatViewModel = chatViewModel,
                             autoListenTriggerSeq = voiceTriggerSeq,
+                            handledAutoListenSeq = consumedVoiceSeq,
+                            onAutoListenConsumed = { seq -> consumedVoiceSeq = seq },
                             onOpenChat = { navigate(Screen.CHAT) },
                             onOpenPermissions = { navigate(Screen.PERMISSIONS) },
                             onOpenSettings = {
@@ -432,7 +553,7 @@ private fun LockScreen(
             color = ReetuColors.textPrimary,
         )
         Text(
-            text = "Unlock with your fingerprint or face to continue.",
+            text = "Unlock with fingerprint, face, or your device screen lock to continue.",
             style = type.bodySmall,
             color = ReetuColors.textSecondary,
             textAlign = TextAlign.Center,

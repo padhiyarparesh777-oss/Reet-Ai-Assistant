@@ -244,7 +244,7 @@ fun EmptyState(
                 imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.size(28.dp),
-                tint = ReetuColors.textMuted,
+                tint = ReetuColors.textSecondary,
             )
             Spacer(Modifier.height(ReetuSpacing.md))
         }
@@ -386,7 +386,7 @@ fun InlineBanner(
         }
     }
     val railColor = when (tone) {
-        StatusTone.NEUTRAL -> ReetuColors.textMuted
+        StatusTone.NEUTRAL -> ReetuColors.textSecondary
         StatusTone.ACCENT -> ReetuColors.accent
         StatusTone.SUCCESS -> ReetuColors.success
         StatusTone.WARNING -> ReetuColors.warning
@@ -430,7 +430,7 @@ fun InlineBanner(
             if (onDismiss != null) {
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,

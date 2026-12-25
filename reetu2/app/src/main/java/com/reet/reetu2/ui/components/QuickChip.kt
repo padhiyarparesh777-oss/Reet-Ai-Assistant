@@ -54,7 +54,7 @@ fun QuickChip(
         color = bg,
         border = BorderStroke(1.dp, borderColor),
         tonalElevation = 0.dp,
-        modifier = modifier.sizeIn(minHeight = 40.dp),
+        modifier = modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 9.dp),

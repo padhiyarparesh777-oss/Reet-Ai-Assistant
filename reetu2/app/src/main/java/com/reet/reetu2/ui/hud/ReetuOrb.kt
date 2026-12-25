@@ -1,5 +1,10 @@
 package com.reet.reetu2.ui.hud
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -17,9 +22,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +37,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
 import com.reet.reetu2.ui.theme.ReetuColors
+import androidx.core.content.ContextCompat
 import com.reet.reetu2.ui.theme.ReetuMotion
 import kotlin.math.PI
 import kotlin.math.cos
@@ -53,7 +63,27 @@ fun ReetuOrb(
     actingStepTick: Int = 0,
     onClick: (() -> Unit)? = null,
 ) {
-    val animations = LocalAnimationsEnabled.current
+    val context = LocalContext.current
+    var powerSaveMode by remember { mutableStateOf(isPowerSaveMode(context)) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                powerSaveMode = isPowerSaveMode(context)
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+    val rawAnimations = LocalAnimationsEnabled.current
+    // Keep the idle orb static in Battery Saver, matching the overlay service behaviour.
+    val animations = rawAnimations && !(state == OrbState.IDLE && powerSaveMode)
     val boxSize = orbSize * 1.36f // 176dp orb inside ~240dp halo box
 
     val clampedRms by animateFloatAsState(
@@ -392,3 +422,7 @@ fun ReetuOrb(
         }
     }
 }
+
+private fun isPowerSaveMode(context: Context): Boolean = runCatching {
+    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+}.getOrDefault(false)

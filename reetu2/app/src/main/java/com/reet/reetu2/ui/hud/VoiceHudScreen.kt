@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,12 +23,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryFull
 import androidx.compose.material.icons.outlined.Brightness6
@@ -44,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +73,7 @@ import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.Role
 import com.reet.reetu2.phone.PermissionHub
+import com.reet.reetu2.ui.components.ConfirmSheet
 import com.reet.reetu2.ui.components.InlineBanner
 import com.reet.reetu2.ui.components.MicButton
 import com.reet.reetu2.ui.components.QuickChip
@@ -78,6 +84,7 @@ import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuMotion
+import com.reet.reetu2.ui.permissions.PermissionPrefs
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.ChatViewModel
 import com.reet.reetu2.voice.NeuralTtsUtils
@@ -102,6 +109,8 @@ private val defaultHudChips = listOf(
 fun VoiceHudScreen(
     chatViewModel: ChatViewModel,
     autoListenTriggerSeq: Int = 0,
+    handledAutoListenSeq: Int = 0,
+    onAutoListenConsumed: ((Int) -> Unit)? = null,
     onOpenChat: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -121,13 +130,16 @@ fun VoiceHudScreen(
     val speech = remember(context) { SpeechInput(context) }
 
     var listening by remember { mutableStateOf(false) }
+    var transcribing by remember { mutableStateOf(false) }
     var rmsLevel by remember { mutableFloatStateOf(0f) }
     var partialTranscript by remember { mutableStateOf("") }
     var lastCommand by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var speechUnavailable by remember { mutableStateOf(false) }
     var permissionBlockerMessage by remember { mutableStateOf<String?>(null) }
-    var micDeniedNeedsSettings by remember { mutableStateOf(false) }
+    var micDeniedNeedsSettings by remember {
+        mutableStateOf(PermissionPrefs.isMicPermanentlyDenied(context))
+    }
     var showRecentReply by remember { mutableStateOf(false) }
 
     var localActing by remember { mutableStateOf(false) }
@@ -135,7 +147,7 @@ fun VoiceHudScreen(
     var actingTick by remember { mutableIntStateOf(0) }
     var baselineMessageId by remember { mutableStateOf(chatState.messages.lastOrNull()?.id ?: 0L) }
 
-    var handledAutoListenSeq by remember { mutableIntStateOf(0) }
+    var localHandledAutoListenSeq by remember { mutableIntStateOf(handledAutoListenSeq) }
     var handledStopBusSeq by remember { mutableIntStateOf(stopBusSeq) }
 
     val latestSettings by rememberUpdatedState(settings)
@@ -150,9 +162,12 @@ fun VoiceHudScreen(
         perms = PermissionHub.snapshot(context)
         if (perms.micGranted) {
             micDeniedNeedsSettings = false
+            PermissionPrefs.clearMicDenial(context)
             if (permissionBlockerMessage?.contains("Microphone", ignoreCase = true) == true) {
                 permissionBlockerMessage = null
             }
+        } else if (PermissionPrefs.isMicPermanentlyDenied(context)) {
+            micDeniedNeedsSettings = true
         }
         if (perms.accessibilityOn && permissionBlockerMessage?.contains("Accessibility", ignoreCase = true) == true) {
             permissionBlockerMessage = null
@@ -163,6 +178,13 @@ fun VoiceHudScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshPermissions()
+            }
+            if (event == Lifecycle.Event.ON_STOP) {
+                speech.stop()
+                listening = false
+                transcribing = false
+                rmsLevel = 0f
+                partialTranscript = ""
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -181,6 +203,8 @@ fun VoiceHudScreen(
         speechUnavailable = false
         permissionBlockerMessage = null
         lastCommand = clean
+        actingHint = ""
+        localActing = false
         showRecentReply = true
         baselineMessageId = latestChatState.messages.lastOrNull()?.id ?: 0L
 
@@ -194,9 +218,10 @@ fun VoiceHudScreen(
     }
 
     fun startSpeechNow() {
+        listening = false
+        transcribing = false
+        rmsLevel = 0f
         if (!speech.isAvailable()) {
-            listening = false
-            rmsLevel = 0f
             localActing = false
             speechUnavailable = true
             errorMessage = SpeechInput.UNAVAILABLE_MESSAGE
@@ -213,15 +238,19 @@ fun VoiceHudScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        PermissionPrefs.markMicAsked(context)
         refreshPermissions()
         if (granted) {
             micDeniedNeedsSettings = false
+            PermissionPrefs.clearMicDenial(context)
             startSpeechNow()
         } else {
             val activity = context as? Activity
             val canAskAgain = activity != null &&
                 ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
-            micDeniedNeedsSettings = !canAskAgain
+            val permanentlyDenied = !canAskAgain
+            PermissionPrefs.setMicPermanentlyDenied(context, permanentlyDenied)
+            micDeniedNeedsSettings = permanentlyDenied
             permissionBlockerMessage = if (micDeniedNeedsSettings) {
                 "Microphone permission blocked hai — Permissions Center ya App Info me allow karein."
             } else {
@@ -236,11 +265,15 @@ fun VoiceHudScreen(
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
+            PermissionPrefs.clearMicDenial(context)
+            micDeniedNeedsSettings = false
             startSpeechNow()
-        } else if (micDeniedNeedsSettings) {
+        } else if (micDeniedNeedsSettings || PermissionPrefs.isMicPermanentlyDenied(context)) {
+            micDeniedNeedsSettings = true
             permissionBlockerMessage = "Microphone permission blocked hai — Permissions Center me allow karein."
             onOpenPermissions()
         } else {
+            PermissionPrefs.markMicAsked(context)
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -248,19 +281,29 @@ fun VoiceHudScreen(
     DisposableEffect(speech) {
         speech.onListeningChanged = { active ->
             listening = active
+            if (active) transcribing = false
             if (!active) rmsLevel = 0f
+        }
+        speech.onTranscribing = { active ->
+            transcribing = active
+            if (active) {
+                listening = false
+                rmsLevel = 0f
+            }
         }
         speech.onRmsChanged = { rmsLevel = it }
         speech.onPartial = { partialTranscript = it }
         speech.onFinal = { finalText ->
             partialTranscript = ""
             listening = false
+            transcribing = false
             rmsLevel = 0f
             speech.stop()
             dispatchCommand(finalText)
         }
         speech.onError = { err ->
             listening = false
+            transcribing = false
             rmsLevel = 0f
             partialTranscript = ""
             localActing = false
@@ -275,14 +318,20 @@ fun VoiceHudScreen(
         }
         onDispose {
             speech.destroy()
-            ReetuOrbStateBus.publish(OrbState.IDLE)
+            val current = latestChatState
+            if (!current.isStreaming && !current.speaking) {
+                ReetuOrbStateBus.publish(OrbState.IDLE)
+            }
         }
     }
 
     // Auto-start listening when triggered from Quick Settings tile or Floating Orb.
-    LaunchedEffect(autoListenTriggerSeq) {
-        if (autoListenTriggerSeq > handledAutoListenSeq) {
-            handledAutoListenSeq = autoListenTriggerSeq
+    // Consumption is hoisted to the activity shell so Back/rotation never replays it.
+    val effectiveHandledAutoListenSeq = maxOf(handledAutoListenSeq, localHandledAutoListenSeq)
+    LaunchedEffect(autoListenTriggerSeq, effectiveHandledAutoListenSeq) {
+        if (autoListenTriggerSeq > effectiveHandledAutoListenSeq) {
+            localHandledAutoListenSeq = autoListenTriggerSeq
+            onAutoListenConsumed?.invoke(autoListenTriggerSeq)
             beginListeningOrRequestMic()
         }
     }
@@ -293,6 +342,7 @@ fun VoiceHudScreen(
             handledStopBusSeq = stopBusSeq
             speech.stop()
             listening = false
+            transcribing = false
             rmsLevel = 0f
             partialTranscript = ""
             chatViewModel.stopSpeaking()
@@ -301,17 +351,30 @@ fun VoiceHudScreen(
         }
     }
 
-    // End localActing phase cleanly once a new assistant message lands or timeout elapses.
+    // End fast-path localActing cleanly once a new assistant message lands, streaming/confirm takes over,
+    // or a generous safety cap elapses (no premature 1.2s drop).
     val latestAssistant = chatState.messages.lastOrNull { it.role == Role.ASSISTANT }
-    LaunchedEffect(localActing, latestAssistant?.id) {
-        if (localActing) {
-            if (latestAssistant != null && latestAssistant.id > baselineMessageId) {
-                delay(280L)
-                localActing = false
-            } else {
-                delay(1200L)
-                localActing = false
-            }
+    LaunchedEffect(
+        localActing,
+        latestAssistant?.id,
+        chatState.isStreaming,
+        chatState.pendingConfirmation?.createdAtMs,
+    ) {
+        if (!localActing) return@LaunchedEffect
+        if (chatState.isStreaming || chatState.pendingConfirmation != null) {
+            localActing = false
+        } else if (latestAssistant != null && latestAssistant.id > baselineMessageId) {
+            delay(280L)
+            localActing = false
+        } else {
+            delay(15_000L)
+            localActing = false
+        }
+    }
+
+    LaunchedEffect(chatState.isStreaming, chatState.currentActionSteps.size) {
+        if (chatState.isStreaming && chatState.currentActionSteps.isNotEmpty()) {
+            actingTick += 1
         }
     }
 
@@ -340,12 +403,18 @@ fun VoiceHudScreen(
     } else {
         ""
     }
+    val liveStep = if (chatState.isStreaming) chatState.currentActionSteps.lastOrNull() else null
+    val liveStepLabel = liveStep?.let { step -> step.title.ifBlank { step.message } }.orEmpty()
+    val liveStepDetail = liveStep?.let { step -> step.message.ifBlank { step.title } }.orEmpty()
     val orbState = reduceOrbState(
-        listening = listening,
+        listening = listening && !transcribing,
         speaking = chatState.speaking,
         isStreaming = chatState.isStreaming,
         localActing = localActing,
         streamingPreview = streamingPreview,
+        transcribing = transcribing,
+        hasLiveSteps = chatState.isStreaming && chatState.currentActionSteps.isNotEmpty(),
+        currentStepLabel = liveStepLabel,
     )
 
     LaunchedEffect(orbState) {
@@ -362,11 +431,20 @@ fun VoiceHudScreen(
 
     val displayTranscript = when {
         orbState == OrbState.LISTENING -> partialTranscript
-        orbState == OrbState.THINKING -> lastCommand
-        orbState == OrbState.ACTING -> actingHint.ifBlank { lastCommand }
+        orbState == OrbState.THINKING -> if (transcribing) partialTranscript.ifBlank { "Transcribing…" } else lastCommand
+        orbState == OrbState.ACTING -> when {
+            chatState.isStreaming && liveStepDetail.isNotBlank() -> liveStepDetail
+            actingHint.isNotBlank() -> actingHint
+            else -> lastCommand
+        }
         orbState == OrbState.SPEAKING -> replyPreview.ifBlank { lastCommand }
         showRecentReply && replyPreview.isNotBlank() -> replyPreview
         else -> ""
+    }
+    val effectiveActingHint = if (chatState.isStreaming && liveStepLabel.isNotBlank()) {
+        liveStepLabel
+    } else {
+        actingHint
     }
     val isSecondaryTranscript = orbState == OrbState.LISTENING || orbState == OrbState.THINKING
 
@@ -380,6 +458,7 @@ fun VoiceHudScreen(
             OrbState.LISTENING -> {
                 speech.stop()
                 listening = false
+                transcribing = false
                 rmsLevel = 0f
                 partialTranscript = ""
                 localActing = false
@@ -390,6 +469,11 @@ fun VoiceHudScreen(
                 errorMessage = null
             }
             OrbState.THINKING, OrbState.ACTING -> {
+                speech.stop()
+                listening = false
+                transcribing = false
+                rmsLevel = 0f
+                partialTranscript = ""
                 chatViewModel.stop()
                 localActing = false
                 errorMessage = null
@@ -412,6 +496,7 @@ fun VoiceHudScreen(
         ) {
             TopBar(
                 title = "Reetu",
+                subtitle = chatState.lastProviderLabel.takeIf { it.isNotBlank() },
                 transparent = true,
                 showHairline = false,
                 leading = { ReetuMark(size = 22.dp) },
@@ -477,135 +562,148 @@ fun VoiceHudScreen(
                 },
             )
 
-            Spacer(Modifier.weight(0.18f))
-
-            ReetuOrb(
-                state = orbState,
-                rmsLevel = rmsLevel,
-                actingStepTick = actingTick,
-                onClick = ::handlePrimaryOrbOrMicTap,
-            )
-
-            Spacer(Modifier.height(ReetuSpacing.sm))
-
-            StateLabel(
-                state = orbState,
-                hasTranscript = displayTranscript.isNotBlank(),
-                actingHint = actingHint,
-            )
-
-            Spacer(Modifier.height(ReetuSpacing.sm))
-
-            TranscriptLine(
-                text = displayTranscript,
-                isSecondary = isSecondaryTranscript,
-            )
-
-            if ((orbState == OrbState.SPEAKING || (showRecentReply && replyPreview.isNotBlank())) &&
-                chatState.messages.isNotEmpty()
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
-                Spacer(Modifier.height(ReetuSpacing.xs))
-                TextButton(
-                    onClick = {
-                        speech.stop()
-                        onOpenChat()
-                    },
-                    modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
-                ) {
-                    Text(
-                        text = "Open chat",
-                        style = type.label.copy(fontWeight = FontWeight.Medium),
-                        color = ReetuColors.accent,
-                    )
-                }
-            }
-
-            if (errorMessage != null) {
-                Spacer(Modifier.height(ReetuSpacing.sm))
-                InlineBanner(
-                    message = errorMessage.orEmpty(),
-                    tone = StatusTone.DANGER,
-                    actionLabel = if (speechUnavailable) "Open Chat" else null,
-                    onAction = if (speechUnavailable) {
-                        {
-                            speech.stop()
-                            errorMessage = null
-                            speechUnavailable = false
-                            onOpenChat()
-                        }
-                    } else {
-                        null
-                    },
-                    onDismiss = {
-                        errorMessage = null
-                        speechUnavailable = false
-                    },
-                    modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
-                )
-            } else if (chatState.banner != null) {
-                Spacer(Modifier.height(ReetuSpacing.sm))
-                InlineBanner(
-                    message = chatState.banner.orEmpty(),
-                    tone = StatusTone.WARNING,
-                    onDismiss = chatViewModel::dismissBanner,
-                    modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
-                )
-            }
-
-            Spacer(Modifier.weight(0.28f))
-
-            AnimatedVisibility(
-                visible = orbState != OrbState.LISTENING,
-                enter = fadeIn(tween(if (animations) ReetuMotion.stateCrossfadeMs else 0)),
-                exit = fadeOut(tween(if (animations) ReetuMotion.stateCrossfadeMs else 0)),
-            ) {
-                FlowRow(
+                val viewportHeight = maxHeight
+                val resolvedOrbSize = if (viewportHeight < 380.dp) 136.dp else 176.dp
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = ReetuSpacing.screenMarginHud),
-                    horizontalArrangement = Arrangement.spacedBy(ReetuSpacing.xs, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(ReetuSpacing.xs),
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = viewportHeight)
+                        .padding(vertical = ReetuSpacing.sm),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    defaultHudChips.forEach { chip ->
-                        QuickChip(
-                            label = chip.label,
-                            icon = chip.icon,
-                            enabled = !chatState.isStreaming,
+                    ReetuOrb(
+                        state = orbState,
+                        orbSize = resolvedOrbSize,
+                        rmsLevel = rmsLevel,
+                        actingStepTick = actingTick,
+                        onClick = ::handlePrimaryOrbOrMicTap,
+                    )
+
+                    Spacer(Modifier.height(ReetuSpacing.sm))
+
+                    StateLabel(
+                        state = orbState,
+                        hasTranscript = displayTranscript.isNotBlank(),
+                        actingHint = effectiveActingHint,
+                    )
+
+                    Spacer(Modifier.height(ReetuSpacing.sm))
+
+                    TranscriptLine(
+                        text = displayTranscript,
+                        isSecondary = isSecondaryTranscript,
+                    )
+
+                    if ((orbState == OrbState.SPEAKING || (showRecentReply && replyPreview.isNotBlank())) &&
+                        chatState.messages.isNotEmpty()
+                    ) {
+                        Spacer(Modifier.height(ReetuSpacing.xs))
+                        TextButton(
                             onClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                dispatchCommand(chip.command)
+                                speech.stop()
+                                onOpenChat()
                             },
+                            modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                        ) {
+                            Text(
+                                text = "Open chat",
+                                style = type.label.copy(fontWeight = FontWeight.Medium),
+                                color = ReetuColors.accent,
+                            )
+                        }
+                    }
+
+                    if (errorMessage != null) {
+                        Spacer(Modifier.height(ReetuSpacing.sm))
+                        InlineBanner(
+                            message = errorMessage.orEmpty(),
+                            tone = StatusTone.DANGER,
+                            actionLabel = if (speechUnavailable) "Open Chat" else null,
+                            onAction = if (speechUnavailable) {
+                                {
+                                    speech.stop()
+                                    errorMessage = null
+                                    speechUnavailable = false
+                                    onOpenChat()
+                                }
+                            } else {
+                                null
+                            },
+                            onDismiss = {
+                                errorMessage = null
+                                speechUnavailable = false
+                            },
+                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
+                        )
+                    } else if (chatState.banner != null) {
+                        Spacer(Modifier.height(ReetuSpacing.sm))
+                        InlineBanner(
+                            message = chatState.banner.orEmpty(),
+                            tone = StatusTone.WARNING,
+                            onDismiss = chatViewModel::dismissBanner,
+                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
+                        )
+                    }
+
+                    Spacer(Modifier.height(ReetuSpacing.md))
+
+                    AnimatedVisibility(
+                        visible = orbState != OrbState.LISTENING,
+                        enter = fadeIn(tween(if (animations) ReetuMotion.stateCrossfadeMs else 0)),
+                        exit = fadeOut(tween(if (animations) ReetuMotion.stateCrossfadeMs else 0)),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ReetuSpacing.screenMarginHud),
+                            horizontalArrangement = Arrangement.spacedBy(ReetuSpacing.xs, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(ReetuSpacing.xs),
+                        ) {
+                            defaultHudChips.forEach { chip ->
+                                QuickChip(
+                                    label = chip.label,
+                                    icon = chip.icon,
+                                    enabled = !chatState.isStreaming,
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                        dispatchCommand(chip.command)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (permissionBlockerMessage != null) {
+                        Spacer(Modifier.height(ReetuSpacing.sm))
+                        InlineBanner(
+                            message = permissionBlockerMessage.orEmpty(),
+                            tone = StatusTone.WARNING,
+                            actionLabel = "Open Permissions",
+                            onAction = {
+                                permissionBlockerMessage = null
+                                onOpenPermissions()
+                            },
+                            onDismiss = { permissionBlockerMessage = null },
+                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
+                        )
+                    } else if (!perms.micGranted) {
+                        Spacer(Modifier.height(ReetuSpacing.sm))
+                        InlineBanner(
+                            message = "Microphone permission off hai — tap to allow voice input.",
+                            tone = StatusTone.WARNING,
+                            actionLabel = "Permissions",
+                            onAction = onOpenPermissions,
+                            modifier = Modifier.padding(horizontal = ReetuSpacing.screenMarginHud),
                         )
                     }
                 }
-            }
-
-            Spacer(Modifier.weight(0.16f))
-
-            if (permissionBlockerMessage != null) {
-                InlineBanner(
-                    message = permissionBlockerMessage.orEmpty(),
-                    tone = StatusTone.WARNING,
-                    actionLabel = "Open Permissions",
-                    onAction = {
-                        permissionBlockerMessage = null
-                        onOpenPermissions()
-                    },
-                    onDismiss = { permissionBlockerMessage = null },
-                    modifier = Modifier
-                        .padding(horizontal = ReetuSpacing.screenMarginHud)
-                        .padding(bottom = ReetuSpacing.sm),
-                )
-            } else if (!perms.micGranted) {
-                InlineBanner(
-                    message = "Microphone permission off hai — tap to allow voice input.",
-                    tone = StatusTone.WARNING,
-                    actionLabel = "Permissions",
-                    onAction = onOpenPermissions,
-                    modifier = Modifier
-                        .padding(horizontal = ReetuSpacing.screenMarginHud)
-                        .padding(bottom = ReetuSpacing.sm),
-                )
             }
 
             if (showPermPill) {
@@ -613,7 +711,7 @@ fun VoiceHudScreen(
                     snapshot = perms,
                     onClick = onOpenPermissions,
                 )
-                Spacer(Modifier.height(ReetuSpacing.md))
+                Spacer(Modifier.height(ReetuSpacing.xs))
             }
 
             MicButton(
@@ -621,7 +719,45 @@ fun VoiceHudScreen(
                 onClick = ::handlePrimaryOrbOrMicTap,
             )
 
-            Spacer(Modifier.height(ReetuSpacing.lg))
+            Spacer(Modifier.height(ReetuSpacing.md))
+        }
+    }
+
+    chatState.pendingConfirmation?.let { pending ->
+        key(pending.createdAtMs) {
+            var confirmed by remember(pending.createdAtMs) { mutableStateOf(false) }
+            val remainingMillis = remember(pending.createdAtMs, pending.expiresAtMs) {
+                (pending.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            }
+            if (remainingMillis <= 0L) {
+                LaunchedEffect(pending.createdAtMs) {
+                    chatViewModel.cancelPendingAction()
+                }
+            } else {
+                val detailText = buildString {
+                    if (pending.detail.isNotBlank()) {
+                        append(pending.detail)
+                        append("\n\n")
+                    }
+                    append("Haan/Nahi bol sakte ho ya buttons dabao")
+                }
+                ConfirmSheet(
+                    title = pending.promptHinglish,
+                    detail = detailText,
+                    confirmLabel = "Haan, kar do",
+                    cancelLabel = "Nahi",
+                    autoCancelMillis = remainingMillis,
+                    onDismiss = {
+                        if (!confirmed) {
+                            chatViewModel.cancelPendingAction()
+                        }
+                    },
+                    onConfirm = {
+                        confirmed = true
+                        chatViewModel.confirmPendingAction()
+                    },
+                )
+            }
         }
     }
 }

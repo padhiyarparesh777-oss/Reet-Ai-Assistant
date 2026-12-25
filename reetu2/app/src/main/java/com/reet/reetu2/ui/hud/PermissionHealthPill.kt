@@ -24,6 +24,7 @@ import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
 
 data class CorePermissionSummary(
     val readyCount: Int,
@@ -40,7 +41,6 @@ fun PermissionSnapshot.coreSummary(): CorePermissionSummary {
         notificationsGranted,
         dndAccessGranted,
         writeSettingsGranted,
-        deviceAdminOn,
     )
     return CorePermissionSummary(
         readyCount = core.count { it },
@@ -65,7 +65,7 @@ fun PermissionHealthPill(
         color = ReetuColors.surface2,
         border = BorderStroke(1.dp, ReetuColors.hairline),
         tonalElevation = 0.dp,
-        modifier = modifier.sizeIn(minHeight = 36.dp),
+        modifier = modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

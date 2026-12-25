@@ -22,12 +22,18 @@ fun reduceOrbState(
     isStreaming: Boolean,
     localActing: Boolean = false,
     streamingPreview: String = "",
+    transcribing: Boolean = false,
+    hasLiveSteps: Boolean = false,
+    currentStepLabel: String = "",
 ): OrbState = when {
     listening -> OrbState.LISTENING
+    transcribing -> OrbState.THINKING
     localActing -> OrbState.ACTING
     speaking -> OrbState.SPEAKING
     isStreaming -> {
-        val hintsAction = streamingPreview.contains("REET_ACTION", ignoreCase = true) ||
+        val hintsAction = hasLiveSteps ||
+            currentStepLabel.isNotBlank() ||
+            streamingPreview.contains("REET_ACTION", ignoreCase = true) ||
             streamingPreview.contains("Checking device", ignoreCase = true) ||
             streamingPreview.contains("**Phone Actions**", ignoreCase = true)
         if (hintsAction) OrbState.ACTING else OrbState.THINKING
