@@ -131,7 +131,7 @@ fun ChatHistorySheet(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search chats…", style = type.bodySmall, color = ReetuColors.textMuted) },
+                placeholder = { Text("Search chats…", style = type.bodySmall, color = ReetuColors.textSecondary) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Search,
@@ -325,7 +325,7 @@ private fun HistoryRow(
                     Text(
                         text = TimeUtils.dateTime(conversation.updatedAt),
                         style = type.meta,
-                        color = ReetuColors.textMuted,
+                        color = ReetuColors.textSecondary,
                     )
                 }
                 IconButton(

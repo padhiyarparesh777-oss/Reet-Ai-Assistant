@@ -101,6 +101,7 @@ fun ChatComposer(
     supportsImages: Boolean = true,
     transcriptionConfigured: Boolean = false,
     isListening: Boolean = false,
+    isTranscribing: Boolean = false,
     voicePartial: String = "",
     onDraftChange: (String) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
@@ -264,7 +265,7 @@ fun ChatComposer(
                                 .widthIn(max = 180.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 8.dp, end = 24.dp, top = 6.dp, bottom = 6.dp),
+                                modifier = Modifier.padding(start = 8.dp, end = 36.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (attachment.kind == AttachmentKind.IMAGE) {
@@ -302,19 +303,25 @@ fun ChatComposer(
                                 }
                             }
                         }
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Remove attachment",
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(3.dp)
-                                .size(18.dp)
+                                .size(ReetuSpacing.minTouchTarget)
                                 .clip(CircleShape)
-                                .background(ReetuColors.surface1)
-                                .clickable { onRemoveAttachment(index) }
-                                .padding(2.dp),
-                            tint = ReetuColors.textSecondary,
-                        )
+                                .clickable { onRemoveAttachment(index) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Remove attachment",
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(ReetuColors.surface1)
+                                    .padding(3.dp),
+                                tint = ReetuColors.textSecondary,
+                            )
+                        }
                     }
                 }
             }
@@ -365,13 +372,13 @@ fun ChatComposer(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (draft.isBlank()) {
                         Text(
-                            text = if (isListening) {
-                                "Listening… ${voicePartial.ifBlank { "boliye" }}"
-                            } else {
-                                "Message Reetu…"
+                            text = when {
+                                isTranscribing -> "Transcribing…"
+                                isListening -> "Listening… ${voicePartial.ifBlank { "boliye" }}"
+                                else -> "Message Reetu…"
                             },
                             style = type.body,
-                            color = if (isListening) ReetuColors.accent else ReetuColors.textMuted,
+                            color = if (isListening || isTranscribing) ReetuColors.accent else ReetuColors.textSecondary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         )
                     }
@@ -394,7 +401,7 @@ fun ChatComposer(
                 ) {
                     IconButton(
                         onClick = { showSheet = true },
-                        modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Add,
@@ -406,33 +413,36 @@ fun ChatComposer(
 
                     WebSearchChip(enabled = webSearchEnabled, onClick = onToggleWebSearch)
                     Spacer(Modifier.width(6.dp))
-                    ModelPillButton(
-                        label = modelLabel,
-                        onClick = onOpenModelPicker,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-
-                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        ModelPillButton(
+                            label = modelLabel,
+                            onClick = onOpenModelPicker,
+                        )
+                    }
 
                     if (!isStreaming) {
                         FilledIconButton(
                             onClick = {
-                                if (speaking && !isListening) onStopSpeaking() else onToggleMic()
+                                if (speaking && !isListening && !isTranscribing) onStopSpeaking() else onToggleMic()
                             },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .graphicsLayer {
                                     scaleX = micScale
                                     scaleY = micScale
                                 },
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = micContainerColor,
-                                contentColor = if (isListening || speaking) ReetuColors.accent else ReetuColors.textSecondary,
+                                contentColor = if (isListening || speaking || isTranscribing) ReetuColors.accent else ReetuColors.textSecondary,
                             ),
                         ) {
                             Icon(
-                                imageVector = if (isListening || speaking) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                imageVector = if (isListening || speaking || isTranscribing) Icons.Outlined.Stop else Icons.Outlined.Mic,
                                 contentDescription = when {
+                                    isTranscribing -> "Stop transcribing"
                                     isListening -> "Stop listening"
                                     speaking -> "Stop speaking"
                                     else -> "Voice input"
@@ -496,7 +506,7 @@ private fun WebSearchChip(enabled: Boolean, onClick: () -> Unit) {
             1.dp,
             if (enabled) ReetuColors.accent.copy(alpha = 0.5f) else ReetuColors.hairline,
         ),
-        modifier = Modifier.sizeIn(minHeight = 34.dp),
+        modifier = Modifier.sizeIn(minHeight = 48.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -530,7 +540,7 @@ private fun ModelPillButton(
         shape = RoundedCornerShape(ReetuRadius.pill),
         color = ReetuColors.surface2,
         border = BorderStroke(1.dp, ReetuColors.hairline),
-        modifier = modifier.sizeIn(minHeight = 34.dp, maxWidth = 140.dp),
+        modifier = modifier.sizeIn(minHeight = 48.dp, maxWidth = 140.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
@@ -548,7 +558,7 @@ private fun ModelPillButton(
             Icon(
                 imageVector = Icons.Outlined.ExpandMore,
                 contentDescription = "Choose model",
-                tint = ReetuColors.textMuted,
+                tint = ReetuColors.textSecondary,
                 modifier = Modifier.size(14.dp),
             )
         }

@@ -58,8 +58,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.core.Conversation
 import com.reet.reetu2.core.ModelSpec
@@ -82,6 +88,9 @@ import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.StatusPill
 import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.components.TopBar
+import com.reet.reetu2.ui.hud.OrbState
+import com.reet.reetu2.ui.hud.ReetuOrbStateBus
+import com.reet.reetu2.ui.hud.reduceOrbState
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuRadius
@@ -104,26 +113,72 @@ fun ChatScreen(
     val listState = rememberLazyListState()
 
     val inlineSpeech = remember(context) { SpeechInput(context) }
+    val revealedStepKeys = remember { mutableMapOf<String, Boolean>() }
     var isVoiceListening by remember { mutableStateOf(false) }
+    var isVoiceTranscribing by remember { mutableStateOf(false) }
     var voicePartial by remember { mutableStateOf("") }
+    val latestState = rememberUpdatedState(state)
+    val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
+    var handledStopBusSeq by remember { mutableIntStateOf(stopBusSeq) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(inlineSpeech) {
-        inlineSpeech.onListeningChanged = { isVoiceListening = it }
+        inlineSpeech.onListeningChanged = { active ->
+            isVoiceListening = active
+            if (active) isVoiceTranscribing = false
+        }
+        inlineSpeech.onTranscribing = { active ->
+            isVoiceTranscribing = active
+            if (active) isVoiceListening = false
+        }
         inlineSpeech.onPartial = { voicePartial = it }
         inlineSpeech.onFinal = { spoken ->
             voicePartial = ""
             isVoiceListening = false
+            isVoiceTranscribing = false
             inlineSpeech.stop()
-            if (!state.isStreaming) {
+            if (!latestState.value.isStreaming) {
                 viewModel.sendVoiceCommand(spoken)
             }
         }
         inlineSpeech.onError = { err ->
             isVoiceListening = false
+            isVoiceTranscribing = false
             voicePartial = ""
             viewModel.notify(err)
         }
-        onDispose { inlineSpeech.destroy() }
+        onDispose {
+            inlineSpeech.destroy()
+            val current = latestState.value
+            if (!current.speaking && !current.isStreaming) {
+                ReetuOrbStateBus.publish(OrbState.IDLE)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, inlineSpeech) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                inlineSpeech.stop()
+                isVoiceListening = false
+                isVoiceTranscribing = false
+                voicePartial = ""
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(stopBusSeq) {
+        if (stopBusSeq > handledStopBusSeq) {
+            handledStopBusSeq = stopBusSeq
+            inlineSpeech.stop()
+            isVoiceListening = false
+            isVoiceTranscribing = false
+            voicePartial = ""
+            viewModel.stopSpeaking()
+            viewModel.stop()
+        }
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -132,6 +187,7 @@ fun ChatScreen(
         if (granted) {
             viewModel.stopSpeaking()
             voicePartial = ""
+            isVoiceTranscribing = false
             inlineSpeech.start(state.speechLanguage)
         } else {
             viewModel.notify("Microphone permission off hai — Permissions Center me allow karein ya yahan type karein.")
@@ -166,6 +222,28 @@ fun ChatScreen(
         modelLabel(state.models, state.activeModelKey)
     }
     val lastAssistantId = state.messages.lastOrNull { it.role == Role.ASSISTANT }?.id
+    val streamingPreview = if (state.isStreaming) {
+        state.messages.firstOrNull { it.id == state.streamingMessageId }?.content.orEmpty()
+    } else {
+        ""
+    }
+    val liveStepLabel = if (state.isStreaming) {
+        state.currentActionSteps.lastOrNull()?.let { it.title.ifBlank { it.message } }.orEmpty()
+    } else {
+        ""
+    }
+    val orbState = reduceOrbState(
+        listening = isVoiceListening,
+        speaking = state.speaking,
+        isStreaming = state.isStreaming,
+        transcribing = isVoiceTranscribing,
+        hasLiveSteps = state.isStreaming && state.currentActionSteps.isNotEmpty(),
+        currentStepLabel = liveStepLabel,
+        streamingPreview = streamingPreview,
+    )
+    LaunchedEffect(orbState) {
+        ReetuOrbStateBus.publish(orbState)
+    }
 
     Box(
         modifier = Modifier
@@ -343,7 +421,10 @@ fun ChatScreen(
                             .weight(1f)
                             .clickable(onClick = onOpenProjects),
                     )
-                    TextButton(onClick = { viewModel.assignProject(null) }) {
+                    TextButton(
+                        onClick = { viewModel.assignProject(null) },
+                        modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                    ) {
                         Text("Clear", style = type.meta, color = ReetuColors.accent)
                     }
                 }
@@ -367,6 +448,11 @@ fun ChatScreen(
                     ) {
                         items(state.messages, key = { it.id }) { message ->
                             Box(modifier = Modifier.animateItem()) {
+                                val liveSteps = if (state.isStreaming && message.id == state.streamingMessageId) {
+                                    state.currentActionSteps
+                                } else {
+                                    state.messageActionSteps[message.id].orEmpty()
+                                }
                                 MessageRow(
                                     message = message,
                                     isStreaming = state.isStreaming && message.id == state.streamingMessageId,
@@ -378,6 +464,8 @@ fun ChatScreen(
                                     onFeedback = { target, value -> viewModel.setFeedback(target, value) },
                                     onSpeak = { viewModel.speakMessage(it) },
                                     onStopSpeaking = { viewModel.stopSpeaking() },
+                                    liveSteps = liveSteps,
+                                    revealedStepKeys = revealedStepKeys,
                                 )
                             }
                         }
@@ -416,7 +504,8 @@ fun ChatScreen(
                 modelLabel = activeModelShort,
                 supportsImages = state.activeModel?.supportsImages ?: true,
                 transcriptionConfigured = state.transcriptionConfigured,
-                isListening = isVoiceListening,
+                isListening = isVoiceListening || isVoiceTranscribing,
+                isTranscribing = isVoiceTranscribing,
                 voicePartial = voicePartial,
                 onDraftChange = viewModel::setDraft,
                 onRemoveAttachment = viewModel::removePendingAttachment,
@@ -427,9 +516,11 @@ fun ChatScreen(
                 onOpenModelPicker = { showModelPicker = true },
                 onAttachmentsPicked = viewModel::addAttachments,
                 onToggleMic = {
-                    if (isVoiceListening) {
+                    if (isVoiceListening || isVoiceTranscribing) {
                         inlineSpeech.stop()
                         voicePartial = ""
+                        isVoiceListening = false
+                        isVoiceTranscribing = false
                     } else {
                         val granted = ContextCompat.checkSelfPermission(
                             context,
@@ -438,6 +529,7 @@ fun ChatScreen(
                         if (granted) {
                             viewModel.stopSpeaking()
                             voicePartial = ""
+                            isVoiceTranscribing = false
                             inlineSpeech.start(state.speechLanguage)
                         } else {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -519,6 +611,44 @@ fun ChatScreen(
             onDismiss = { showProjectPicker = false },
         )
     }
+
+    state.pendingConfirmation?.let { pending ->
+        key(pending.createdAtMs) {
+            var confirmed by remember(pending.createdAtMs) { mutableStateOf(false) }
+            val remainingMillis = remember(pending.createdAtMs, pending.expiresAtMs) {
+                (pending.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            }
+            if (remainingMillis <= 0L) {
+                LaunchedEffect(pending.createdAtMs) {
+                    viewModel.cancelPendingAction()
+                }
+            } else {
+                val detailText = buildString {
+                    if (pending.detail.isNotBlank()) {
+                        append(pending.detail)
+                        append("\n\n")
+                    }
+                    append("Haan/Nahi bol sakte ho ya buttons dabao")
+                }
+                ConfirmSheet(
+                    title = pending.promptHinglish,
+                    detail = detailText,
+                    confirmLabel = "Haan, kar do",
+                    cancelLabel = "Nahi",
+                    autoCancelMillis = remainingMillis,
+                    onDismiss = {
+                        if (!confirmed) {
+                            viewModel.cancelPendingAction()
+                        }
+                    },
+                    onConfirm = {
+                        confirmed = true
+                        viewModel.confirmPendingAction()
+                    },
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -578,7 +708,7 @@ private fun MinimalEmptyChat(
                             Text(
                                 text = TimeUtils.shortDate(conv.updatedAt),
                                 style = type.meta,
-                                color = ReetuColors.textMuted,
+                                color = ReetuColors.textSecondary,
                             )
                         }
                     }
@@ -656,6 +786,7 @@ private fun ModelPickerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .sizeIn(minHeight = ReetuSpacing.minTouchTarget)
                                 .clip(RoundedCornerShape(ReetuRadius.sm))
                                 .clickable { onSelect(model.key) }
                                 .padding(horizontal = 4.dp, vertical = 8.dp),
@@ -666,7 +797,7 @@ private fun ModelPickerSheet(
                                 onClick = { onSelect(model.key) },
                                 colors = RadioButtonDefaults.colors(
                                     selectedColor = ReetuColors.accent,
-                                    unselectedColor = ReetuColors.textMuted,
+                                    unselectedColor = ReetuColors.textSecondary,
                                 ),
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -728,6 +859,7 @@ private fun ProjectPickerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .sizeIn(minHeight = ReetuSpacing.minTouchTarget)
                                 .clip(RoundedCornerShape(ReetuRadius.sm))
                                 .clickable { onSelect(null) }
                                 .padding(horizontal = 8.dp, vertical = 10.dp),
@@ -740,6 +872,7 @@ private fun ProjectPickerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .sizeIn(minHeight = ReetuSpacing.minTouchTarget)
                                 .clip(RoundedCornerShape(ReetuRadius.sm))
                                 .clickable { onSelect(project.id) }
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
@@ -750,7 +883,7 @@ private fun ProjectPickerDialog(
                                 onClick = { onSelect(project.id) },
                                 colors = RadioButtonDefaults.colors(
                                     selectedColor = ReetuColors.accent,
-                                    unselectedColor = ReetuColors.textMuted,
+                                    unselectedColor = ReetuColors.textSecondary,
                                 ),
                             )
                             Text(

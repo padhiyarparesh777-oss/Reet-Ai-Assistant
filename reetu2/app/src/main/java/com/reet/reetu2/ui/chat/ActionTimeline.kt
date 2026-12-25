@@ -87,9 +87,19 @@ object ActionStepParser {
         val headerMatch = FOOTER_HEADER_REGEX.find(noTagsText)
         val proseBeforeFooter = if (headerMatch != null) {
             val footerBlock = noTagsText.substring(headerMatch.range.last + 1)
+            var lastFooterStepIdx = -1
+            var stopFooter = false
             footerBlock.lines().forEachIndexed { idx, rawLine ->
+                if (stopFooter) return@forEachIndexed
                 val line = rawLine.trim()
                 if (line.isBlank()) return@forEachIndexed
+                if (line.startsWith("**Sources**", ignoreCase = true)) {
+                    stopFooter = true
+                    return@forEachIndexed
+                }
+                if (line.startsWith("_Saved to memory:", ignoreCase = true) && line.endsWith("_")) {
+                    return@forEachIndexed
+                }
                 val m = FOOTER_LINE_REGEX.find(line)
                 if (m != null) {
                     val mark = m.groupValues[1]
@@ -124,6 +134,16 @@ object ActionStepParser {
                             rawDetails = rawMsg,
                             durationLabel = duration,
                         ),
+                    )
+                    lastFooterStepIdx = steps.lastIndex
+                } else if (lastFooterStepIdx >= 0) {
+                    // Preserve continuation lines (multi-line read_screen/find_contact output).
+                    val previous = steps[lastFooterStepIdx]
+                    val appendedRaw = if (previous.rawDetails.isBlank()) line else previous.rawDetails + "\n" + line
+                    val appendedDetail = if (previous.detail.isBlank()) line else previous.detail + "\n" + line
+                    steps[lastFooterStepIdx] = previous.copy(
+                        detail = appendedDetail,
+                        rawDetails = appendedRaw,
                     )
                 }
             }
@@ -195,6 +215,7 @@ object ActionStepParser {
         "open_settings" -> "Open settings"
         "set_alarm" -> "Set alarm"
         "set_timer" -> "Set timer"
+        "create_calendar_event" -> "Calendar event"
         "dial_number" -> "Open dialer"
         "call_number" -> "Call"
         "open_whatsapp" -> "WhatsApp"
@@ -231,22 +252,35 @@ object ActionStepParser {
     private fun inferToolFromMessage(message: String): String {
         val m = message.lowercase(Locale.ROOT)
         return when {
-            m.contains("brightness") -> "set_brightness"
-            m.contains("volume") || m.contains("mute") -> "set_volume"
-            m.contains("flashlight") || m.contains("torch") -> "toggle_flashlight"
-            m.contains("do not disturb") || m.contains("dnd") -> "set_dnd"
-            m.contains("battery") || m.contains("ram") || m.contains("storage") -> "device_status"
+            m.contains("brightness") || m.contains("chamak") || m.contains("ujla") -> "set_brightness"
+            m.contains("volume") || m.contains("awaaz") || m.contains("aawaz") || m.contains("mute") || m.contains("silent") -> "set_volume"
+            m.contains("flashlight") || m.contains("torch") || m.contains("batti") -> "toggle_flashlight"
+            m.contains("do not disturb") || m.contains("dnd") || m.contains("disturb") -> "set_dnd"
+            m.contains("calendar") || m.contains("event") || m.contains("meeting") || m.contains("appointment") -> "create_calendar_event"
+            m.contains("reminder") || m.contains("remind") || m.contains("yaad dila") -> "set_reminder"
+            m.contains("yaad rakh") || m.contains("remember") -> "remember_fact"
+            m.contains("note") -> "save_note"
+            m.contains("auto rotate") || m.contains("auto-rotate") || m.contains("rotation") -> "set_auto_rotate"
+            m.contains("timeout") -> "set_screen_timeout"
+            m.contains("ringer") || m.contains("vibrate") -> "set_ringer_mode"
+            m.contains("wi-fi") || m.contains("wifi") || m.contains("bluetooth") || m.contains("hotspot") || m.contains("airplane") || m.contains("flight mode") -> "quick_toggle"
+            m.contains("alarm") -> "set_alarm"
+            m.contains("timer") -> "set_timer"
+            m.contains("clipboard") -> "read_clipboard"
+            m.contains("sms") -> "compose_sms"
+            m.contains("call") -> "call_number"
+            m.contains("battery") || m.contains("ram") || m.contains("storage") || m.contains("memory") -> "device_status"
             m.contains("lock") -> "lock_device"
             m.contains("youtube") -> "play_youtube"
-            m.contains("spotify") -> "play_spotify"
+            m.contains("spotify") || m.contains("song") || m.contains("gaana") -> "play_spotify"
             m.contains("whatsapp") -> "open_whatsapp"
-            m.contains("screen") && m.contains("read") -> "read_screen"
-            m.contains("scroll") -> "scroll"
-            m.contains("tap") || m.contains("clicked") || m.contains("touch") -> "tap_text"
-            m.contains("typed") -> "type_text"
-            m.contains("settings") -> "open_settings"
-            m.contains("opened") -> "open_app"
-            m.contains("closed") -> "close_app"
+            m.contains("screen") && (m.contains("read") || m.contains("padh")) -> "read_screen"
+            m.contains("scroll") || m.contains("neeche") || m.contains("upar") -> "scroll"
+            m.contains("typed") || m.contains("likha") || m.contains("type") -> "type_text"
+            m.contains("tap") || m.contains("clicked") || m.contains("touch") || m.contains("daba") -> "tap_text"
+            m.contains("settings") || m.contains("setting") -> "open_settings"
+            m.contains("opened") || m.contains("khola") -> "open_app"
+            m.contains("closed") || m.contains("band") -> "close_app"
             else -> "phone_control"
         }
     }
@@ -257,11 +291,13 @@ fun ActionTimeline(
     steps: List<ActionStepItem>,
     modifier: Modifier = Modifier,
     collapsedMax: Int = 4,
+    revealedStepKeys: MutableMap<String, Boolean>? = null,
+    revealScopeKey: String = "",
 ) {
     if (steps.isEmpty()) return
     val type = LocalReetuTypography.current
     val animations = LocalAnimationsEnabled.current
-    var showAll by remember(steps.size) { mutableStateOf(false) }
+    var showAll by remember(revealScopeKey) { mutableStateOf(false) }
 
     val visibleSteps = if (showAll || steps.size <= collapsedMax) steps else steps.take(collapsedMax)
 
@@ -270,11 +306,18 @@ fun ActionTimeline(
         verticalArrangement = Arrangement.spacedBy(ReetuSpacing.xs),
     ) {
         visibleSteps.forEachIndexed { index, step ->
-            var revealed by remember(step.id) { mutableStateOf(!animations) }
-            LaunchedEffect(step.id, animations) {
-                if (animations && !revealed) {
+            val scopedKey = if (revealScopeKey.isNotBlank()) "$revealScopeKey:${step.id}" else step.id
+            var revealed by remember(scopedKey) {
+                mutableStateOf(!animations || revealedStepKeys?.get(scopedKey) == true)
+            }
+            LaunchedEffect(scopedKey, animations) {
+                if (!animations) {
+                    revealed = true
+                    revealedStepKeys?.set(scopedKey, true)
+                } else if (!revealed) {
                     delay((index * ReetuMotion.stepStaggerMs).toLong())
                     revealed = true
+                    revealedStepKeys?.set(scopedKey, true)
                 }
             }
             AnimatedVisibility(

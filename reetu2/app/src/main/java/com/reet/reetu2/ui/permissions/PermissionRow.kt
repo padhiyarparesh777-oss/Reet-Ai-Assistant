@@ -131,7 +131,7 @@ fun PermissionRow(
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = if (isEssential) ReetuColors.accent else ReetuColors.textPrimary,
                     ),
-                    modifier = Modifier.sizeIn(minHeight = 40.dp),
+                    modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
                 ) {
                     Text(
                         text = actionLabel,
@@ -153,7 +153,7 @@ fun PermissionRow(
                     Text(
                         text = hint,
                         style = type.meta,
-                        color = ReetuColors.textMuted,
+                        color = ReetuColors.textSecondary,
                     )
                 }
                 if (!granted && !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {

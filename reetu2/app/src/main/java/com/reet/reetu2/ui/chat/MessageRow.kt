@@ -86,6 +86,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import com.reet.reetu2.ai.PhoneActionProtocol
+import com.reet.reetu2.core.ActionStep
+import com.reet.reetu2.core.ActionStepStatus as CoreActionStepStatus
 import com.reet.reetu2.core.Attachment
 import com.reet.reetu2.core.AttachmentKind
 import com.reet.reetu2.core.Message
@@ -109,6 +112,7 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val timeOnlyFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -129,6 +133,8 @@ fun MessageRow(
     onFeedback: (Message, Int) -> Unit,
     onSpeak: (Message) -> Unit,
     onStopSpeaking: () -> Unit,
+    liveSteps: List<ActionStep> = emptyList(),
+    revealedStepKeys: MutableMap<String, Boolean>? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -317,13 +323,27 @@ fun MessageRow(
             }
         }
     } else {
-        val parsed = remember(message.content, message.modelLabel, message.isError, isStreaming) {
-            ActionStepParser.parse(
-                rawContent = message.content,
-                modelLabel = message.modelLabel,
-                isError = message.isError,
-                isStreaming = isStreaming,
-            )
+        val structuredSteps = if (liveSteps.isNotEmpty()) liveSteps else message.actionSteps
+        val parsed = remember(
+            message.content,
+            message.modelLabel,
+            message.isError,
+            isStreaming,
+            structuredSteps,
+        ) {
+            if (structuredSteps.isNotEmpty()) {
+                ParsedAssistantContent(
+                    prose = PhoneActionProtocol.stripControlTagsForDisplay(message.content).trim(),
+                    steps = structuredSteps.mapIndexed { index, step -> coreStepToItem(step, index) },
+                )
+            } else {
+                ActionStepParser.parse(
+                    rawContent = message.content,
+                    modelLabel = message.modelLabel,
+                    isError = message.isError,
+                    isStreaming = isStreaming,
+                )
+            }
         }
         val cleanModelLabel = remember(message.modelLabel) {
             message.modelLabel
@@ -407,9 +427,10 @@ fun MessageRow(
                     Text(
                         text = metaLine,
                         style = type.meta,
-                        color = ReetuColors.textMuted,
+                        color = ReetuColors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
 
@@ -464,7 +485,11 @@ fun MessageRow(
                     if (parsed.prose.isNotBlank()) {
                         Spacer(Modifier.height(ReetuSpacing.xs))
                     }
-                    ActionTimeline(steps = parsed.steps)
+                    ActionTimeline(
+                        steps = parsed.steps,
+                        revealedStepKeys = revealedStepKeys,
+                        revealScopeKey = "m${message.id}",
+                    )
                 }
 
                 if (message.attachments.isNotEmpty()) {
@@ -489,7 +514,7 @@ fun MessageRow(
                         MessageActionIcon(
                             icon = if (isSpeakingTarget && speaking) Icons.Outlined.StopCircle else Icons.Outlined.VolumeUp,
                             description = if (isSpeakingTarget && speaking) "Stop reading" else "Read aloud",
-                            tint = if (isSpeakingTarget && speaking) ReetuColors.accent else ReetuColors.textMuted,
+                            tint = if (isSpeakingTarget && speaking) ReetuColors.accent else ReetuColors.textSecondary,
                             onClick = {
                                 if (isSpeakingTarget && speaking) onStopSpeaking() else onSpeak(message)
                             },
@@ -584,16 +609,49 @@ fun MessageRow(
     }
 }
 
+private fun coreStepToItem(step: ActionStep, index: Int): ActionStepItem {
+    val status = when (step.status) {
+        CoreActionStepStatus.RUNNING -> ActionStepStatus.RUNNING
+        CoreActionStepStatus.SUCCESS -> ActionStepStatus.SUCCESS
+        CoreActionStepStatus.WARNING -> ActionStepStatus.WARNING
+        CoreActionStepStatus.FAILED -> ActionStepStatus.FAILED
+    }
+    val duration = when {
+        step.durationMs <= 0L -> ""
+        step.durationMs >= 1000L -> String.format(Locale.US, "%.1fs", step.durationMs / 1000.0)
+        else -> "${step.durationMs}ms"
+    }
+    val raw = buildList {
+        if (step.argsSummary.isNotBlank()) add("Args: ${step.argsSummary}")
+        val preview = step.valuePreview.trim()
+        if (preview.isNotBlank() && !step.message.startsWith(preview)) {
+            add(preview)
+        }
+    }.joinToString("\n")
+    return ActionStepItem(
+        id = step.id.ifBlank { "core-$index-${step.tool}-${step.timestamp}" },
+        tool = step.tool,
+        title = step.title.ifBlank { ActionStepParser.humanToolTitle(step.tool) },
+        detail = step.message,
+        status = status,
+        rawDetails = raw,
+        durationLabel = duration,
+    )
+}
+
 @Composable
 private fun MessageActionIcon(
     icon: ImageVector,
     description: String,
     onClick: () -> Unit,
-    tint: Color = ReetuColors.textMuted,
+    tint: Color = ReetuColors.textSecondary,
 ) {
     IconButton(
         onClick = onClick,
-        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp),
+        modifier = Modifier.sizeIn(
+            minWidth = ReetuSpacing.minTouchTarget,
+            minHeight = ReetuSpacing.minTouchTarget,
+        ),
     ) {
         Icon(
             imageVector = icon,
@@ -659,7 +717,7 @@ private fun AttachmentStrip(attachments: List<Attachment>, onPreview: (String) -
                             Text(
                                 TimeUtils.humanSize(attachment.sizeBytes),
                                 style = type.meta,
-                                color = ReetuColors.textMuted,
+                                color = ReetuColors.textSecondary,
                             )
                         }
                     }

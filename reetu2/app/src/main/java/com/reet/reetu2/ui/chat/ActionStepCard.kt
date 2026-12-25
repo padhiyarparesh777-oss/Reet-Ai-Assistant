@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,6 +76,7 @@ fun ActionStepCard(
     val type = LocalReetuTypography.current
     val animations = LocalAnimationsEnabled.current
     var expanded by remember(step.id) { mutableStateOf(false) }
+    var textOverflows by remember(step.id, step.detail) { mutableStateOf(false) }
 
     val shimmerAlpha = if (step.status == ActionStepStatus.RUNNING && animations) {
         val transition = rememberInfiniteTransition(label = "stepShimmer")
@@ -111,7 +113,9 @@ fun ActionStepCard(
         ActionStepStatus.FAILED -> "failed"
     }
 
-    val hasExpandableDetails = step.rawDetails.isNotBlank() && step.rawDetails != step.detail
+    val hasExtraRaw = step.rawDetails.isNotBlank() && step.rawDetails != step.detail
+    val isMultilineOrLong = step.detail.contains('\n') || textOverflows
+    val hasExpandableDetails = hasExtraRaw || isMultilineOrLong || expanded
     val cd = "Step: ${step.title}, $statusName. ${step.detail}"
 
     Surface(
@@ -124,6 +128,7 @@ fun ActionStepCard(
             .then(
                 if (hasExpandableDetails) {
                     Modifier
+                        .sizeIn(minHeight = ReetuSpacing.minTouchTarget)
                         .clip(RoundedCornerShape(ReetuRadius.md))
                         .clickable { expanded = !expanded }
                 } else {
@@ -179,8 +184,13 @@ fun ActionStepCard(
                             color = ReetuColors.textPrimary,
                             fontWeight = FontWeight.Medium,
                         ),
-                        maxLines = if (expanded) 6 else 2,
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { layoutResult ->
+                            if (layoutResult.hasVisualOverflow) {
+                                textOverflows = true
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                     )
 
@@ -188,7 +198,7 @@ fun ActionStepCard(
                         Icon(
                             imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                             contentDescription = if (expanded) "Collapse step details" else "Expand step details",
-                            tint = ReetuColors.textMuted,
+                            tint = ReetuColors.textSecondary,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -208,13 +218,13 @@ fun ActionStepCard(
                     style = type.mono.copy(
                         fontSize = type.meta.fontSize,
                         lineHeight = type.meta.lineHeight,
-                        color = ReetuColors.textMuted,
+                        color = ReetuColors.textSecondary,
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                AnimatedVisibility(visible = expanded && hasExpandableDetails) {
+                AnimatedVisibility(visible = expanded && hasExtraRaw) {
                     Column {
                         Spacer(Modifier.height(6.dp))
                         Surface(

@@ -30,8 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.reet.reetu2.phone.PermissionSnapshot
+import com.reet.reetu2.ui.components.InlineBanner
+import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuRadius
@@ -53,7 +56,8 @@ data class GuidedPermissionStep(
 @Composable
 fun GrantAllSheet(
     snapshot: PermissionSnapshot,
-    onRequestRuntimeBatch: () -> Unit,
+    onRequestCoreRuntime: () -> Unit,
+    onRequestOptionalRuntime: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
@@ -61,29 +65,54 @@ fun GrantAllSheet(
     onOpenWriteSettings: () -> Unit,
     onOpenDnd: () -> Unit,
     onRequestDeviceAdmin: () -> Unit,
+    statusMessage: String? = null,
+    onDismissStatus: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val type = LocalReetuTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var skippedIds by remember { mutableStateOf(setOf<String>()) }
 
-    val runtimeAllGranted = snapshot.micGranted &&
-        snapshot.notificationsGranted &&
-        snapshot.cameraGranted &&
+    val coreRuntimeGranted = snapshot.micGranted && snapshot.notificationsGranted
+    val optionalRuntimeGranted = snapshot.cameraGranted &&
         snapshot.contactsGranted &&
         snapshot.callPhoneGranted &&
         snapshot.locationGranted &&
         snapshot.bluetoothGranted
+    val micPermanentlyDenied = PermissionPrefs.isMicPermanentlyDenied(context)
+    val optionalAttempted = PermissionPrefs.wasOptionalRuntimeAsked(context)
 
     val steps = listOf(
         GuidedPermissionStep(
-            id = "runtime",
-            title = "Runtime permissions",
-            why = "Mic, Notifications, Camera, Contacts, Calls, Location aur Bluetooth ek saath allow karein.",
-            hint = "Android prompt par 'Allow' ya 'While using the app' chunein.",
-            actionLabel = "Grant runtime",
-            granted = runtimeAllGranted,
-            launch = onRequestRuntimeBatch,
+            id = "runtime_core",
+            title = "Core runtime: Microphone & Notifications",
+            why = "Voice commands sunne aur active orb/background replies dikhane ke liye — yeh Reetu ke core features hain.",
+            hint = if (micPermanentlyDenied && !snapshot.micGranted) {
+                "Microphone permanently denied lag raha hai. Android prompt dobara nahi aayega — App Info → Permissions se Microphone ON karein (ya Settings → Apps → Reetu2.0 → Permissions)."
+            } else {
+                "Android prompt par 'Allow' / 'While using the app' chunein. Dono allow karne se voice HUD aur notifications kaam karenge."
+            },
+            actionLabel = "Allow core",
+            granted = coreRuntimeGranted,
+            launch = onRequestCoreRuntime,
+            secondaryLabel = "Open App Info",
+            secondaryLaunch = onOpenAppInfo,
+        ),
+        GuidedPermissionStep(
+            id = "runtime_optional",
+            title = "Optional runtime: Camera, Contacts, Calls, Location & Bluetooth",
+            why = "Camera (photo/torch), Contacts (naam se call/WhatsApp), Call (confirm ke baad call), Location (local context) aur Bluetooth (headset). Inke bina bhi Reetu chalta hai.",
+            hint = if (optionalAttempted && !optionalRuntimeGranted) {
+                "Agar Android prompt nahi aa raha (permanently denied), App Info → Permissions me jakar zaroorat ke permissions ON karein."
+            } else {
+                "Sirf zaroorat ke permissions allow karein; baad me bhi App Info → Permissions se enable kar sakte hain."
+            },
+            actionLabel = "Allow optional",
+            granted = optionalRuntimeGranted,
+            launch = onRequestOptionalRuntime,
+            secondaryLabel = "Open App Info",
+            secondaryLaunch = onOpenAppInfo,
         ),
         GuidedPermissionStep(
             id = "accessibility",
@@ -198,6 +227,17 @@ fun GrantAllSheet(
                 )
 
                 Spacer(Modifier.height(ReetuSpacing.lg))
+
+                statusMessage?.let { msg ->
+                    InlineBanner(
+                        message = msg,
+                        tone = StatusTone.WARNING,
+                        actionLabel = "App Info",
+                        onAction = onOpenAppInfo,
+                        onDismiss = onDismissStatus,
+                    )
+                    Spacer(Modifier.height(ReetuSpacing.md))
+                }
 
                 if (currentStep == null) {
                     Text(

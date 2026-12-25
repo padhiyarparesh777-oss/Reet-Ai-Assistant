@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -30,13 +31,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.ui.components.SaveTick
 import com.reet.reetu2.ui.components.SectionHeader
@@ -71,8 +75,11 @@ fun PersonaAgentScreen(
 ) {
     val type = LocalReetuTypography.current
     val settings = state.settings
-    var name by remember(settings.userName) { mutableStateOf(settings.userName) }
-    var instructions by remember(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
+    var name by rememberSaveable(settings.userName) { mutableStateOf(settings.userName) }
+    var instructions by rememberSaveable(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
+    var sliderSteps by rememberSaveable(settings.phoneAgentMaxSteps) {
+        mutableFloatStateOf(settings.phoneAgentMaxSteps.toFloat().coerceIn(2f, 10f))
+    }
     var savedTick by remember { mutableStateOf(false) }
 
     LaunchedEffect(savedTick) {
@@ -105,37 +112,32 @@ fun PersonaAgentScreen(
             ) {
                 SectionHeader("Assistant persona")
                 SettingsGroup {
-                    SettingRow(
-                        title = "Warm Reetu (Default)",
-                        subtitle = "Calm, conversational Hinglish + English assistant tone",
-                        onClick = { onUpdate { it.copy(reetPersonaEnabled = true) } },
-                        trailing = {
-                            if (settings.reetPersonaEnabled) {
-                                Icon(
-                                    Icons.Outlined.Check,
-                                    contentDescription = "Selected",
-                                    tint = ReetuColors.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Crisp Jarvis",
-                        subtitle = "Minimal, terse, strictly technical answers",
-                        onClick = { onUpdate { it.copy(reetPersonaEnabled = false) } },
-                        trailing = {
-                            if (!settings.reetPersonaEnabled) {
-                                Icon(
-                                    Icons.Outlined.Check,
-                                    contentDescription = "Selected",
-                                    tint = ReetuColors.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        },
-                    )
+                    ReetuStyle.entries.forEachIndexed { idx, style ->
+                        if (idx > 0) HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                        val title = when (style) {
+                            ReetuStyle.WARM -> "Warm Reetu (Default)"
+                            ReetuStyle.JARVIS -> "Crisp Jarvis"
+                        }
+                        val subtitle = when (style) {
+                            ReetuStyle.WARM -> "Calm, warm, efficient everyday assistant."
+                            ReetuStyle.JARVIS -> "Terse, technical, precision-first assistant."
+                        }
+                        SettingRow(
+                            title = title,
+                            subtitle = subtitle,
+                            onClick = { onUpdate { it.copy(reetuStyle = style) } },
+                            trailing = {
+                                if (settings.reetuStyle == style) {
+                                    Icon(
+                                        Icons.Outlined.Check,
+                                        contentDescription = "Selected",
+                                        tint = ReetuColors.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                        )
+                    }
                 }
 
                 SectionHeader("Reply style & language")
@@ -214,6 +216,7 @@ fun PersonaAgentScreen(
                                     containerColor = ReetuColors.accent,
                                     contentColor = ReetuColors.accentInk,
                                 ),
+                                modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
                             ) {
                                 Text("Save profile", style = type.label, color = ReetuColors.accentInk)
                             }
@@ -267,15 +270,19 @@ fun PersonaAgentScreen(
                         ) {
                             Text("Max agent steps", style = type.body, color = ReetuColors.textPrimary)
                             Text(
-                                "${settings.phoneAgentMaxSteps}",
+                                "${sliderSteps.roundToInt()}",
                                 style = type.mono,
                                 color = ReetuColors.accent,
                             )
                         }
                         Slider(
-                            value = settings.phoneAgentMaxSteps.toFloat(),
-                            onValueChange = { v ->
-                                onUpdate { it.copy(phoneAgentMaxSteps = v.roundToInt().coerceIn(1, 12)) }
+                            value = sliderSteps,
+                            onValueChange = { v -> sliderSteps = v },
+                            onValueChangeFinished = {
+                                val next = sliderSteps.roundToInt().coerceIn(1, 12)
+                                if (next != settings.phoneAgentMaxSteps) {
+                                    onUpdate { it.copy(phoneAgentMaxSteps = next) }
+                                }
                             },
                             valueRange = 2f..10f,
                             steps = 7,

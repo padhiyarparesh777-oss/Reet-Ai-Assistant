@@ -1,6 +1,7 @@
 package com.reet.reetu2.ui.permissions
 
 import android.Manifest
+import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,7 +45,6 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -97,9 +98,17 @@ fun PermissionsScreen(
     }
     var showOptional by remember { mutableStateOf(false) }
     var banner by remember { mutableStateOf<String?>(null) }
+    var lastSinglePermission by remember { mutableStateOf<String?>(null) }
 
     fun refresh() {
         perms = PermissionHub.snapshot(context)
+    }
+
+    fun openSafely(label: String, block: () -> Unit) {
+        runCatching(block).onFailure { err ->
+            banner = "$label screen is unavailable on this device (${err.javaClass.simpleName}). " +
+                "Open App Info → permissions/settings manually."
+        }
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -116,15 +125,53 @@ fun PermissionsScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         refresh()
+        val requested = lastSinglePermission
+        lastSinglePermission = null
+        val activity = context as? Activity
+        val canAskAgain = activity != null &&
+            requested != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, requested)
+        if (requested == Manifest.permission.RECORD_AUDIO) {
+            if (granted) {
+                PermissionPrefs.clearMicDenial(context)
+            } else {
+                PermissionPrefs.markMicDenied(context, canAskAgain)
+            }
+        }
         if (!granted) {
-            banner = "Permission denied. App Info → Permissions me jakar allow kar sakte hain."
+            banner = if (requested == Manifest.permission.RECORD_AUDIO && !canAskAgain) {
+                "Microphone permanently denied hai. App Info → Permissions me jakar Allow karein."
+            } else {
+                "Permission denied. App Info → Permissions me jakar allow kar sakte hain."
+            }
         }
     }
 
     val multiPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
+    ) { results ->
         refresh()
+        if (results.containsKey(Manifest.permission.RECORD_AUDIO)) {
+            val micGranted = results[Manifest.permission.RECORD_AUDIO] == true
+            if (micGranted) {
+                PermissionPrefs.clearMicDenial(context)
+            } else {
+                val activity = context as? Activity
+                val canAskAgain = activity != null &&
+                    ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+                PermissionPrefs.markMicDenied(context, canAskAgain)
+            }
+        }
+        val denied = results.filterValues { !it }.keys
+        if (denied.isNotEmpty()) {
+            val micPermanent = Manifest.permission.RECORD_AUDIO in denied &&
+                PermissionPrefs.isMicPermanentlyDenied(context)
+            banner = if (micPermanent) {
+                "Microphone permission permanently denied hai — App Info → Permissions se Allow karein."
+            } else {
+                "${denied.size} permission(s) denied. App Info → Permissions me jakar allow kar sakte hain."
+            }
+        }
     }
 
     val adminLauncher = rememberLauncherForActivityResult(
@@ -133,12 +180,44 @@ fun PermissionsScreen(
         refresh()
     }
 
-    fun requestMissingRuntimeBatch() {
+    fun launchSinglePermission(permission: String) {
+        if (permission == Manifest.permission.RECORD_AUDIO) {
+            PermissionPrefs.markMicAsked(context)
+        }
+        lastSinglePermission = permission
+        runCatching { singlePermLauncher.launch(permission) }
+            .onFailure { banner = "Permission prompt unavailable. Open App Info → Permissions and allow manually." }
+    }
+
+    fun launchDeviceAdmin() {
+        runCatching {
+            adminLauncher.launch(ReetDeviceAdminReceiver.requestActivationIntent(context))
+        }.onFailure {
+            banner = "Device Admin screen is blocked on this device (EMI/Device Owner restriction). " +
+                "Use App Info or system Device Admin settings manually."
+        }
+    }
+
+    fun requestCoreRuntimeBatch() {
         val missing = buildList {
             if (!perms.micGranted) add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !perms.notificationsGranted) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+        if (missing.isNotEmpty()) {
+            if (Manifest.permission.RECORD_AUDIO in missing) {
+                PermissionPrefs.markMicAsked(context)
+            }
+            runCatching { multiPermLauncher.launch(missing.toTypedArray()) }
+                .onFailure { banner = "Runtime permission prompt unavailable. Open App Info → Permissions manually." }
+        } else {
+            banner = "Core microphone and notification permissions are already granted."
+        }
+    }
+
+    fun requestOptionalRuntimeBatch() {
+        val missing = buildList {
             if (!perms.cameraGranted) add(Manifest.permission.CAMERA)
             if (!perms.contactsGranted) add(Manifest.permission.READ_CONTACTS)
             if (!perms.callPhoneGranted) add(Manifest.permission.CALL_PHONE)
@@ -149,9 +228,11 @@ fun PermissionsScreen(
             }
         }
         if (missing.isNotEmpty()) {
-            multiPermLauncher.launch(missing.toTypedArray())
+            PermissionPrefs.markOptionalRuntimeAsked(context)
+            runCatching { multiPermLauncher.launch(missing.toTypedArray()) }
+                .onFailure { banner = "Optional permission prompt unavailable. Open App Info → Permissions manually." }
         } else {
-            banner = "All runtime permissions are already granted."
+            banner = "All optional runtime permissions are already granted."
         }
     }
 
@@ -183,7 +264,9 @@ fun PermissionsScreen(
                         message = msg,
                         tone = StatusTone.WARNING,
                         actionLabel = "App Info",
-                        onAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                         onDismiss = { banner = null },
                     )
                 }
@@ -218,7 +301,7 @@ fun PermissionsScreen(
                                         containerColor = ReetuColors.accent,
                                         contentColor = ReetuColors.accentInk,
                                     ),
-                                    modifier = Modifier.sizeIn(minHeight = 40.dp),
+                                    modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
                                 ) {
                                     Text("Grant all", style = type.label, color = ReetuColors.accentInk)
                                 }
@@ -240,10 +323,18 @@ fun PermissionsScreen(
                     expanded = showSideloadGuide,
                     needsAttention = !perms.accessibilityOn || !perms.overlayGranted || !perms.batteryUnrestricted,
                     onToggle = { showSideloadGuide = !showSideloadGuide },
-                    onOpenAppInfo = { PermissionHub.openAppDetailsSettings(context) },
-                    onOpenAccessibility = { PermissionHub.openAccessibilitySettings(context) },
-                    onOpenBattery = { PermissionHub.openBatteryOptimizationSettings(context) },
-                    onOpenOverlay = { PermissionHub.openOverlaySettings(context) },
+                    onOpenAppInfo = {
+                        openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                    },
+                    onOpenAccessibility = {
+                        openSafely("Accessibility") { PermissionHub.openAccessibilitySettings(context) }
+                    },
+                    onOpenBattery = {
+                        openSafely("Battery optimization") { PermissionHub.openBatteryOptimizationSettings(context) }
+                    },
+                    onOpenOverlay = {
+                        openSafely("Display over other apps") { PermissionHub.openOverlaySettings(context) }
+                    },
                 )
 
                 SectionHeader("P0 Essentials")
@@ -253,11 +344,15 @@ fun PermissionsScreen(
                         purpose = "Screen padhna, tap, scroll aur text type karne ke liye.",
                         hint = "Restricted setting (Android 13+): Agar toggle grey ho, pehle App Info → ⋮ → Allow restricted settings karein. Phir Settings → Accessibility → Downloaded apps → Reetu2.0 → ON (aur ColorOS Recents me Lock karein).",
                         secondaryActionLabel = "Open App Info",
-                        onSecondaryAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onSecondaryAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                         granted = perms.accessibilityOn,
                         icon = Icons.Outlined.TouchApp,
                         actionLabel = "Open",
-                        onAction = { PermissionHub.openAccessibilitySettings(context) },
+                        onAction = {
+                            openSafely("Accessibility") { PermissionHub.openAccessibilitySettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -267,7 +362,9 @@ fun PermissionsScreen(
                         granted = perms.overlayGranted,
                         icon = Icons.Outlined.Layers,
                         actionLabel = "Allow",
-                        onAction = { PermissionHub.openOverlaySettings(context) },
+                        onAction = {
+                            openSafely("Display over other apps") { PermissionHub.openOverlaySettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -276,8 +373,10 @@ fun PermissionsScreen(
                         granted = perms.micGranted,
                         icon = Icons.Outlined.Mic,
                         actionLabel = "Allow",
-                        onAction = { singlePermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                        onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onAction = { launchSinglePermission(Manifest.permission.RECORD_AUDIO) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -288,12 +387,14 @@ fun PermissionsScreen(
                         actionLabel = "Allow",
                         onAction = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                singlePermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                launchSinglePermission(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
-                                PermissionHub.openAppDetailsSettings(context)
+                                openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
                             }
                         },
-                        onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                     )
                 }
 
@@ -305,7 +406,9 @@ fun PermissionsScreen(
                         granted = perms.writeSettingsGranted,
                         icon = Icons.Outlined.Tune,
                         actionLabel = "Allow",
-                        onAction = { PermissionHub.openWriteSettings(context) },
+                        onAction = {
+                            openSafely("Modify system settings") { PermissionHub.openWriteSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -314,7 +417,9 @@ fun PermissionsScreen(
                         granted = perms.dndAccessGranted,
                         icon = Icons.Outlined.Notifications,
                         actionLabel = "Allow",
-                        onAction = { PermissionHub.openDndSettings(context) },
+                        onAction = {
+                            openSafely("Do Not Disturb access") { PermissionHub.openDndSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -322,11 +427,15 @@ fun PermissionsScreen(
                         purpose = "ColorOS background me voice aur floating orb band na kare.",
                         hint = "ColorOS: App Info → Battery usage me Allow auto-launch, Allow background activity, Battery → Unrestricted ON karein, aur Recents me Reetu Lock karein.",
                         secondaryActionLabel = "Open App Info",
-                        onSecondaryAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onSecondaryAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                         granted = perms.batteryUnrestricted,
                         icon = Icons.Outlined.BatteryFull,
                         actionLabel = "Allow",
-                        onAction = { PermissionHub.openBatteryOptimizationSettings(context) },
+                        onAction = {
+                            openSafely("Battery optimization") { PermissionHub.openBatteryOptimizationSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -335,12 +444,11 @@ fun PermissionsScreen(
                         granted = perms.deviceAdminOn,
                         icon = Icons.Outlined.AdminPanelSettings,
                         actionLabel = "Enable",
-                        onAction = {
-                            adminLauncher.launch(ReetDeviceAdminReceiver.requestActivationIntent(context))
-                        },
+                        onAction = { launchDeviceAdmin() },
                         grantedActionLabel = "Deactivate Admin",
                         onGrantedAction = {
-                            ReetDeviceAdminReceiver.deactivate(context)
+                            runCatching { ReetDeviceAdminReceiver.deactivate(context) }
+                                .onFailure { banner = "Could not deactivate Device Admin. Remove it from system Device Admin settings." }
                             refresh()
                         },
                     )
@@ -355,8 +463,10 @@ fun PermissionsScreen(
                         icon = Icons.Outlined.PhotoCamera,
                         actionLabel = "Allow",
                         isEssential = false,
-                        onAction = { singlePermLauncher.launch(Manifest.permission.CAMERA) },
-                        onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onAction = { launchSinglePermission(Manifest.permission.CAMERA) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -366,8 +476,10 @@ fun PermissionsScreen(
                         icon = Icons.Outlined.Contacts,
                         actionLabel = "Allow",
                         isEssential = false,
-                        onAction = { singlePermLauncher.launch(Manifest.permission.READ_CONTACTS) },
-                        onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onAction = { launchSinglePermission(Manifest.permission.READ_CONTACTS) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -377,8 +489,10 @@ fun PermissionsScreen(
                         icon = Icons.Outlined.Call,
                         actionLabel = "Allow",
                         isEssential = false,
-                        onAction = { singlePermLauncher.launch(Manifest.permission.CALL_PHONE) },
-                        onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onAction = { launchSinglePermission(Manifest.permission.CALL_PHONE) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -389,14 +503,18 @@ fun PermissionsScreen(
                         actionLabel = "Allow",
                         isEssential = false,
                         onAction = {
-                            multiPermLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                ),
-                            )
+                            runCatching {
+                                multiPermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                            }.onFailure { banner = "Location permission prompt unavailable. Open App Info → Permissions." }
                         },
-                        onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                     )
                     PermissionRowDivider()
                     PermissionRow(
@@ -406,14 +524,17 @@ fun PermissionsScreen(
                         icon = Icons.Outlined.Bluetooth,
                         actionLabel = "Allow",
                         isEssential = false,
-                        onAction = { singlePermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) },
-                        onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
+                        onAction = { launchSinglePermission(Manifest.permission.BLUETOOTH_CONNECT) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                     )
                 }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .sizeIn(minHeight = ReetuSpacing.minTouchTarget)
                         .clip(RoundedCornerShape(ReetuRadius.sm))
                         .clickable { showOptional = !showOptional }
                         .padding(vertical = ReetuSpacing.xs, horizontal = ReetuSpacing.xxs),
@@ -428,7 +549,7 @@ fun PermissionsScreen(
                     Icon(
                         imageVector = if (showOptional) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         contentDescription = if (showOptional) "Hide optional permissions" else "Show optional permissions",
-                        tint = ReetuColors.textMuted,
+                        tint = ReetuColors.textSecondary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -442,7 +563,9 @@ fun PermissionsScreen(
                             icon = Icons.Outlined.History,
                             actionLabel = "Open",
                             isEssential = false,
-                            onAction = { PermissionHub.openUsageAccessSettings(context) },
+                            onAction = {
+                                openSafely("Usage access") { PermissionHub.openUsageAccessSettings(context) }
+                            },
                         )
                         PermissionRowDivider()
                         PermissionRow(
@@ -452,7 +575,9 @@ fun PermissionsScreen(
                             icon = Icons.Outlined.FolderOpen,
                             actionLabel = "Open",
                             isEssential = false,
-                            onAction = { PermissionHub.openAllFilesSettings(context) },
+                            onAction = {
+                                openSafely("All files access") { PermissionHub.openAllFilesSettings(context) }
+                            },
                         )
                         PermissionRowDivider()
                         PermissionRow(
@@ -464,27 +589,21 @@ fun PermissionsScreen(
                             isEssential = false,
                             onAction = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    multiPermLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.READ_MEDIA_IMAGES,
-                                            Manifest.permission.READ_MEDIA_AUDIO,
-                                        ),
-                                    )
+                                    runCatching {
+                                        multiPermLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.READ_MEDIA_IMAGES,
+                                                Manifest.permission.READ_MEDIA_AUDIO,
+                                            ),
+                                        )
+                                    }.onFailure { banner = "Media permission prompt unavailable. Open App Info → Permissions." }
                                 } else {
-                                    PermissionHub.openAppDetailsSettings(context)
+                                    openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
                                 }
                             },
-                            onGrantedAction = { PermissionHub.openAppDetailsSettings(context) },
-                        )
-                        PermissionRowDivider()
-                        PermissionRow(
-                            title = "Notification listener",
-                            purpose = "Future notification reading ke liye system access.",
-                            granted = false,
-                            icon = Icons.Outlined.Security,
-                            actionLabel = "Open",
-                            isEssential = false,
-                            onAction = { PermissionHub.openNotificationListenerSettings(context) },
+                            onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                         )
                         PermissionRowDivider()
                         PermissionRow(
@@ -494,7 +613,9 @@ fun PermissionsScreen(
                             icon = Icons.Outlined.Keyboard,
                             actionLabel = "Open",
                             isEssential = false,
-                            onAction = { PermissionHub.openKeyboardSettings(context) },
+                            onAction = {
+                                openSafely("Keyboard settings") { PermissionHub.openKeyboardSettings(context) }
+                            },
                         )
                     }
                 }
@@ -504,7 +625,9 @@ fun PermissionsScreen(
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     TextButton(
-                        onClick = { PermissionHub.openAppDetailsSettings(context) },
+                        onClick = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
                         modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
                     ) {
                         Text(
@@ -523,16 +646,29 @@ fun PermissionsScreen(
     if (showGrantAll) {
         GrantAllSheet(
             snapshot = perms,
-            onRequestRuntimeBatch = { requestMissingRuntimeBatch() },
-            onOpenAppInfo = { PermissionHub.openAppDetailsSettings(context) },
-            onOpenAccessibility = { PermissionHub.openAccessibilitySettings(context) },
-            onOpenOverlay = { PermissionHub.openOverlaySettings(context) },
-            onOpenBattery = { PermissionHub.openBatteryOptimizationSettings(context) },
-            onOpenWriteSettings = { PermissionHub.openWriteSettings(context) },
-            onOpenDnd = { PermissionHub.openDndSettings(context) },
-            onRequestDeviceAdmin = {
-                adminLauncher.launch(ReetDeviceAdminReceiver.requestActivationIntent(context))
+            onRequestCoreRuntime = { requestCoreRuntimeBatch() },
+            onRequestOptionalRuntime = { requestOptionalRuntimeBatch() },
+            onOpenAppInfo = {
+                openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
             },
+            onOpenAccessibility = {
+                openSafely("Accessibility") { PermissionHub.openAccessibilitySettings(context) }
+            },
+            onOpenOverlay = {
+                openSafely("Display over other apps") { PermissionHub.openOverlaySettings(context) }
+            },
+            onOpenBattery = {
+                openSafely("Battery optimization") { PermissionHub.openBatteryOptimizationSettings(context) }
+            },
+            onOpenWriteSettings = {
+                openSafely("Modify system settings") { PermissionHub.openWriteSettings(context) }
+            },
+            onOpenDnd = {
+                openSafely("Do Not Disturb access") { PermissionHub.openDndSettings(context) }
+            },
+            onRequestDeviceAdmin = { launchDeviceAdmin() },
+            statusMessage = banner,
+            onDismissStatus = { banner = null },
             onDismiss = { showGrantAll = false },
         )
     }
@@ -563,6 +699,7 @@ private fun SideloadOnboardingCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .sizeIn(minHeight = ReetuSpacing.minTouchTarget)
                     .clickable(onClick = onToggle)
                     .padding(horizontal = ReetuSpacing.md, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -622,9 +759,11 @@ private fun SideloadOnboardingCard(
 
                     OnboardingStepBlock(
                         title = "3. ColorOS reliability (background kill rokein)",
-                        detail = "Allow auto-launch, Allow background activity, Battery → Unrestricted ON karein, aur Recents me Reetu card Lock (padlock) karein.",
-                        buttonLabel = "Battery settings",
-                        onClick = onOpenBattery,
+                        detail = "App Info → Battery usage: Allow auto-launch ON, Allow background activity ON, Battery → Unrestricted ON karein, aur Recents me Reetu card Lock (padlock) karein.",
+                        buttonLabel = "Open App Info",
+                        onClick = onOpenAppInfo,
+                        secondaryLabel = "Battery settings",
+                        onSecondaryClick = onOpenBattery,
                     )
 
                     OnboardingStepBlock(
@@ -639,12 +778,15 @@ private fun SideloadOnboardingCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OnboardingStepBlock(
     title: String,
     detail: String,
     buttonLabel: String,
     onClick: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondaryClick: (() -> Unit)? = null,
 ) {
     val type = LocalReetuTypography.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -657,13 +799,28 @@ private fun OnboardingStepBlock(
             style = type.bodySmall,
             color = ReetuColors.textSecondary,
         )
-        OutlinedButton(
-            onClick = onClick,
-            shape = RoundedCornerShape(ReetuRadius.sm),
-            border = BorderStroke(1.dp, ReetuColors.accent.copy(alpha = 0.55f)),
-            modifier = Modifier.sizeIn(minHeight = 38.dp),
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(ReetuSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(ReetuSpacing.xs),
         ) {
-            Text(text = buttonLabel, style = type.label, color = ReetuColors.accent)
+            OutlinedButton(
+                onClick = onClick,
+                shape = RoundedCornerShape(ReetuRadius.sm),
+                border = BorderStroke(1.dp, ReetuColors.accent.copy(alpha = 0.55f)),
+                modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+            ) {
+                Text(text = buttonLabel, style = type.label, color = ReetuColors.accent)
+            }
+            if (!secondaryLabel.isNullOrBlank() && onSecondaryClick != null) {
+                OutlinedButton(
+                    onClick = onSecondaryClick,
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    border = BorderStroke(1.dp, ReetuColors.hairline),
+                    modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                ) {
+                    Text(text = secondaryLabel, style = type.label, color = ReetuColors.textPrimary)
+                }
+            }
         }
     }
 }
