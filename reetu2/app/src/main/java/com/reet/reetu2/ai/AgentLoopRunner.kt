@@ -33,6 +33,7 @@ class RequestSessionGuard {
         scope: CoroutineScope,
         isStreamingNow: () -> Boolean,
         onFinallyReset: () -> Unit,
+        onError: (Throwable) -> Unit = {},
         block: suspend () -> Unit,
     ): Job? {
         val job: Job
@@ -43,6 +44,10 @@ class RequestSessionGuard {
             job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     block()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    runCatching { onError(t) }
                 } finally {
                     val currentJob = coroutineContext[Job]
                     synchronized(lock) {
