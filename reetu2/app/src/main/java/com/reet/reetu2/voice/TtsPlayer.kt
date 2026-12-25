@@ -42,7 +42,7 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
     @Volatile
     private var initFailed = false
     @Volatile
-    private var shutdown = false
+    private var released = false
     @Volatile
     private var activeUtteranceId: String? = null
     @Volatile
@@ -56,7 +56,7 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
     private var currentAudioFile: File? = null
 
     private val initTimeoutRunnable = Runnable {
-        if (!shutdown && !ready && !initFailed) {
+        if (!released && !ready && !initFailed) {
             initFailed = true
             val hadPending = pendingDeviceSpeak != null
             pendingDeviceSpeak = null
@@ -77,7 +77,7 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         mainHandler.post {
             mainHandler.removeCallbacks(initTimeoutRunnable)
-            if (shutdown) return@post
+            if (released) return@post
             if (status != TextToSpeech.SUCCESS) {
                 ready = false
                 initFailed = true
@@ -199,7 +199,7 @@ class TtsPlayer(context: Context) : TextToSpeech.OnInitListener {
     }
 
     fun shutdown() {
-        shutdown = true
+        released = true
         stopPlaybackOnly()
         mainHandler.removeCallbacks(initTimeoutRunnable)
         scope.cancel()
