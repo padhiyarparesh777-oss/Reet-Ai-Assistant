@@ -19,7 +19,6 @@ import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
-import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ReminderItem
 import com.reet.reetu2.core.TranscriptionProviderType
 import com.reet.reetu2.core.TtsProviderType
@@ -477,15 +476,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             withContext(Dispatchers.IO) { app.memoryRepository.clearAll() }
             _state.update { it.copy(memories = emptyList(), message = "All memories cleared.") }
-        }
-    }
-
-    fun resetDefaultReetMemories() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.memoryRepository.seedDefaultReetFacts() }
-            val updated = withContext(Dispatchers.IO) { app.memoryRepository.list() }
-            updateSettings { it.copy(reetBackstorySeeded = true, reetuStyle = ReetuStyle.WARM) }
-            _state.update { it.copy(memories = updated, message = "Default Reet profile & memories restored.") }
         }
     }
 

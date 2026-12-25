@@ -332,11 +332,6 @@ class MemoryRepository(private val db: ReetDatabase) {
         return db.upsertMemory(item.copy(synced = true))
     }
 
-    /** No-op in Reetu2.0 (retained for SettingsViewModel compatibility); cleans any legacy romance facts instead. */
-    fun seedDefaultReetFacts() {
-        cleanupLegacyRomanceFacts()
-    }
-
     fun cleanupLegacyRomanceFacts(): Int {
         val legacyItems = db.listMemories().filter { MemoryEngine.isLegacyRomanceFact(it) }
         var removed = db.deleteMemoriesByDocIds(MemoryEngine.LEGACY_ROMANCE_DOC_IDS)
