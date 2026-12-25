@@ -4,12 +4,19 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Monochrome Reetu orb glyph for status bar notifications and Quick Settings tile. -->
+    <!-- Monochrome golden-core glyph for status bar notifications and Quick Settings tile. -->
     <path
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.0"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M12,3.5 A8.5,8.5 0 1,0 12,20.5 A8.5,8.5 0 1,0 12,3.5 Z" />
+        android:pathData="M19.4,15.2 A8.6,8.6 0 1,1 4.9,9.3" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M12,7.2 A4.8,4.8 0 0,1 16.3,14.7" />
     <path
         android:fillColor="#FFFFFFFF"
         android:pathData="M12,9 A3,3 0 1,0 12,15 A3,3 0 1,0 12,9 Z" />

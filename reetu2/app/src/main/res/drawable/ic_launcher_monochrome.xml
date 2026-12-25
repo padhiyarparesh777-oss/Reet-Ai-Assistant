@@ -4,18 +4,35 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Transparent monochrome foreground so Android 13+ themed icons tint cleanly. -->
+    <!-- Monochrome galaxy-core mark for Android 13+ themed icons. -->
     <path
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="4.2"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M54,26 A28,28 0 1,0 54,82 A28,28 0 1,0 54,26 Z" />
+        android:pathData="M80.5,69.5 A31,31 0 1,1 27.5,38.5" />
     <path
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.2"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M54,37 A17,17 0 1,0 54,71 A17,17 0 1,0 54,37 Z" />
+        android:pathData="M29.2,43.3 A31,31 0 0,0 79.4,72.8" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M54,34 A20,20 0 0,1 71.3,64" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M36.7,64 A20,20 0 0,1 37.2,43.6" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M54,47 A7,7 0 1,0 54,61 A7,7 0 1,0 54,47 Z" />
+        android:pathData="M54,41 A13,13 0 1,0 54,67 A13,13 0 1,0 54,41 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M77,31 A2.4,2.4 0 1,0 77,35.8 A2.4,2.4 0 1,0 77,31 Z" />
 </vector>

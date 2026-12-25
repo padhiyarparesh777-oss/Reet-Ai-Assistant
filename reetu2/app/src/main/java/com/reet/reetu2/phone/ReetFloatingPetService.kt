@@ -301,9 +301,9 @@ class ReetFloatingPetService : Service() {
         orbView = orb
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#FF0B1016"))
+            setColor(Color.parseColor("#FF0A0A0A"))
             cornerRadius = dp(14f).toFloat()
-            setStroke(dp(1f), Color.parseColor("#FF1E2A36"))
+            setStroke(dp(1f), Color.parseColor("#FF2A2A2A"))
         }
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -321,19 +321,19 @@ class ReetFloatingPetService : Service() {
         menuCard = menu
 
         menu.addView(
-            makeMenuRow(label = "Talk", textColorHex = "#FF6EE7F2", fillHex = "#FF12303A") {
+            makeMenuRow(label = "Talk", textColorHex = "#FFFFC83D", fillHex = "#FF2A2110") {
                 setMenuExpanded(false)
                 openMain(openVoice = true)
             },
         )
         menu.addView(
-            makeMenuRow(label = "Open Reetu", textColorHex = "#FFF1F5F9", fillHex = "#FF111821") {
+            makeMenuRow(label = "Open Reetu", textColorHex = "#FFFFFFFF", fillHex = "#FF121212") {
                 setMenuExpanded(false)
                 openMain(openVoice = false)
             },
         )
         menu.addView(
-            makeMenuRow(label = "Hide", textColorHex = "#FFF87171", fillHex = "#FF111821") {
+            makeMenuRow(label = "Hide", textColorHex = "#FFFF5A52", fillHex = "#FF121212") {
                 setMenuExpanded(false)
                 hideAndStop()
             },
@@ -415,7 +415,7 @@ class ReetFloatingPetService : Service() {
         val bg = GradientDrawable().apply {
             setColor(Color.parseColor(fillHex))
             cornerRadius = dp(10f).toFloat()
-            setStroke(dp(1f), Color.parseColor("#FF1E2A36"))
+            setStroke(dp(1f), Color.parseColor("#FF2A2A2A"))
         }
         return TextView(this).apply {
             text = label

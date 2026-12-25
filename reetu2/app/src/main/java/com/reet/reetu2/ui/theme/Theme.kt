@@ -133,7 +133,7 @@ private val ReetuColorScheme = darkColorScheme(
     outline = ReetuColors.hairline,
     outlineVariant = ReetuColors.hairline,
     error = ReetuColors.danger,
-    onError = Color(0xFF2B0707),
+    onError = Color(0xFF2E0808),
     errorContainer = ReetuColors.danger.copy(alpha = 0.14f),
     onErrorContainer = ReetuColors.danger,
     scrim = ReetuColors.scrim,
@@ -211,7 +211,7 @@ fun ReetuTheme(
     }
 }
 
-/** Compat wrapper preserving existing call sites while enforcing Reetu2.0 AMOLED theme. */
+/** Compat wrapper preserving existing call sites while enforcing the Reetu2.0 Obsidian Gold theme. */
 @Composable
 fun ReetTheme(
     @Suppress("UNUSED_PARAMETER") themeMode: ThemeMode = ThemeMode.DARK,

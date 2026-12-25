@@ -4,30 +4,43 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * Reetu2.0 visual tokens — AMOLED black canvas with a single icy-cyan accent
- * and semantic outcome colors only. Never hardcode hex colors in feature screens.
+ * Reetu2.0 visual tokens — "Obsidian Gold" monochrome theme.
+ *
+ * Pure AMOLED black canvas with stark white/grey chrome. The single chromatic
+ * energy source is the molten golden-orange radio-frequency galaxy core on the
+ * Home HUD (see [ReetuColors.energyCore] → [ReetuColors.energyEmber]).
+ * Never hardcode hex colors in feature screens.
  */
 object ReetuColors {
-    val bg = Color(0xFF05070A)
-    val bgOverlay = Color(0xF205070A)
-    val surface1 = Color(0xFF0B1016)
-    val surface2 = Color(0xFF111821)
-    val surface3 = Color(0xFF18212C)
-    val hairline = Color(0xFF1E2A36)
+    val bg = Color(0xFF000000)
+    val bgOverlay = Color(0xF2000000)
+    val surface1 = Color(0xFF0A0A0A)
+    val surface2 = Color(0xFF121212)
+    val surface3 = Color(0xFF1C1C1C)
+    val hairline = Color(0xFF2A2A2A)
 
-    val textPrimary = Color(0xFFF1F5F9)
-    val textSecondary = Color(0xFF94A3B8)
-    val textMuted = Color(0xFF5E6E80)
+    val textPrimary = Color(0xFFFFFFFF)
+    val textSecondary = Color(0xFFA8A8A8)
+    val textMuted = Color(0xFF6B6B6B)
 
-    val accent = Color(0xFF6EE7F2)
-    val accentSoft = Color(0xFF12303A)
-    val accentInk = Color(0xFF04222A)
+    /** Monochrome UI accent: white fills/ink for primary actions and selection. */
+    val accent = Color(0xFFFFFFFF)
+    val accentSoft = Color(0xFF232323)
+    val accentInk = Color(0xFF000000)
 
-    val success = Color(0xFF4ADE80)
-    val warning = Color(0xFFFBBF24)
-    val danger = Color(0xFFF87171)
+    /** Holographic galaxy core energy ramp: white-hot → yellow-gold → molten orange. */
+    val energyCore = Color(0xFFFFF6D8)
+    val energyGold = Color(0xFFFFC83D)
+    val energyAmber = Color(0xFFFF8A1E)
+    val energyEmber = Color(0xFFC2570A)
+    val energyDeep = Color(0xFF3A1C03)
 
-    val scrim = Color(0xCC000000)
+    // Semantic tones stay legible inside monochrome chrome; warning shares the energy gold.
+    val success = Color(0xFFF2F2F2)
+    val warning = Color(0xFFFFC83D)
+    val danger = Color(0xFFFF5A52)
+
+    val scrim = Color(0xD9000000)
 }
 
 object ReetuSpacing {

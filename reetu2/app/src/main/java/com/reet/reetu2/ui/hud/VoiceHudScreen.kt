@@ -58,6 +58,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -484,7 +488,21 @@ fun VoiceHudScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ReetuColors.bg),
+            .background(ReetuColors.bg)
+            .drawBehind {
+                // Faint molten-gold atmosphere halo behind the holographic galaxy core.
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            ReetuColors.energyAmber.copy(alpha = 0.10f),
+                            ReetuColors.energyEmber.copy(alpha = 0.04f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width / 2f, size.height * 0.42f),
+                        radius = size.maxDimension * 0.58f,
+                    ),
+                )
+            },
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(

@@ -33,7 +33,7 @@ fun StateLabel(
         OrbState.SPEAKING -> "SPEAKING"
     }
     val color = when (state) {
-        OrbState.LISTENING, OrbState.ACTING, OrbState.SPEAKING -> ReetuColors.accent
+        OrbState.LISTENING, OrbState.ACTING, OrbState.SPEAKING -> ReetuColors.energyGold
         OrbState.THINKING -> ReetuColors.textPrimary
         OrbState.IDLE -> ReetuColors.textSecondary
     }
