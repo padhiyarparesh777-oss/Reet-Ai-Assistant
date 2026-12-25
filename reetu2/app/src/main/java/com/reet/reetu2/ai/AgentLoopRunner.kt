@@ -45,7 +45,7 @@ class RequestSessionGuard {
                     block()
                 } finally {
                     val currentJob = coroutineContext[Job]
-                    val shouldReset = synchronized(lock) {
+                    synchronized(lock) {
                         val isCurrent = activeJob === currentJob && sessionToken == token
                         if (isCurrent) {
                             requestInFlight = false
@@ -56,13 +56,7 @@ class RequestSessionGuard {
                             // request has started. Run the UI reset while holding the lock so a
                             // concurrent new launch cannot have its streaming state cleared.
                             onFinallyReset()
-                            true
-                        } else {
-                            false
                         }
-                    }
-                    if (!shouldReset) {
-                        // A newer request owns the state; nothing to reset here.
                     }
                 }
             }
