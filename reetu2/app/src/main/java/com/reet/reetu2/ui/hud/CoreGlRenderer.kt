@@ -2,14 +2,11 @@ package com.reet.reetu2.ui.hud
 
 import android.opengl.GLES20
 import android.opengl.GLES30
-import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.util.Log
 import com.reet.reetu2.audio.OrbAudioBus
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
 import kotlin.math.max
 
 /**
@@ -23,7 +20,7 @@ import kotlin.math.max
  * [OrbAudioBus] (and microphone RMS from the HUD) drives expansion, vibration,
  * brightness and rotation speed with smooth attack/release envelopes.
  */
-internal class CoreGlRenderer : GLSurfaceView.Renderer {
+internal class CoreGlRenderer {
 
     @Volatile
     var orbState: OrbState = OrbState.IDLE
@@ -88,6 +85,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
     private var wasAnimated = true
     private var staticState: OrbState? = null
     private var firstFrameReported = false
+    private var firstFrameValidationFailed = false
 
     private val projM = FloatArray(16)
     private val viewM = FloatArray(16)
@@ -95,7 +93,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
     private val viewModelM = FloatArray(16)
     private val viewProjM = FloatArray(16)
 
-    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+    fun onSurfaceCreated() {
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -123,11 +121,12 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
         allocatedSurfaceH = -1
         lastFrameNs = 0L
         firstFrameReported = false
+        firstFrameValidationFailed = false
 
         buildResources()
     }
 
-    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+    fun onSurfaceChanged(width: Int, height: Int) {
         surfaceW = width
         surfaceH = height
         governor.reset(CoreQualityTier.HIGH)
@@ -136,7 +135,7 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
         allocatedSurfaceH = -1
     }
 
-    override fun onDrawFrame(gl: GL10?) {
+    fun onDrawFrame() {
         if (surfaceW <= 0 || surfaceH <= 0) return
         val nowNs = System.nanoTime()
         val rawDt = if (lastFrameNs == 0L) {
@@ -205,8 +204,9 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
             energyValue = frame.energy
         }
         val rendered = renderFrame(frame, timeValue, energyValue)
-        if (rendered && !firstFrameReported) {
+        if (rendered && !firstFrameReported && !firstFrameValidationFailed) {
             firstFrameReported = true
+            Log.i(TAG, "First GL core frame rendered (${surfaceW}x${surfaceH})")
             onFirstFrame?.invoke()
         }
     }
@@ -514,6 +514,18 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
         GLES30.glBindVertexArray(0)
         GLES30.glDisable(GLES30.GL_BLEND)
 
+        // Sanity-check the first rendered scene once. If the geometry/shaders
+        // produced a completely black target, do not report a healthy GL frame:
+        // the Compose host will show its Canvas particle-core fallback instead.
+        if (!firstFrameReported && !firstFrameValidationFailed &&
+            !sceneHasVisiblePixels(scene)
+        ) {
+            firstFrameValidationFailed = true
+            Log.w(TAG, "First GL scene read-back was completely black")
+            clearScreen()
+            return false
+        }
+
         // ---- 2. Bright-pass extraction ----
         GLES30.glUseProgram(brightProgram)
         bindTexture(0, scene.texture)
@@ -559,6 +571,51 @@ internal class CoreGlRenderer : GLSurfaceView.Renderer {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         return true
+    }
+
+    private fun sceneHasVisiblePixels(scene: RenderTarget): Boolean {
+        val w = scene.width
+        val h = scene.height
+        if (w <= 0 || h <= 0) return false
+        // Fast path: read a small center patch (the core occupies the center).
+        val patchW = minOf(w, 160)
+        val patchH = minOf(h, 160)
+        val patch = ByteBuffer.allocateDirect(patchW * patchH * 4).order(ByteOrder.nativeOrder())
+        GLES30.glReadPixels(
+            (w - patchW) / 2,
+            (h - patchH) / 2,
+            patchW,
+            patchH,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            patch,
+        )
+        if (hasVisiblePixel(patch, patchW * patchH * 4)) return true
+        if (patchW == w && patchH == h) return false
+        // Full read-back fallback in case the core is off-center on this aspect.
+        val full = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+        GLES30.glReadPixels(
+            0,
+            0,
+            w,
+            h,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            full,
+        )
+        return hasVisiblePixel(full, w * h * 4)
+    }
+
+    private fun hasVisiblePixel(buffer: ByteBuffer, byteCount: Int): Boolean {
+        var i = 0
+        while (i + 2 < byteCount) {
+            val r = buffer.get(i).toInt() and 0xFF
+            val g = buffer.get(i + 1).toInt() and 0xFF
+            val b = buffer.get(i + 2).toInt() and 0xFF
+            if (r + g + b > 24) return true
+            i += 4
+        }
+        return false
     }
 
     private fun drawFullscreen(target: RenderTarget) {

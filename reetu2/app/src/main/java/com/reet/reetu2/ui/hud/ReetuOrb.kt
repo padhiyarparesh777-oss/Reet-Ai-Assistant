@@ -42,7 +42,7 @@ private val COMPACT_GL_THRESHOLD = 110.dp
 /**
  * Reetu2.0 hero core.
  *
- * On the Home HUD this hosts a native OpenGL ES 3.0 renderer with thousands of
+ * On the Home HUD this hosts a native OpenGL ES 3.0 TextureView renderer with thousands of
  * golden-orange nano particles, glowing interconnections, flowing filaments and
  * holographic shards rotating through full 360° 3D space and reacting to live
  * audio energy. Small instances (for example the About screen) use a matching
@@ -114,15 +114,14 @@ fun ReetuOrb(
         modifier = orbModifier,
         contentAlignment = Alignment.Center,
     ) {
-        if (useGl) {
-            var glView by remember { mutableStateOf<CoreGLSurfaceView?>(null) }
+        if (useGl && !glTimedOut) {
+            var glView by remember { mutableStateOf<CoreTextureView?>(null) }
             AndroidView(
                 factory = { ctx ->
-                    CoreGLSurfaceView(ctx).also { view ->
+                    CoreTextureView(ctx).also { view ->
                         glView = view
                         view.onFirstFrame = {
-                            glReady = true
-                            glTimedOut = false
+                            if (!glTimedOut) glReady = true
                         }
                         view.update(state, rmsLevel, animations)
                         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -133,8 +132,7 @@ fun ReetuOrb(
                 update = { view ->
                     glView = view
                     view.onFirstFrame = {
-                        glReady = true
-                        glTimedOut = false
+                        if (!glTimedOut) glReady = true
                     }
                     view.update(state, rmsLevel, animations)
                 },
@@ -161,6 +159,8 @@ fun ReetuOrb(
                 lastPulseTick = actingStepTick
             }
         }
+        // If no GL frame (or a non-black scene) arrives in time, drop the GL
+        // view entirely and show the Canvas 3D core so the HUD is never blank.
         if (!useGl || glTimedOut) {
             CompactParticleCore(
                 state = state,

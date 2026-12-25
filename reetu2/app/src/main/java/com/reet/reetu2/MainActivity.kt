@@ -395,10 +395,10 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
             } else {
                 BackHandler(enabled = backStack.size > 1) { popBack() }
                 if (screen == Screen.HUD) {
-                    // Keep the HUD (and its GLSurfaceView particle core) directly in the
-                    // root composition. AnimatedContent wraps its content in a graphicsLayer,
-                    // which traps SurfaceView punch-hole drawing and hides the GL surface
-                    // behind the black window at rest.
+                    // Keep the HUD directly in the root composition (outside any
+                    // AnimatedContent/graphics layer) and render the particle core via
+                    // TextureView-backed OpenGL ES 3.0 so it composites inside the normal
+                    // window hierarchy and can never be hidden behind an opaque layer.
                     VoiceHudScreen(
                         chatViewModel = chatViewModel,
                         autoListenTriggerSeq = voiceTriggerSeq,
