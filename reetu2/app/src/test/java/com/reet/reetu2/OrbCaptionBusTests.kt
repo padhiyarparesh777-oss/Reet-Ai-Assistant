@@ -1,6 +1,8 @@
 package com.reet.reetu2
 
 import com.reet.reetu2.ui.hud.OrbCaptionBus
+import com.reet.reetu2.ui.hud.OrbCaptionPolicy
+import com.reet.reetu2.ui.hud.OrbState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -118,5 +120,57 @@ class OrbCaptionBusTests {
         OrbCaptionBus.publishUtterance("haan", final = true, nowMs = 70L)
         assertTrue(OrbCaptionBus.state.value.seq > first.seq)
         assertTrue(OrbCaptionBus.state.value.utteranceFinal)
+    }
+
+    @Test
+    fun statusInterruptsStreamingAndFinalizesPartialUtterance() {
+        OrbCaptionBus.publishUtterance("adhoora", final = false, nowMs = 100L)
+        OrbCaptionBus.publishReply("jawab", streaming = true, nowMs = 200L)
+        var state = OrbCaptionBus.state.value
+        assertTrue(state.streaming)
+        assertFalse(state.utteranceFinal)
+
+        OrbCaptionBus.publishStatus("Ruk gaya.", nowMs = 300L)
+        state = OrbCaptionBus.state.value
+        assertEquals("Ruk gaya.", state.status)
+        assertFalse(state.streaming)
+        assertTrue(state.utteranceFinal)
+        assertEquals(300L, state.updatedAtMs)
+        assertFalse(OrbCaptionPolicy.keepsAlive(caption = state, orbState = OrbState.IDLE))
+        assertTrue(OrbCaptionPolicy.keepsAlive(caption = state, orbState = OrbState.SPEAKING))
+    }
+
+    @Test
+    fun finalizeUtteranceMarksPartialOnceAndNoopsWhenFinalOrEmpty() {
+        OrbCaptionBus.publishUtterance("adhoora", final = false, nowMs = 100L)
+        val partialSeq = OrbCaptionBus.state.value.seq
+        OrbCaptionBus.finalizeUtterance(nowMs = 200L)
+        var state = OrbCaptionBus.state.value
+        assertTrue(state.utteranceFinal)
+        assertEquals(partialSeq + 1, state.seq)
+        assertEquals(200L, state.updatedAtMs)
+
+        OrbCaptionBus.finalizeUtterance(nowMs = 300L)
+        state = OrbCaptionBus.state.value
+        assertTrue(state.utteranceFinal)
+        assertEquals(partialSeq + 1, state.seq)
+
+        OrbCaptionBus.clear()
+        val clearedSeq = OrbCaptionBus.state.value.seq
+        OrbCaptionBus.finalizeUtterance(nowMs = 400L)
+        assertEquals(clearedSeq, OrbCaptionBus.state.value.seq)
+        assertTrue(OrbCaptionBus.state.value.isEmpty)
+    }
+
+    @Test
+    fun clearingStatusWhileStreamingAlsoFinalizes() {
+        OrbCaptionBus.publishReply("stream", streaming = true, nowMs = 100L)
+        OrbCaptionBus.publishStatus("", nowMs = 150L)
+        val state = OrbCaptionBus.state.value
+        assertFalse(state.streaming)
+        assertTrue(state.utteranceFinal)
+        assertEquals("stream", state.reply)
+        assertEquals("", state.status)
+        assertEquals(150L, state.updatedAtMs)
     }
 }

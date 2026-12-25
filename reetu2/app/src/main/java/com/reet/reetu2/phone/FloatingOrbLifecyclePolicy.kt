@@ -19,4 +19,8 @@ object FloatingOrbLifecyclePolicy {
     /** ACTION_START after a hide must un-hide the existing overlay root. */
     fun shouldRestoreOverlayOnRestart(stopping: Boolean, hasOverlayRoot: Boolean): Boolean =
         hasOverlayRoot && stopping
+
+    /** A delayed "open blocked" fallback must not fire after foreground arrival or hide supersedes it. */
+    fun shouldPostOpenFallback(requestToken: Int, currentToken: Int, foreground: Boolean): Boolean =
+        requestToken == currentToken && !foreground
 }

@@ -240,6 +240,10 @@ fun ChatScreen(
         hasLiveSteps = state.isStreaming && state.currentActionSteps.isNotEmpty(),
         currentStepLabel = liveStepLabel,
         streamingPreview = streamingPreview,
+        speechPending = state.speechPending,
+        requestInFlight = state.requestInFlight,
+        analyzingScreen = state.analyzingScreen,
+        recentOutcomeSuccess = state.recentOutcomeSuccess,
     )
     LaunchedEffect(orbState) {
         ReetuOrbStateBus.publish(orbState)

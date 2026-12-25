@@ -17,12 +17,18 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.reet.reetu2.agent.ScreenObservation
+import com.reet.reetu2.agent.UIElementInfo
+import com.reet.reetu2.agent.UIElementResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
@@ -34,7 +40,30 @@ class ReetAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Screen reads are performed on demand via allWindowRoots / rootInActiveWindow.
+        if (event == null) return
+        val pkg = event.packageName?.toString()?.trim().orEmpty()
+        val cls = event.className?.toString()?.trim().orEmpty()
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg.isNotEmpty() && pkg != packageName) {
+                    lastObservedPackage = pkg
+                    if (cls.isNotEmpty() && !cls.startsWith("android.widget.") && !cls.startsWith("android.view.")) {
+                        lastObservedActivity = cls
+                    }
+                }
+                bumpUiEvent()
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            -> {
+                if (pkg.isNotEmpty() && pkg != packageName && lastObservedPackage.isBlank()) {
+                    lastObservedPackage = pkg
+                }
+                bumpUiEvent()
+            }
+        }
     }
 
     override fun onInterrupt() = Unit
@@ -58,6 +87,78 @@ class ReetAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var lastIndexedNodes: List<IndexedNode> = emptyList()
+
+        @Volatile
+        private var lastObservedPackage: String = ""
+
+        @Volatile
+        private var lastObservedActivity: String = ""
+
+        private val uiEventCounter = AtomicLong(0L)
+        private val uiEventSeqFlow = MutableStateFlow(0L)
+
+        private fun bumpUiEvent() {
+            uiEventSeqFlow.value = uiEventCounter.incrementAndGet()
+        }
+
+        fun currentUiEventSeq(): Long = uiEventCounter.get()
+
+        suspend fun awaitUiTransition(sinceSeq: Long, timeoutMs: Long = 1_300L): Boolean {
+            if (uiEventCounter.get() > sinceSeq) return true
+            val matched = withTimeoutOrNull(timeoutMs.coerceIn(150L, 4_000L)) {
+                uiEventSeqFlow.first { it > sinceSeq }
+                true
+            }
+            return matched == true
+        }
+
+        data class SensitivityContext(
+            val packageName: String,
+            val activityClass: String,
+            val hasPasswordField: Boolean,
+            val hasSecureWindow: Boolean,
+            val visibleLabels: List<String>,
+        )
+
+        fun inspectSensitivityContext(): SensitivityContext? {
+            val svc = instance ?: return null
+            val roots = allWindowRoots(svc, includeIme = true)
+            if (roots.isEmpty()) return null
+            val pkg = roots.firstOrNull()?.packageName?.toString().orEmpty().ifBlank { lastObservedPackage }
+            val labels = mutableListOf<String>()
+            var hasPassword = false
+            for (root in roots) {
+                if (scanSensitivity(root, labels, depth = 0)) {
+                    hasPassword = true
+                }
+            }
+            return SensitivityContext(
+                packageName = pkg,
+                activityClass = lastObservedActivity,
+                hasPasswordField = hasPassword,
+                hasSecureWindow = false,
+                visibleLabels = labels,
+            )
+        }
+
+        private fun scanSensitivity(
+            node: AccessibilityNodeInfo,
+            labels: MutableList<String>,
+            depth: Int,
+        ): Boolean {
+            if (depth > 14) return false
+            var foundPass = node.isPassword
+            if (node.isVisibleToUser && labels.size < 40) {
+                node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it.take(80)) }
+                node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it.take(80)) }
+                node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { labels.add(it.take(80)) }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                if (scanSensitivity(child, labels, depth + 1)) foundPass = true
+            }
+            return foundPass
+        }
 
         fun isEnabled(): Boolean = instance != null
 
@@ -98,22 +199,62 @@ class ReetAccessibilityService : AccessibilityService() {
             return if (ok) "Performed system action: $action." else "System declined action: $action."
         }
 
-        fun readCurrentScreen(maxItems: Int = 50): String {
-            val svc = instance ?: return notEnabledMessage()
+        fun observeScreen(maxItems: Int = 55): ScreenObservation? {
+            val svc = instance ?: return null
             val roots = allWindowRoots(svc, includeIme = false)
-            if (roots.isEmpty()) return "No readable active window right now."
-            val pkg = roots.firstOrNull()?.packageName?.toString().orEmpty()
+            if (roots.isEmpty()) return null
+            val pkg = roots.firstOrNull()?.packageName?.toString().orEmpty().ifBlank { lastObservedPackage }
             val items = collectAllIndexedNodes(roots, maxItems)
             lastIndexedNodes = items
             lastIndexedCoords = items.map { it.centerX to it.centerY }
-            return if (items.isEmpty()) {
-                "Active app: $pkg (no visible UI elements detected)."
-            } else {
-                val lines = items.mapIndexed { idx, item ->
-                    "[$idx] (${item.roleTag}) \"${item.label}\" @(${item.centerX.toInt()},${item.centerY.toInt()})"
-                }
-                "Active app: $pkg\nScreen elements:\n" + lines.joinToString("\n")
+            val elements = items.mapIndexed { idx, item ->
+                UIElementInfo(
+                    index = idx,
+                    roleTag = item.roleTag,
+                    label = item.label,
+                    resourceId = item.resourceId,
+                    className = item.className,
+                    clickable = item.clickable,
+                    editable = item.editable,
+                    scrollable = item.scrollable,
+                    checked = item.checked,
+                    enabled = item.enabled,
+                    password = item.password,
+                    centerX = item.centerX,
+                    centerY = item.centerY,
+                    width = item.width,
+                    height = item.height,
+                )
             }
+            val hasLoading = items.any {
+                it.className.contains("ProgressBar", ignoreCase = true) ||
+                    it.label.contains("loading", ignoreCase = true) ||
+                    it.label.contains("buffering", ignoreCase = true)
+            }
+            val errorNode = items.firstOrNull {
+                !it.password && Regex(
+                    """\b(?:something went wrong|not responding|couldn't connect|no internet|try again|network error|failed to load)\b""",
+                    RegexOption.IGNORE_CASE,
+                ).containsMatchIn(it.label)
+            }
+            return ScreenObservation(
+                packageName = pkg,
+                activityClass = if (pkg == lastObservedPackage) lastObservedActivity else "",
+                timestampMs = System.currentTimeMillis(),
+                uiEventSeq = uiEventCounter.get(),
+                elements = elements,
+                hasLoadingIndicator = hasLoading,
+                hasErrorDialog = errorNode != null,
+                errorSnippet = errorNode?.label.orEmpty(),
+                hasPasswordField = items.any { it.password },
+                hasSecureWindow = false,
+            )
+        }
+
+        fun readCurrentScreen(maxItems: Int = 55): String {
+            if (instance == null) return notEnabledMessage()
+            val observation = observeScreen(maxItems) ?: return "No readable active window right now."
+            return observation.toPromptSummary(maxItems)
         }
 
         suspend fun tapNodeByIndex(index: Int, longPress: Boolean = false): String {
@@ -226,7 +367,21 @@ class ReetAccessibilityService : AccessibilityService() {
             val roots = allWindowRoots(svc, includeIme = false)
             if (roots.isEmpty()) return "No active screen available to touch."
             val matchNode = roots.firstNotNullOfOrNull { findMatchingNode(it, query, depth = 0) }
-                ?: return "No visible item found matching '$query' on current screen."
+                ?: run {
+                    // Fallback to semantic UIElementResolver across indexed elements (handles resourceId & multi-word tokens).
+                    val obs = observeScreen(60)
+                    val best = obs?.elements?.let { UIElementResolver.resolveBest(it, query) }
+                    if (best != null && best.hasValidBounds) {
+                        val tapRes = tapCoordinates(best.centerX, best.centerY, longPress = longPress)
+                        return if (tapRes.startsWith("Touched") || tapRes.startsWith("Long-pressed")) {
+                            if (longPress) "Touched '${best.label}' (long-press) on screen."
+                            else "Touched '${best.label}' on screen."
+                        } else {
+                            tapRes
+                        }
+                    }
+                    return "No visible item found matching '$query' on current screen."
+                }
             val clickable = findClickableAncestor(matchNode)
             val targetLabel = matchNode.text?.toString()
                 ?: matchNode.contentDescription?.toString()
@@ -287,12 +442,30 @@ class ReetAccessibilityService : AccessibilityService() {
             text: String,
             submitAfter: Boolean = false,
             append: Boolean = false,
+            targetQuery: String = "",
+            targetIndex: Int? = null,
         ): String {
             val svc = instance ?: return notEnabledMessage()
             val roots = allWindowRoots(svc, includeIme = false)
             if (roots.isEmpty()) return "No active screen available."
 
-            val focusedInput = roots.firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
+            if (targetIndex != null) {
+                tapNodeByIndex(targetIndex)
+                delay(180L)
+            } else if (targetQuery.isNotBlank()) {
+                val obs = observeScreen(60)
+                val matched = obs?.elements?.let {
+                    UIElementResolver.resolveBest(it, targetQuery, requireEditable = true)
+                        ?: UIElementResolver.resolveBest(it, targetQuery)
+                }
+                if (matched != null && matched.hasValidBounds) {
+                    tapCoordinates(matched.centerX, matched.centerY)
+                    delay(180L)
+                }
+            }
+
+            val freshRoots = allWindowRoots(svc, includeIme = false)
+            val focusedInput = freshRoots.firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
             if (focusedInput?.isPassword == true) {
                 return "Blocked: cannot type into password fields for security."
             }
@@ -306,7 +479,7 @@ class ReetAccessibilityService : AccessibilityService() {
             ) {
                 focusedInput
             } else {
-                roots.firstNotNullOfOrNull { findEditableNode(it, depth = 0) }
+                freshRoots.firstNotNullOfOrNull { findEditableNode(it, depth = 0) }
             } ?: return "No active text box / keyboard target found on screen."
 
             if (targetNode.isPassword) {
@@ -324,12 +497,16 @@ class ReetAccessibilityService : AccessibilityService() {
             }
 
             var typed = false
-            if (!append) {
-                val args = Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-                }
-                typed = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            val payload = if (append) {
+                val existing = targetNode.text?.toString().orEmpty()
+                if (existing.isBlank() || existing == targetNode.hintText?.toString()) text else "$existing$text"
+            } else {
+                text
             }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, payload)
+            }
+            typed = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
             if (!typed) {
                 typed = pasteTextIntoNode(svc, targetNode, text)
@@ -782,6 +959,16 @@ class ReetAccessibilityService : AccessibilityService() {
             val label: String,
             val centerX: Float,
             val centerY: Float,
+            val resourceId: String = "",
+            val className: String = "",
+            val clickable: Boolean = false,
+            val editable: Boolean = false,
+            val scrollable: Boolean = false,
+            val checked: Boolean? = null,
+            val enabled: Boolean = true,
+            val password: Boolean = false,
+            val width: Int = 0,
+            val height: Int = 0,
         )
 
         private fun collectIndexedNodes(
@@ -801,6 +988,13 @@ class ReetAccessibilityService : AccessibilityService() {
                             label = "[password hidden]",
                             centerX = rect.exactCenterX(),
                             centerY = rect.exactCenterY(),
+                            resourceId = node.viewIdResourceName?.substringAfterLast('/').orEmpty(),
+                            className = node.className?.toString().orEmpty(),
+                            editable = node.isEditable,
+                            enabled = node.isEnabled,
+                            password = true,
+                            width = rect.width(),
+                            height = rect.height(),
                         ),
                     )
                 }
@@ -813,11 +1007,14 @@ class ReetAccessibilityService : AccessibilityService() {
             )
                 .mapNotNull { it?.trim() }
                 .firstOrNull { it.isNotEmpty() }
-            if (node.isVisibleToUser && (label != null || node.isEditable || node.isClickable)) {
+            val clsName = node.className?.toString().orEmpty()
+            val isProgress = clsName.contains("ProgressBar", ignoreCase = true)
+            if (node.isVisibleToUser && (label != null || node.isEditable || node.isClickable || isProgress)) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
-                if (!rect.isEmpty && (label != null || node.isEditable)) {
+                if (!rect.isEmpty && (label != null || node.isEditable || isProgress)) {
                     val role = when {
+                        isProgress -> "loading"
                         node.isEditable -> "input"
                         node.isClickable -> "button"
                         node.isScrollable -> "list"
@@ -826,9 +1023,19 @@ class ReetAccessibilityService : AccessibilityService() {
                     out.add(
                         IndexedNode(
                             roleTag = role,
-                            label = (label ?: "(empty input)").replace("\"", "'").take(80),
+                            label = (label ?: if (isProgress) "Loading" else "(empty input)").replace("\"", "'").take(80),
                             centerX = rect.exactCenterX(),
                             centerY = rect.exactCenterY(),
+                            resourceId = node.viewIdResourceName?.substringAfterLast('/').orEmpty(),
+                            className = clsName,
+                            clickable = node.isClickable || node.parent?.isClickable == true,
+                            editable = node.isEditable,
+                            scrollable = node.isScrollable,
+                            checked = if (node.isCheckable) node.isChecked else null,
+                            enabled = node.isEnabled,
+                            password = false,
+                            width = rect.width(),
+                            height = rect.height(),
                         ),
                     )
                 }

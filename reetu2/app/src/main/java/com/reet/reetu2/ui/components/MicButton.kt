@@ -46,6 +46,7 @@ fun MicButton(
     val isStopMode = orbState == OrbState.LISTENING ||
         orbState == OrbState.SPEAKING ||
         orbState == OrbState.THINKING ||
+        orbState == OrbState.ANALYZING_SCREEN ||
         orbState == OrbState.ACTING
 
     val scale by animateFloatAsState(
@@ -73,8 +74,11 @@ fun MicButton(
         OrbState.IDLE -> "Tap to talk to Reetu"
         OrbState.LISTENING -> "Stop listening"
         OrbState.THINKING -> "Cancel request"
+        OrbState.ANALYZING_SCREEN -> "Cancel screen analysis"
         OrbState.ACTING -> "Cancel action"
         OrbState.SPEAKING -> "Interrupt speaking"
+        OrbState.SUCCESS -> "Done — tap to talk again"
+        OrbState.ERROR -> "Tap to retry with Reetu"
     }
 
     Surface(

@@ -39,8 +39,32 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
-        val current = current()
-        save(transform(current))
+        dataStore.edit { prefs -> prefs.write(transform(prefs.toSettings())) }
+    }
+
+    /** Atomically persists the floating-orb toggle without rewriting unrelated settings. */
+    suspend fun setFloatingPetEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.FLOATING_PET] = enabled
+            prefs[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED] = true
+        }
+    }
+
+    /**
+     * Atomically disables the floating orb only when it is currently enabled, so a
+     * concurrent re-enable is never overwritten by a stale snapshot saved from hideAndStop.
+     */
+    suspend fun disableFloatingPetIfEnabled() {
+        dataStore.edit { prefs ->
+            val enabled = SettingsMigrationPolicy.floatingPetEnabled(
+                stored = prefs[Keys.FLOATING_PET],
+                migrated = prefs[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED],
+            )
+            if (enabled) {
+                prefs[Keys.FLOATING_PET] = false
+                prefs[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED] = true
+            }
+        }
     }
 
     suspend fun lastCheckinAt(): Long =
@@ -103,6 +127,8 @@ class SettingsRepository(context: Context) {
         ),
         backgroundListeningEnabled = this[Keys.BACKGROUND_LISTENING] ?: true,
         proactiveCheckinsEnabled = this[Keys.PROACTIVE_CHECKINS] ?: true,
+        screenVisionContextEnabled = this[Keys.SCREEN_VISION_CONTEXT] ?: true,
+        voiceBargeInEnabled = this[Keys.VOICE_BARGE_IN] ?: true,
         reetPersonaEnabled = false,
         reetuStyle = this[Keys.REETU_STYLE].toEnum(ReetuStyle.WARM),
         autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
@@ -168,6 +194,8 @@ class SettingsRepository(context: Context) {
         this[Keys.FLOATING_PET_DEFAULT_ON_MIGRATED] = true
         this[Keys.BACKGROUND_LISTENING] = settings.backgroundListeningEnabled
         this[Keys.PROACTIVE_CHECKINS] = settings.proactiveCheckinsEnabled
+        this[Keys.SCREEN_VISION_CONTEXT] = settings.screenVisionContextEnabled
+        this[Keys.VOICE_BARGE_IN] = settings.voiceBargeInEnabled
         this[Keys.REET_PERSONA] = false
         this[Keys.REETU_STYLE] = settings.reetuStyle.name
         this[Keys.AUTO_SAVE_MEMORIES] = settings.autoSaveMemories
@@ -232,6 +260,8 @@ class SettingsRepository(context: Context) {
         val FLOATING_PET_DEFAULT_ON_MIGRATED = booleanPreferencesKey("floating_pet_default_on_migrated")
         val BACKGROUND_LISTENING = booleanPreferencesKey("background_listening_enabled")
         val PROACTIVE_CHECKINS = booleanPreferencesKey("proactive_checkins_enabled")
+        val SCREEN_VISION_CONTEXT = booleanPreferencesKey("screen_vision_context_enabled")
+        val VOICE_BARGE_IN = booleanPreferencesKey("voice_barge_in_enabled")
         val LAST_CHECKIN_AT = longPreferencesKey("last_checkin_at")
         val REET_PERSONA = booleanPreferencesKey("reet_persona_enabled")
         val REETU_STYLE = stringPreferencesKey("reetu_style")

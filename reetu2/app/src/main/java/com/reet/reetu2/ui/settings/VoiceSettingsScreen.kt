@@ -55,6 +55,7 @@ import com.reet.reetu2.voice.TtsPlayer
 private val speechLanguages = listOf(
     "en-IN" to "English (India)",
     "hi-IN" to "हिन्दी (India)",
+    "gu-IN" to "ગુજરાતી (India)",
     "en-US" to "English (US)",
     "en-GB" to "English (UK)",
     "mr-IN" to "मराठी (India)",

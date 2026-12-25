@@ -556,6 +556,8 @@ internal class CoreGlRenderer {
         uniform1f(compositeProgram, "uEnergy", energy)
         uniform1f(compositeProgram, "uAmp", frame.amplitude)
         uniform1f(compositeProgram, "uGlow", frame.glow)
+        uniform1f(compositeProgram, "uAlertTint", frame.alertTint)
+        uniform1f(compositeProgram, "uScanPulse", frame.scanPulse)
         GLES30.glBindVertexArray(fullscreenVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         GLES30.glBindVertexArray(0)
@@ -653,6 +655,8 @@ internal class CoreGlRenderer {
         uniform1f(program, "uMid", frame.mid)
         uniform1f(program, "uTreble", frame.treble)
         uniform1f(program, "uGlow", frame.glow)
+        uniform1f(program, "uAlertTint", frame.alertTint)
+        uniform1f(program, "uScanPulse", frame.scanPulse)
         uniformMatrix4(program, "uViewProj", viewProjM)
     }
 

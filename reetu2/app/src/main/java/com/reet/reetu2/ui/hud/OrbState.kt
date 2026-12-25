@@ -9,12 +9,16 @@ enum class OrbState {
     IDLE,
     LISTENING,
     THINKING,
+    ANALYZING_SCREEN,
     ACTING,
     SPEAKING,
+    SUCCESS,
+    ERROR,
 }
 
 /**
- * Pure reducer mapping existing voice + ChatViewModel state into the 5 HUD/overlay orb states.
+ * Pure reducer mapping voice, Screen Vision, and ChatViewModel state into
+ * the 8 HUD/overlay orb states.
  */
 fun reduceOrbState(
     listening: Boolean,
@@ -25,19 +29,33 @@ fun reduceOrbState(
     transcribing: Boolean = false,
     hasLiveSteps: Boolean = false,
     currentStepLabel: String = "",
+    speechPending: Boolean = false,
+    requestInFlight: Boolean = false,
+    analyzingScreen: Boolean = false,
+    recentOutcomeSuccess: Boolean? = null,
 ): OrbState = when {
     listening -> OrbState.LISTENING
+    analyzingScreen -> OrbState.ANALYZING_SCREEN
     transcribing -> OrbState.THINKING
     localActing -> OrbState.ACTING
-    speaking -> OrbState.SPEAKING
-    isStreaming -> {
+    speaking || speechPending -> OrbState.SPEAKING
+    isStreaming || requestInFlight -> {
         val hintsAction = hasLiveSteps ||
             currentStepLabel.isNotBlank() ||
             streamingPreview.contains("REET_ACTION", ignoreCase = true) ||
             streamingPreview.contains("Checking device", ignoreCase = true) ||
             streamingPreview.contains("**Phone Actions**", ignoreCase = true)
-        if (hintsAction) OrbState.ACTING else OrbState.THINKING
+        val hintsScreen = currentStepLabel.contains("screen", ignoreCase = true) ||
+            currentStepLabel.contains("vision", ignoreCase = true) ||
+            currentStepLabel.contains("Read screen", ignoreCase = true)
+        when {
+            hintsScreen -> OrbState.ANALYZING_SCREEN
+            hintsAction -> OrbState.ACTING
+            else -> OrbState.THINKING
+        }
     }
+    recentOutcomeSuccess == true -> OrbState.SUCCESS
+    recentOutcomeSuccess == false -> OrbState.ERROR
     else -> OrbState.IDLE
 }
 

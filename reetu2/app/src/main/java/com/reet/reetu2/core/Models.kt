@@ -155,6 +155,8 @@ data class ModelSpec(
     val supportsFiles: Boolean = true,
     val supportsWebSearch: Boolean = true,
     val supportsStreaming: Boolean = true,
+    val supportsToolCalling: Boolean = false,
+    val supportsAudioInput: Boolean = false,
     val kind: ModelKind = ModelKind.CHAT,
 ) {
     val key: String get() = "$providerId::$id"
@@ -297,6 +299,8 @@ data class AppSettings(
     val floatingPetEnabled: Boolean = true,
     val backgroundListeningEnabled: Boolean = true,
     val proactiveCheckinsEnabled: Boolean = true,
+    val screenVisionContextEnabled: Boolean = true,
+    val voiceBargeInEnabled: Boolean = true,
     // Legacy fields kept only for unowned Settings UI compilation; neutralized in SettingsRepository.
     @Deprecated("Removed in Reetu2.0; always false.")
     val reetPersonaEnabled: Boolean = false,

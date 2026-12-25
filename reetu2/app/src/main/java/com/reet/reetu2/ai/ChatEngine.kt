@@ -34,6 +34,7 @@ class ChatEngine(
         val usage: TokenUsage = TokenUsage(),
         val sources: List<SearchResult> = emptyList(),
         val searchNote: String = "",
+        val toolCalls: List<PhoneActionCall> = emptyList(),
     )
 
     suspend fun reply(
@@ -45,13 +46,14 @@ class ChatEngine(
         memories: List<MemoryItem> = emptyList(),
         phonePermissionsSummary: String = "",
         screenContext: String = "",
+        screenFrameDataUri: String = "",
         grantedPermissions: Set<ToolPermission>? = ToolCatalog.permissionsFromSummary(phonePermissionsSummary),
         onDelta: suspend (String) -> Unit,
     ): Result {
         val configs = providers.list()
         val proxy = ProxyConfig(settings.proxyEnabled, settings.proxyUrl, providers.proxyToken())
 
-        val candidates = ProviderChain.buildCandidates(
+        val rawCandidates = ProviderChain.buildCandidates(
             configs = configs,
             settings = settings,
             proxy = proxy,
@@ -59,7 +61,7 @@ class ChatEngine(
             presetGroqKey = BuildConfig.PRESET_GROQ_KEY,
         )
 
-        if (candidates.isEmpty()) {
+        if (rawCandidates.isEmpty()) {
             return Result(
                 ok = false,
                 text = "",
@@ -79,6 +81,10 @@ class ChatEngine(
             }
         }
 
+        val hasAnyVisualInput = screenFrameDataUri.isNotBlank() || turns.any { it.imageDataUris.isNotEmpty() }
+        val visionDecision = ProviderRouter.routeForVision(rawCandidates, hasAnyVisualInput)
+        val candidates = visionDecision.candidates
+
         val systemPrompt = buildSystemPrompt(
             settings = settings,
             assistant = assistant,
@@ -89,19 +95,41 @@ class ChatEngine(
             query = lastUserText,
             phonePermissionsSummary = phonePermissionsSummary,
             screenContext = screenContext,
+            hasLiveScreenImage = screenFrameDataUri.isNotBlank() && visionDecision.visionSupported,
+            visionCapabilityNotice = if (!visionDecision.visionSupported && hasAnyVisualInput) {
+                visionDecision.capabilityNotice
+            } else {
+                ""
+            },
             grantedPermissions = grantedPermissions,
         )
 
-        val sanitized = sanitizeTurns(turns)
+        val sanitizedBase = sanitizeTurns(turns)
+        val turnsWithScreen = if (screenFrameDataUri.isNotBlank()) {
+            attachScreenFrameToLastUserTurn(sanitizedBase, screenFrameDataUri)
+        } else {
+            sanitizedBase
+        }
+        val toolSpecs = if (settings.phoneControlEnabled && settings.allowAiPhoneActions) {
+            ToolCatalog.llmAllowedTools(grantedPermissions)
+        } else {
+            emptyList()
+        }
+
         val chainResult = ProviderChain.execute(
             candidates = candidates,
             requestFor = { candidate ->
+                val modelTurns = ProviderRouter.sanitizeTurnsForModel(
+                    turns = turnsWithScreen,
+                    modelSupportsImages = candidate.model.supportsImages,
+                )
                 ChatRequest(
                     model = candidate.model.id,
                     systemPrompt = systemPrompt,
-                    turns = sanitized,
+                    turns = modelTurns,
                     temperature = 0.7,
                     maxTokens = 2048,
+                    tools = if (candidate.model.supportsToolCalling) toolSpecs else emptyList(),
                 )
             },
             providerFor = { candidate ->
@@ -120,13 +148,18 @@ class ChatEngine(
             } else {
                 ""
             }
+            val visionNote = visionDecision.capabilityNotice
             Result(
                 ok = true,
                 text = chainResult.text,
                 modelLabel = chainResult.modelLabel,
                 usage = chainResult.usage,
                 sources = sources,
-                searchNote = listOf(searchNote, failoverNote).filter { it.isNotBlank() }.joinToString("\n"),
+                searchNote = listOf(searchNote, visionNote, failoverNote)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("\n"),
+                toolCalls = chainResult.toolCalls,
             )
         } else {
             Result(
@@ -135,7 +168,9 @@ class ChatEngine(
                 modelLabel = chainResult.modelLabel,
                 error = chainResult.error,
                 sources = sources,
-                searchNote = searchNote,
+                searchNote = listOf(searchNote, visionDecision.capabilityNotice)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n"),
             )
         }
     }
@@ -167,6 +202,19 @@ class ChatEngine(
             return if (cleaned.size <= 24) cleaned else cleaned.takeLast(24)
         }
 
+        fun attachScreenFrameToLastUserTurn(
+            turns: List<ChatTurn>,
+            screenFrameDataUri: String,
+        ): List<ChatTurn> {
+            val idx = turns.indexOfLast { it.role == "user" }
+            if (idx < 0 || screenFrameDataUri.isBlank()) return turns
+            val target = turns[idx]
+            if (screenFrameDataUri in target.imageDataUris) return turns
+            return turns.toMutableList().apply {
+                this[idx] = target.copy(imageDataUris = target.imageDataUris + screenFrameDataUri)
+            }
+        }
+
         /**
          * Builds the Reetu2.0 system prompt. Kept in companion object so JVM unit tests
          * can assert persona, Hinglish-first rules, no romance, and ToolCatalog parity directly.
@@ -181,6 +229,8 @@ class ChatEngine(
             query: String = "",
             phonePermissionsSummary: String = "",
             screenContext: String = "",
+            hasLiveScreenImage: Boolean = false,
+            visionCapabilityNotice: String = "",
             grantedPermissions: Set<ToolPermission>? = ToolCatalog.permissionsFromSummary(phonePermissionsSummary),
         ): String = buildString {
             when (settings.reetuStyle) {
@@ -195,7 +245,7 @@ class ChatEngine(
             }
             appendLine(
                 "Language: Hinglish-first (natural Hindi grammar in Latin script with English tech terms), " +
-                    "or match Hindi Devanagari / Indian English depending on the user's message.",
+                    "or match Hindi Devanagari, Gujarati, or Indian English depending on the user's message.",
             )
             appendLine(
                 "Spoken brevity: Keep voice and action replies short (1-2 sentences, <= 25 words) and lead with the outcome. " +
@@ -229,10 +279,23 @@ class ChatEngine(
                 if (phonePermissionsSummary.isNotBlank()) {
                     appendLine("Live device permissions: $phonePermissionsSummary")
                 }
+                if (hasLiveScreenImage) {
+                    appendLine("Live Screen Vision is ACTIVE: the latest Android screen frame image is attached to the user's turn. Combine the visual frame with the accessibility hierarchy below.")
+                } else if (visionCapabilityNotice.isNotBlank()) {
+                    appendLine("Screen Vision note: $visionCapabilityNotice")
+                }
                 if (screenContext.isNotBlank()) {
                     appendLine("Current visible screen:\n$screenContext")
                 }
                 appendLine(ToolCatalog.buildPromptSection(grantedPermissions))
+            } else if (hasLiveScreenImage || screenContext.isNotBlank()) {
+                appendLine()
+                if (hasLiveScreenImage) {
+                    appendLine("Live Screen Vision is ACTIVE: the latest Android screen frame image is attached.")
+                }
+                if (screenContext.isNotBlank()) {
+                    appendLine("Current visible screen:\n$screenContext")
+                }
             }
 
             if (settings.language.isNotBlank() && settings.language != "auto") {

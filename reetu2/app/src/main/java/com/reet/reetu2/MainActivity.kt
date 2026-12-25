@@ -65,6 +65,7 @@ import com.reet.reetu2.ui.about.AboutScreen
 import com.reet.reetu2.ui.chat.ChatScreen
 import com.reet.reetu2.ui.components.ReetuMark
 import com.reet.reetu2.ui.explore.ExploreScreen
+import com.reet.reetu2.ui.hud.AgentActivityScreen
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.ui.hud.ReetuOrbStateBus
 import com.reet.reetu2.ui.hud.VoiceHudScreen
@@ -149,6 +150,7 @@ private enum class Screen {
     PERMISSIONS,
     SETTINGS,
     MEMORY,
+    ACTIVITY_LOG,
     ABOUT,
     LIBRARY,
     EXPLORE,
@@ -200,6 +202,10 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     var handledStopBusSeq by rememberSaveable { mutableIntStateOf(stopBusSeq) }
     val chatState by chatViewModel.state.collectAsStateWithLifecycle()
 
+    LaunchedEffect(chatViewModel) {
+        chatViewModel.attachForegroundTurnBridge()
+    }
+
     fun navigate(target: Screen) {
         if (target == Screen.HUD) {
             backStackRaw = Screen.HUD.name
@@ -241,6 +247,10 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
         chatState.speaking,
         chatState.isStreaming,
         chatState.currentActionSteps,
+        chatState.speechPending,
+        chatState.requestInFlight,
+        chatState.analyzingScreen,
+        chatState.recentOutcomeSuccess,
     ) {
         if (screen != Screen.HUD && screen != Screen.CHAT) {
             ReetuOrbStateBus.publish(
@@ -249,6 +259,10 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                     speaking = chatState.speaking,
                     isStreaming = chatState.isStreaming,
                     hasLiveSteps = chatState.currentActionSteps.isNotEmpty(),
+                    speechPending = chatState.speechPending,
+                    requestInFlight = chatState.requestInFlight,
+                    analyzingScreen = chatState.analyzingScreen,
+                    recentOutcomeSuccess = chatState.recentOutcomeSuccess,
                 ),
             )
         }
@@ -431,6 +445,20 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                             settingsStart = SettingsStartPage.ROOT
                             navigate(Screen.SETTINGS)
                         },
+                        onOpenMemory = { navigate(Screen.MEMORY) },
+                        onOpenProviders = {
+                            settingsStart = SettingsStartPage.PROVIDERS
+                            navigate(Screen.SETTINGS)
+                        },
+                        onOpenActivityLog = { navigate(Screen.ACTIVITY_LOG) },
+                        onOpenPrivacy = {
+                            settingsStart = SettingsStartPage.SECURITY
+                            navigate(Screen.SETTINGS)
+                        },
+                        onOpenConversation = { conversationId ->
+                            chatViewModel.openConversation(conversationId)
+                            navigate(Screen.CHAT)
+                        },
                     )
                 } else {
                     AnimatedContent(
@@ -479,6 +507,19 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
                                 settingsViewModel = settingsViewModel,
                                 onBack = { popBack() },
                             )
+
+                            Screen.ACTIVITY_LOG -> {
+                                val chatUiState by chatViewModel.state.collectAsStateWithLifecycle()
+                                AgentActivityScreen(
+                                    agentActive = chatUiState.isStreaming || chatUiState.requestInFlight || chatUiState.speaking || chatUiState.analyzingScreen,
+                                    activeModelLabel = chatUiState.lastProviderLabel.ifBlank {
+                                        chatUiState.activeModel?.label ?: settings.activeModelKey
+                                    },
+                                    onStopAgent = { chatViewModel.stop() },
+                                    onOpenPermissions = { navigate(Screen.PERMISSIONS) },
+                                    onBack = { popBack() },
+                                )
+                            }
 
                             Screen.ABOUT -> AboutScreen(
                                 settingsViewModel = settingsViewModel,

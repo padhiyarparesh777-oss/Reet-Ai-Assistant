@@ -9,23 +9,46 @@ import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.RemoveRedEye
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,12 +62,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
@@ -58,11 +85,17 @@ import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.Role as MessageRole
 import com.reet.reetu2.phone.PermissionHub
+import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.ReetForegroundBus
 import com.reet.reetu2.ui.components.ConfirmSheet
+import com.reet.reetu2.ui.components.MicButton
 import com.reet.reetu2.ui.permissions.PermissionPrefs
+import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
 import com.reet.reetu2.ui.theme.ReetuSpacing
+import com.reet.reetu2.vision.ScreenVisionBus
+import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.vm.ChatViewModel
 import com.reet.reetu2.voice.SpeechInput
 import kotlinx.coroutines.delay
@@ -80,6 +113,7 @@ import kotlinx.coroutines.delay
  * persistent extra chrome. The pending-action confirmation sheet remains
  * unchanged for safety.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceHudScreen(
     chatViewModel: ChatViewModel,
@@ -89,14 +123,21 @@ fun VoiceHudScreen(
     onOpenChat: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMemory: () -> Unit = {},
+    onOpenProviders: () -> Unit = {},
+    onOpenActivityLog: () -> Unit = {},
+    onOpenPrivacy: () -> Unit = {},
+    onOpenConversation: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = context.applicationContext as ReetApp
+    val type = LocalReetuTypography.current
 
     val chatState by chatViewModel.state.collectAsStateWithLifecycle()
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val visionState by ScreenVisionBus.state.collectAsStateWithLifecycle()
     val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
     val captionState by OrbCaptionBus.state.collectAsStateWithLifecycle()
 
@@ -118,6 +159,8 @@ fun VoiceHudScreen(
     var localActing by remember { mutableStateOf(false) }
     var actingTick by remember { mutableIntStateOf(0) }
     var baselineMessageId by remember { mutableStateOf(chatState.messages.lastOrNull()?.id ?: 0L) }
+    var permsSnapshot by remember { mutableStateOf(PermissionHub.snapshot(context)) }
+    var showRecentSheet by remember { mutableStateOf(false) }
 
     var localHandledAutoListenSeq by remember { mutableIntStateOf(handledAutoListenSeq) }
     var handledStopBusSeq by remember { mutableIntStateOf(stopBusSeq) }
@@ -137,6 +180,7 @@ fun VoiceHudScreen(
 
     fun refreshPermissions() {
         val snap = PermissionHub.snapshot(context)
+        permsSnapshot = snap
         if (snap.micGranted) {
             micDeniedNeedsSettings = false
             PermissionPrefs.clearMicDenial(context)
@@ -155,6 +199,7 @@ fun VoiceHudScreen(
                 listening = false
                 transcribing = false
                 rmsLevel = 0f
+                OrbCaptionBus.finalizeUtterance()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -274,6 +319,7 @@ fun VoiceHudScreen(
             transcribing = false
             rmsLevel = 0f
             localActing = false
+            OrbCaptionBus.finalizeUtterance()
             if (err.contains("permission", ignoreCase = true)) {
                 toast("Microphone permission missing hai — Permissions Center kholen.")
                 onOpenPermissions()
@@ -382,6 +428,11 @@ fun VoiceHudScreen(
         transcribing = transcribing,
         hasLiveSteps = chatState.isStreaming && chatState.currentActionSteps.isNotEmpty(),
         currentStepLabel = liveStepLabel,
+        speechPending = chatState.speechPending,
+        requestInFlight = chatState.requestInFlight,
+        analyzingScreen = chatState.analyzingScreen ||
+            visionState.status == ScreenVisionStatus.PROTECTED_SCREEN,
+        recentOutcomeSuccess = chatState.recentOutcomeSuccess,
     )
 
     LaunchedEffect(orbState) {
@@ -391,7 +442,7 @@ fun VoiceHudScreen(
     fun handlePrimaryOrbOrMicTap() {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         when (orbState) {
-            OrbState.IDLE -> beginListeningOrRequestMic()
+            OrbState.IDLE, OrbState.SUCCESS, OrbState.ERROR -> beginListeningOrRequestMic()
             OrbState.LISTENING -> {
                 speech.stop()
                 listening = false
@@ -402,8 +453,11 @@ fun VoiceHudScreen(
             }
             OrbState.SPEAKING -> {
                 chatViewModel.stopSpeaking()
+                if (latestSettings.voiceBargeInEnabled) {
+                    beginListeningOrRequestMic()
+                }
             }
-            OrbState.THINKING, OrbState.ACTING -> {
+            OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING -> {
                 speech.stop()
                 listening = false
                 transcribing = false
@@ -415,15 +469,22 @@ fun VoiceHudScreen(
         }
     }
 
+    val isAgentBusy = orbState == OrbState.LISTENING ||
+        orbState == OrbState.THINKING ||
+        orbState == OrbState.ANALYZING_SCREEN ||
+        orbState == OrbState.ACTING ||
+        orbState == OrbState.SPEAKING
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ReetuColors.bg)
+            .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        val coreSize = minOf(maxWidth - 32.dp, maxHeight * 0.74f)
-            .coerceAtLeast(120.dp)
-            .coerceAtMost(560.dp)
+        val coreSize = minOf(maxWidth - 40.dp, maxHeight * 0.56f)
+            .coerceAtLeast(140.dp)
+            .coerceAtMost(480.dp)
         ReetuOrb(
             state = orbState,
             modifier = Modifier.align(Alignment.Center),
@@ -433,7 +494,7 @@ fun VoiceHudScreen(
             onClick = ::handlePrimaryOrbOrMicTap,
         )
 
-        Row(
+        Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
@@ -442,77 +503,326 @@ fun VoiceHudScreen(
                     end = ReetuSpacing.screenMarginHud,
                     top = ReetuSpacing.xs,
                 ),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                modifier = Modifier
-                    .sizeIn(
-                        minWidth = ReetuSpacing.minTouchTarget,
-                        minHeight = ReetuSpacing.minTouchTarget,
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .sizeIn(
+                            minWidth = ReetuSpacing.minTouchTarget,
+                            minHeight = ReetuSpacing.minTouchTarget,
+                        )
+                        .clickable(role = Role.Button) {
+                            speech.stop()
+                            listening = false
+                            transcribing = false
+                            rmsLevel = 0f
+                            onOpenChat()
+                        }
+                        .semantics { contentDescription = "Reet Ai, open chat" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Reet",
+                        color = ReetuColors.textPrimary,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp,
                     )
-                    .clickable(role = Role.Button) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Ai",
+                        color = ReetuColors.energyGold,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp,
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                if (chatState.conversations.isNotEmpty()) {
+                    HudConsoleChip(
+                        label = "Recent (${chatState.conversations.size})",
+                        dotColor = ReetuColors.energyGold,
+                        onClick = { showRecentSheet = true },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+
+                IconButton(
+                    onClick = {
                         speech.stop()
                         listening = false
                         transcribing = false
                         rmsLevel = 0f
-                        onOpenChat()
-                    }
-                    .semantics { contentDescription = "Reet Ai, open chat" },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Reet",
-                    color = ReetuColors.textPrimary,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.3).sp,
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "Ai",
-                    color = ReetuColors.energyGold,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.3).sp,
-                )
+                        onOpenActivityLog()
+                    },
+                    modifier = Modifier.sizeIn(
+                        minWidth = ReetuSpacing.minTouchTarget,
+                        minHeight = ReetuSpacing.minTouchTarget,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.History,
+                        contentDescription = "Agent activity console",
+                        tint = ReetuColors.textSecondary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        speech.stop()
+                        listening = false
+                        transcribing = false
+                        rmsLevel = 0f
+                        onOpenSettings()
+                    },
+                    modifier = Modifier.sizeIn(
+                        minWidth = ReetuSpacing.minTouchTarget,
+                        minHeight = ReetuSpacing.minTouchTarget,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "Open settings",
+                        tint = ReetuColors.textPrimary,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
             }
 
-            Spacer(Modifier.weight(1f))
-
-            IconButton(
-                onClick = {
-                    speech.stop()
-                    listening = false
-                    transcribing = false
-                    rmsLevel = 0f
-                    onOpenSettings()
-                },
-                modifier = Modifier.sizeIn(
-                    minWidth = ReetuSpacing.minTouchTarget,
-                    minHeight = ReetuSpacing.minTouchTarget,
-                ),
+            // Sleek Obsidian Gold live telemetry strip: status, model/connection, vision, automation, stop.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Settings,
-                    contentDescription = "Open settings",
-                    tint = ReetuColors.textPrimary,
-                    modifier = Modifier.size(23.dp),
+                val (statusLabel, statusDot) = when (orbState) {
+                    OrbState.IDLE -> "Ready" to ReetuColors.textMuted
+                    OrbState.LISTENING -> "Listening" to ReetuColors.energyGold
+                    OrbState.THINKING -> "Thinking" to ReetuColors.accent
+                    OrbState.ANALYZING_SCREEN -> "Reading screen" to ReetuColors.energyGold
+                    OrbState.ACTING -> "Controlling phone" to ReetuColors.accent
+                    OrbState.SPEAKING -> "Speaking" to ReetuColors.energyGold
+                    OrbState.SUCCESS -> "Verified" to ReetuColors.success
+                    OrbState.ERROR -> "Issue" to ReetuColors.danger
+                }
+                HudConsoleChip(
+                    label = statusLabel,
+                    dotColor = statusDot,
+                    onClick = onOpenActivityLog,
                 )
+
+                val modelLabel = chatState.lastProviderLabel.ifBlank {
+                    chatState.activeModel?.label ?: settings.activeModelKey
+                }
+                HudConsoleChip(
+                    label = modelLabel,
+                    dotColor = ReetuColors.success,
+                    onClick = onOpenProviders,
+                )
+
+                val (visionLabel, visionDot, visionBorder) = when (visionState.status) {
+                    ScreenVisionStatus.CAPTURING -> Triple("Vision LIVE", ReetuColors.energyGold, ReetuColors.energyGold.copy(alpha = 0.5f))
+                    ScreenVisionStatus.PAUSED -> Triple("Vision Paused", ReetuColors.warning, ReetuColors.warning.copy(alpha = 0.45f))
+                    ScreenVisionStatus.PROTECTED_SCREEN -> Triple("Protected", ReetuColors.warning, ReetuColors.warning.copy(alpha = 0.45f))
+                    ScreenVisionStatus.REQUESTING_PERMISSION -> Triple("Vision Consent…", ReetuColors.textSecondary, ReetuColors.hairline)
+                    else -> Triple("See Screen", ReetuColors.textMuted, ReetuColors.hairline)
+                }
+                HudConsoleChip(
+                    label = visionLabel,
+                    icon = Icons.Outlined.RemoveRedEye,
+                    dotColor = visionDot,
+                    borderColor = visionBorder,
+                    onClick = {
+                        when (visionState.status) {
+                            ScreenVisionStatus.CAPTURING -> ScreenVisionBus.requestPause(context)
+                            ScreenVisionStatus.PAUSED -> ScreenVisionBus.requestResume(context)
+                            ScreenVisionStatus.STOPPED, ScreenVisionStatus.ERROR -> ScreenVisionBus.requestStart(context)
+                            else -> Unit
+                        }
+                    },
+                )
+
+                if (visionState.isSharingActive) {
+                    HudConsoleChip(
+                        label = "Stop Share",
+                        icon = Icons.Outlined.Close,
+                        dotColor = ReetuColors.danger,
+                        borderColor = ReetuColors.danger.copy(alpha = 0.45f),
+                        onClick = { ScreenVisionBus.requestStop(context) },
+                    )
+                }
+
+                val autoReady = permsSnapshot.accessibilityOn && permsSnapshot.overlayGranted
+                HudConsoleChip(
+                    label = if (autoReady) "Automation ON" else "Setup Access",
+                    icon = Icons.Outlined.TouchApp,
+                    dotColor = if (autoReady) ReetuColors.success else ReetuColors.warning,
+                    onClick = onOpenPermissions,
+                )
+
+                if (isAgentBusy) {
+                    HudConsoleChip(
+                        label = "Stop Agent",
+                        icon = Icons.Outlined.Stop,
+                        dotColor = ReetuColors.danger,
+                        borderColor = ReetuColors.danger.copy(alpha = 0.6f),
+                        onClick = {
+                            speech.stop()
+                            listening = false
+                            transcribing = false
+                            rmsLevel = 0f
+                            chatViewModel.stopSpeaking()
+                            chatViewModel.stop()
+                            localActing = false
+                            OrbCaptionBus.publishStatus("Ruk gaya.")
+                        },
+                    )
+                }
             }
         }
 
-        OrbCaptionCard(
-            caption = captionState,
-            active = OrbCaptionPolicy.keepsAlive(
-                caption = captionState,
-                orbState = orbState,
-                transcribing = transcribing,
-                awaitingReply = chatState.requestInFlight,
-            ),
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 24.dp, vertical = 24.dp),
-        )
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OrbCaptionCard(
+                caption = captionState,
+                active = OrbCaptionPolicy.keepsAlive(
+                    caption = captionState,
+                    orbState = orbState,
+                    transcribing = transcribing,
+                    awaitingReply = chatState.requestInFlight || chatState.speechPending,
+                ),
+            )
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xCC0D0D0D),
+                border = BorderStroke(1.dp, ReetuColors.hairline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HudDockAction(
+                        icon = Icons.Outlined.ChatBubbleOutline,
+                        label = "Chat",
+                        onClick = {
+                            speech.stop()
+                            listening = false
+                            onOpenChat()
+                        },
+                    )
+                    HudDockAction(
+                        icon = Icons.Outlined.Psychology,
+                        label = "Memory",
+                        onClick = {
+                            speech.stop()
+                            listening = false
+                            onOpenMemory()
+                        },
+                    )
+                    MicButton(
+                        orbState = orbState,
+                        onClick = ::handlePrimaryOrbOrMicTap,
+                        size = 54.dp,
+                    )
+                    HudDockAction(
+                        icon = Icons.Outlined.TouchApp,
+                        label = "Access",
+                        onClick = {
+                            speech.stop()
+                            listening = false
+                            onOpenPermissions()
+                        },
+                    )
+                    HudDockAction(
+                        icon = Icons.Outlined.Security,
+                        label = "Privacy",
+                        onClick = {
+                            speech.stop()
+                            listening = false
+                            onOpenPrivacy()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRecentSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showRecentSheet = false },
+            containerColor = ReetuColors.surface1,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Recent conversations",
+                        style = type.section,
+                        color = ReetuColors.textPrimary,
+                    )
+                    TextButton(
+                        onClick = {
+                            showRecentSheet = false
+                            onOpenChat()
+                        },
+                    ) {
+                        Text("Open full chat", style = type.label, color = ReetuColors.accent)
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                chatState.conversations.take(6).forEach { convo ->
+                    Surface(
+                        onClick = {
+                            showRecentSheet = false
+                            onOpenConversation(convo.id)
+                        },
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        color = ReetuColors.surface2,
+                        border = BorderStroke(1.dp, ReetuColors.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = convo.title.ifBlank { "Conversation" },
+                            style = type.bodySmall,
+                            color = ReetuColors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 
     chatState.pendingConfirmation?.let { pending ->
@@ -551,5 +861,84 @@ fun VoiceHudScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HudConsoleChip(
+    label: String,
+    dotColor: Color,
+    icon: ImageVector? = null,
+    borderColor: Color = ReetuColors.hairline,
+    onClick: () -> Unit,
+) {
+    val type = LocalReetuTypography.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xB8111111),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.sizeIn(minHeight = 32.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = dotColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
+            Text(
+                text = label,
+                style = type.meta,
+                color = ReetuColors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HudDockAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val type = LocalReetuTypography.current
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = ReetuColors.textSecondary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = type.meta,
+            color = ReetuColors.textMuted,
+            maxLines = 1,
+        )
     }
 }

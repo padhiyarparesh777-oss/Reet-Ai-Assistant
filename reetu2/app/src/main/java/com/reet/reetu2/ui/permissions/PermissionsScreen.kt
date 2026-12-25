@@ -44,7 +44,11 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RemoveRedEye
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
@@ -71,10 +75,12 @@ import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.ReetDeviceAdminReceiver
 import com.reet.reetu2.ui.components.InlineBanner
 import com.reet.reetu2.ui.components.SectionHeader
+import com.reet.reetu2.ui.components.StatusPill
 import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.components.TopBar
 import com.reet.reetu2.ui.hud.coreSummary
@@ -82,6 +88,8 @@ import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuRadius
 import com.reet.reetu2.ui.theme.ReetuSpacing
+import com.reet.reetu2.vision.ScreenVisionBus
+import com.reet.reetu2.vision.ScreenVisionStatus
 
 @Composable
 fun PermissionsScreen(
@@ -92,6 +100,7 @@ fun PermissionsScreen(
     val type = LocalReetuTypography.current
 
     var perms by remember { mutableStateOf(PermissionHub.snapshot(context)) }
+    val visionState by ScreenVisionBus.state.collectAsStateWithLifecycle()
     var showGrantAll by remember { mutableStateOf(false) }
     var showSideloadGuide by remember(perms.accessibilityOn, perms.overlayGranted, perms.batteryUnrestricted) {
         mutableStateOf(!perms.accessibilityOn || !perms.overlayGranted || !perms.batteryUnrestricted)
@@ -396,6 +405,136 @@ fun PermissionsScreen(
                             openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
                         },
                     )
+                }
+
+                SectionHeader("Live Screen Vision (MediaProjection)")
+                PermissionSectionCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(ReetuSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.RemoveRedEye,
+                                contentDescription = null,
+                                tint = if (visionState.status == ScreenVisionStatus.CAPTURING) {
+                                    ReetuColors.energyGold
+                                } else {
+                                    ReetuColors.textSecondary
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Screen sharing & multimodal vision",
+                                    style = type.body,
+                                    color = ReetuColors.textPrimary,
+                                )
+                                Text(
+                                    text = when (visionState.status) {
+                                        ScreenVisionStatus.CAPTURING ->
+                                            "LIVE · Frames: ${visionState.framesCaptured} · Deduplicated: ${visionState.framesSkippedDuplicate}"
+                                        ScreenVisionStatus.PAUSED ->
+                                            "Paused · MediaProjection is held ready until you Resume or Stop."
+                                        ScreenVisionStatus.PROTECTED_SCREEN ->
+                                            visionState.protectedReason.ifBlank {
+                                                "Protected/password/OTP screen detected — frames paused automatically."
+                                            }
+                                        ScreenVisionStatus.REQUESTING_PERMISSION ->
+                                            "Waiting for Android system screen capture approval…"
+                                        ScreenVisionStatus.ERROR ->
+                                            visionState.lastError.ifBlank { "Screen sharing failed." }
+                                        ScreenVisionStatus.STOPPED ->
+                                            "Per-session Android consent required. Reet never captures your screen unless you start sharing here or via the orb."
+                                    },
+                                    style = type.meta,
+                                    color = ReetuColors.textSecondary,
+                                )
+                            }
+                            val (pillText, pillTone) = when (visionState.status) {
+                                ScreenVisionStatus.CAPTURING -> "LIVE" to StatusTone.ACCENT
+                                ScreenVisionStatus.PAUSED -> "PAUSED" to StatusTone.WARNING
+                                ScreenVisionStatus.PROTECTED_SCREEN -> "PROTECTED" to StatusTone.WARNING
+                                ScreenVisionStatus.REQUESTING_PERMISSION -> "CONSENT" to StatusTone.NEUTRAL
+                                ScreenVisionStatus.ERROR -> "ERROR" to StatusTone.DANGER
+                                ScreenVisionStatus.STOPPED -> "OFF" to StatusTone.NEUTRAL
+                            }
+                            StatusPill(pillText, tone = pillTone)
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            when (visionState.status) {
+                                ScreenVisionStatus.STOPPED, ScreenVisionStatus.ERROR -> {
+                                    Button(
+                                        onClick = { ScreenVisionBus.requestStart(context) },
+                                        shape = RoundedCornerShape(ReetuRadius.sm),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ReetuColors.accent,
+                                            contentColor = ReetuColors.accentInk,
+                                        ),
+                                    ) {
+                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Start Screen Vision", style = type.label)
+                                    }
+                                }
+                                ScreenVisionStatus.CAPTURING, ScreenVisionStatus.PROTECTED_SCREEN -> {
+                                    OutlinedButton(
+                                        onClick = { ScreenVisionBus.requestPause(context) },
+                                        shape = RoundedCornerShape(ReetuRadius.sm),
+                                    ) {
+                                        Icon(Icons.Outlined.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Pause", style = type.label, color = ReetuColors.textPrimary)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { ScreenVisionBus.requestStop(context) },
+                                        shape = RoundedCornerShape(ReetuRadius.sm),
+                                    ) {
+                                        Icon(Icons.Outlined.Stop, contentDescription = null, tint = ReetuColors.danger, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Stop Sharing", style = type.label, color = ReetuColors.danger)
+                                    }
+                                }
+                                ScreenVisionStatus.PAUSED -> {
+                                    Button(
+                                        onClick = { ScreenVisionBus.requestResume(context) },
+                                        shape = RoundedCornerShape(ReetuRadius.sm),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ReetuColors.accent,
+                                            contentColor = ReetuColors.accentInk,
+                                        ),
+                                    ) {
+                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Resume", style = type.label)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { ScreenVisionBus.requestStop(context) },
+                                        shape = RoundedCornerShape(ReetuRadius.sm),
+                                    ) {
+                                        Icon(Icons.Outlined.Stop, contentDescription = null, tint = ReetuColors.danger, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Stop Sharing", style = type.label, color = ReetuColors.danger)
+                                    }
+                                }
+                                ScreenVisionStatus.REQUESTING_PERMISSION -> {
+                                    TextButton(onClick = { ScreenVisionBus.resetStopped() }) {
+                                        Text("Cancel", style = type.label, color = ReetuColors.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 SectionHeader("System access")

@@ -25,12 +25,18 @@ data class ChatRequest(
     val turns: List<ChatTurn>,
     val temperature: Double = 0.7,
     val maxTokens: Int = 2048,
+    val tools: List<ToolSpec> = emptyList(),
 )
 
 data class TokenUsage(val input: Long = 0L, val output: Long = 0L)
 
 sealed class ProviderReply {
-    data class Success(val text: String, val usage: TokenUsage = TokenUsage()) : ProviderReply()
+    data class Success(
+        val text: String,
+        val usage: TokenUsage = TokenUsage(),
+        val toolCalls: List<PhoneActionCall> = emptyList(),
+    ) : ProviderReply()
+
     data class Failure(val message: String, val retryable: Boolean = true) : ProviderReply()
 }
 

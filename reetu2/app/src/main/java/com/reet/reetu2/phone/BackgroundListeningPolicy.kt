@@ -43,6 +43,7 @@ object BackgroundListeningPolicy {
         nowElapsed: Long,
         notBeforeElapsed: Long,
         audioBusy: Boolean,
+        otherBusy: Boolean = false,
         ignoreCooldown: Boolean = false,
         interrupting: Boolean = false,
     ): BackgroundListeningAction {
@@ -52,7 +53,8 @@ object BackgroundListeningPolicy {
                 speechPending ||
                 streaming ||
                 requestInFlight ||
-                awaitingReply
+                awaitingReply ||
+                otherBusy
             )
         val hardBlocked = foreground ||
             !screenInteractive ||
@@ -77,8 +79,10 @@ object BackgroundListeningPolicy {
      * [VOICE_RECOGNITION_SOURCE]; other captures (camera, recorder, call recording,
      * or another app's recognition session when we are idle) still conflict.
      */
-    fun recordingConflicts(clientSources: List<Int>, ownSessionActive: Boolean): Boolean =
-        clientSources.any { source ->
-            !ownSessionActive || source != VOICE_RECOGNITION_SOURCE
-        }
+    fun recordingConflicts(clientSources: List<Int>, ownSessionActive: Boolean): Boolean {
+        if (!ownSessionActive) return clientSources.isNotEmpty()
+        val ownRecognitionSessions = clientSources.count { it == VOICE_RECOGNITION_SOURCE }
+        if (ownRecognitionSessions > 1) return true
+        return clientSources.any { it != VOICE_RECOGNITION_SOURCE }
+    }
 }

@@ -32,8 +32,11 @@ class ReetQuickTileService : TileService() {
                 !micGranted -> "Mic needed"
                 currentOrb == OrbState.LISTENING -> "Listening"
                 currentOrb == OrbState.THINKING -> "Thinking"
+                currentOrb == OrbState.ANALYZING_SCREEN -> "Reading screen"
                 currentOrb == OrbState.ACTING -> "Acting"
                 currentOrb == OrbState.SPEAKING -> "Speaking"
+                currentOrb == OrbState.SUCCESS -> "Done"
+                currentOrb == OrbState.ERROR -> "Attention needed"
                 else -> "Tap to talk"
             }
             updateTile()

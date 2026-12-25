@@ -37,12 +37,18 @@ import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.ReminderScheduler
+import com.reet.reetu2.agent.AgentActivityLog
+import com.reet.reetu2.agent.AgentPhase
+import com.reet.reetu2.phone.ForegroundTurnState
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.phone.ReetAccessibilityService
+import com.reet.reetu2.phone.ReetForegroundTurnBus
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.util.FileIngest
+import com.reet.reetu2.vision.ScreenVisionBus
+import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.voice.SpeechRequestGate
 import com.reet.reetu2.util.Notifier
 import com.reet.reetu2.util.ShareUtils
@@ -50,9 +56,11 @@ import com.reet.reetu2.voice.TtsPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +99,8 @@ data class ChatUiState(
     val reetuStyle: ReetuStyle = ReetuStyle.WARM,
     val lastProviderLabel: String = "",
     val voiceMuted: Boolean = false,
+    val analyzingScreen: Boolean = false,
+    val recentOutcomeSuccess: Boolean? = null,
 ) {
     val isEmptyChat: Boolean get() = messages.isEmpty()
     val activeModel: ModelSpec? get() = ModelCatalog.resolveActive(models, activeModelKey)
@@ -106,12 +116,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val requestGuard = RequestSessionGuard()
     private var streamingJob: Job? = null
     private var speechJob: Job? = null
+    private var outcomeResetJob: Job? = null
     private val speechGate = SpeechRequestGate()
     private var settings: AppSettings = AppSettings()
 
     /** Headless background VM turns these off while the foreground HUD owns voice/captions. */
     var orbCaptionPublishingEnabled: Boolean = true
     var ttsPlaybackAllowed: Boolean = true
+
+    @Volatile
+    private var reportsForegroundTurnBus = false
+
+    /**
+     * Called only by the Activity-owned ViewModel so the background service can
+     * hand over without starting a second microphone/TTS turn while this one runs.
+     */
+    fun attachForegroundTurnBridge() {
+        if (reportsForegroundTurnBus) return
+        reportsForegroundTurnBus = true
+        publishForegroundTurnState(_state.value)
+    }
+
+    private fun publishForegroundTurnState(state: ChatUiState) {
+        if (!reportsForegroundTurnBus) return
+        ReetForegroundTurnBus.setState(
+            ForegroundTurnState(
+                busy = state.isStreaming || state.requestInFlight ||
+                    state.speechPending || state.speaking,
+                speaking = state.speaking || state.speechPending,
+                thinking = state.isStreaming || state.requestInFlight,
+            ),
+        )
+    }
 
     private var ttsPlayer: TtsPlayer? = null
 
@@ -133,6 +169,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }.also { ttsPlayer = it }
 
     init {
+        ReetForegroundTurnBus.registerStop(this) {
+            stop()
+            stopSpeaking()
+        }
+        viewModelScope.launch {
+            _state.collect { state -> publishForegroundTurnState(state) }
+        }
         viewModelScope.launch {
             app.ensureReetMemoriesSeeded()
             withContext(Dispatchers.IO) { app.providerRepository.ensureDefaults() }
@@ -566,7 +609,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         stopSpeaking()
         launchRequest {
             settings = app.settingsRepository.current()
-            val conversationId = pending.conversationId.takeIf { it > 0L }
+            val conversationId = existingConversationIdOrNull(pending.conversationId)
                 ?: ensureActiveConversation(pending.detail.ifBlank { "Action confirmation" }, settings)
             _state.update { it.copy(pendingConfirmation = null) }
             if (ActionGate.isExpired(pending)) {
@@ -597,8 +640,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         stopSpeaking()
         viewModelScope.launch {
             settings = app.settingsRepository.current()
-            val conversationId = pending.conversationId.takeIf { it > 0L }
-                ?: _state.value.activeConversationId
+            val conversationId = existingConversationIdOrNull(pending.conversationId)
+                ?: existingConversationIdOrNull(_state.value.activeConversationId)
             _state.update { it.copy(pendingConfirmation = null) }
             if (conversationId != null) {
                 val msg = Message(
@@ -755,16 +798,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun existingConversationIdOrNull(id: Long?): Long? {
+        if (id == null || id <= 0L) return null
+        return withContext(Dispatchers.IO) {
+            runCatching { app.chatRepository.conversation(id) }.getOrNull()?.id
+        }
+    }
+
     private suspend fun ensureActiveConversation(seedTitle: String, currentSettings: AppSettings): Long {
         var snapshot = _state.value
         val existingId = snapshot.activeConversationId
         if (existingId != null) {
-            val exists = withContext(Dispatchers.IO) {
-                runCatching { app.chatRepository.conversation(existingId) }.getOrNull() != null
-            }
-            if (exists) return existingId
+            if (existingConversationIdOrNull(existingId) != null) return existingId
             // Active conversation was deleted or the database was cleared: never
             // write orphan messages under the stale id, start a fresh conversation.
+            // Do not touch requestInFlight/isStreaming here: this runs inside the
+            // active launchRequest and resetting them would drop follow-up commands
+            // and open the background microphone gate mid-turn.
             _state.update {
                 it.copy(
                     activeConversationId = null,
@@ -777,8 +827,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     messageActionSteps = emptyMap(),
                     pendingConfirmation = null,
                     streamingMessageId = null,
-                    isStreaming = false,
-                    requestInFlight = false,
                 )
             }
             snapshot = _state.value
@@ -951,9 +999,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         speakOverride: Boolean,
     ) {
         val started = SystemClock.elapsedRealtime()
+        AgentActivityLog.record(
+            phase = AgentPhase.EXECUTING,
+            title = ToolCatalog.titleFor(call.tool),
+            detail = AgentLoopRunner.formatArgsSummary(call.args),
+        )
         val result = PhoneControlManager.execute(app, call, currentSettings)
         val durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+        AgentActivityLog.record(
+            phase = AgentPhase.VERIFYING,
+            title = "${ToolCatalog.titleFor(call.tool)} · ${if (result.ok) "done" else "issue"}",
+            detail = result.message,
+            ok = result.ok,
+        )
         val step = AgentLoopRunner.toActionStep(call, result, durationMs)
+        flashOutcome(result.ok)
         appendAssistantOutcomeMessage(
             conversationId = conversationId,
             content = result.message,
@@ -964,6 +1024,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             currentSettings = currentSettings,
             speakOverride = speakOverride,
         )
+    }
+
+    private fun flashOutcome(success: Boolean) {
+        outcomeResetJob?.cancel()
+        _state.update { it.copy(recentOutcomeSuccess = success) }
+        outcomeResetJob = viewModelScope.launch {
+            delay(1_500L)
+            _state.update { current ->
+                if (current.recentOutcomeSuccess == success) current.copy(recentOutcomeSuccess = null) else current
+            }
+        }
     }
 
     private suspend fun appendAssistantOutcomeMessage(
@@ -1045,7 +1116,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             isStreamingNow = { _state.value.isStreaming },
             onFinallyReset = {
                 _state.update {
-                    it.copy(isStreaming = false, streamingMessageId = null, requestInFlight = false)
+                    it.copy(
+                        isStreaming = false,
+                        streamingMessageId = null,
+                        requestInFlight = false,
+                        analyzingScreen = false,
+                    )
                 }
             },
             onError = { t ->
@@ -1096,8 +1172,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
             val perms = withContext(Dispatchers.IO) { PermissionHub.snapshot(app) }
             val grantedSet = toToolPermissions(perms)
+            val visionStatus = ScreenVisionBus.state.value.status
             val permsSummary =
                 "Accessibility=${if (perms.accessibilityOn) "ON" else "OFF"}, " +
+                    "ScreenVision=${if (visionStatus == ScreenVisionStatus.CAPTURING) "ON" else visionStatus.name}, " +
                     "DeviceAdmin=${if (perms.deviceAdminOn) "ON" else "OFF"}, " +
                     "WriteSettings=${if (perms.writeSettingsGranted) "ON" else "OFF"}, " +
                     "DndAccess=${if (perms.dndAccessGranted) "ON" else "OFF"}, " +
@@ -1106,6 +1184,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "CallPhone=${if (perms.callPhoneGranted) "ON" else "OFF"}, " +
                     "Notifications=${if (perms.notificationsGranted) "ON" else "OFF"}"
             val lastUserPrompt = history.lastOrNull { it.role == Role.USER }?.content.orEmpty()
+            AgentActivityLog.record(
+                phase = AgentPhase.UNDERSTANDING,
+                title = "Understanding request",
+                detail = lastUserPrompt.ifBlank { "(multimodal attachment)" },
+            )
 
             val runOutcome = AgentLoopRunner.run(
                 initialTurns = baseTurns,
@@ -1134,6 +1217,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         error = res.error,
                         sources = res.sources,
                         searchNote = res.searchNote,
+                        toolCalls = res.toolCalls,
+                    )
+                },
+                streamRoundMultimodal = { turns, screenSnapshot, screenFrameDataUri, onDelta ->
+                    val res = app.chatEngine.reply(
+                        turns = turns,
+                        assistant = assistant,
+                        settings = currentSettings,
+                        project = project,
+                        projectFiles = projectFiles,
+                        memories = memories,
+                        phonePermissionsSummary = permsSummary,
+                        screenContext = screenSnapshot,
+                        screenFrameDataUri = screenFrameDataUri,
+                        grantedPermissions = grantedSet,
+                        onDelta = onDelta,
+                    )
+                    AgentLoopRunner.StreamRoundResult(
+                        ok = res.ok,
+                        text = res.text,
+                        modelLabel = res.modelLabel,
+                        error = res.error,
+                        sources = res.sources,
+                        searchNote = res.searchNote,
+                        toolCalls = res.toolCalls,
                     )
                 },
                 enrichCall = ::enrichCallForGate,
@@ -1142,6 +1250,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     PhoneControlManager.execute(app, call, currentSettings, isFollowUpStep)
                 },
                 readScreen = { withContext(Dispatchers.IO) { ReetAccessibilityService.readCurrentScreen() } },
+                observeScreen = { withContext(Dispatchers.IO) { ReetAccessibilityService.observeScreen() } },
+                awaitUiTransition = { seq, timeoutMs ->
+                    ReetAccessibilityService.awaitUiTransition(seq, timeoutMs)
+                },
+                getScreenFrame = {
+                    if (currentSettings.screenVisionContextEnabled) {
+                        ScreenVisionBus.latestFreshFrame()?.dataUri.orEmpty()
+                    } else {
+                        ""
+                    }
+                },
                 isAccessibilityEnabled = { ReetAccessibilityService.isEnabled() },
                 saveMemories = { facts ->
                     withContext(Dispatchers.IO) {
@@ -1174,6 +1293,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 onSpeakEarlyChunk = { speechChunk ->
                     withContext(Dispatchers.Main) {
                         speakText(speechChunk, currentSettings)
+                    }
+                },
+                onPhaseChanged = { phase ->
+                    val inspecting = phase == AgentPhase.OBSERVING
+                    _state.update { current ->
+                        if (current.analyzingScreen == inspecting) current else current.copy(analyzingScreen = inspecting)
+                    }
+                    when (phase) {
+                        AgentPhase.OBSERVING -> publishCaptionStatus("Screen analyze kar rahi hoon…")
+                        AgentPhase.PLANNING -> publishCaptionStatus("Steps plan kar rahi hoon…")
+                        AgentPhase.SAFETY_CHECK -> publishCaptionStatus("Safety check…")
+                        AgentPhase.VERIFYING -> publishCaptionStatus("Action verify kar rahi hoon…")
+                        else -> Unit
                     }
                 },
                 elapsedRealtimeMs = { SystemClock.elapsedRealtime() },
@@ -1233,6 +1365,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 runOutcome.assembledBody.ifBlank { runOutcome.spokenSummary },
                 streaming = false,
             )
+            if (runOutcome.pendingConfirmation == null) {
+                flashOutcome(runOutcome.ok)
+            }
 
             if (runOutcome.ok && currentSettings.notificationsEnabled) {
                 Notifier.replyReady(
@@ -1248,7 +1383,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         } catch (c: CancellationException) {
             throw c
         } finally {
-            _state.update { it.copy(isStreaming = false, streamingMessageId = null) }
+            _state.update {
+                it.copy(
+                    isStreaming = false,
+                    streamingMessageId = null,
+                    analyzingScreen = false,
+                )
+            }
         }
     }
 
@@ -1293,12 +1434,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stop() {
         stopSpeaking()
+        outcomeResetJob?.cancel()
         val streamingId = _state.value.streamingMessageId
         val preservedSteps = _state.value.currentActionSteps
         val preservedLabel = _state.value.lastProviderLabel
         requestGuard.cancelActive()
         streamingJob?.cancel()
         streamingJob = null
+        AgentActivityLog.record(
+            phase = AgentPhase.STOPPED,
+            title = "Stopped by user",
+            detail = "Active turn and device actions cancelled.",
+        )
         if (streamingId != null) {
             val current = _state.value.messages.firstOrNull { it.id == streamingId }
             val fallbackText = if (preservedSteps.isNotEmpty()) {
@@ -1322,6 +1469,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     isStreaming = false,
                     requestInFlight = false,
+                    analyzingScreen = false,
+                    recentOutcomeSuccess = null,
                     streamingMessageId = null,
                     currentActionSteps = preservedSteps,
                     messageActionSteps = if (preservedSteps.isEmpty()) {
@@ -1339,7 +1488,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         } else {
-            _state.update { it.copy(isStreaming = false, requestInFlight = false) }
+            _state.update {
+                it.copy(
+                    isStreaming = false,
+                    requestInFlight = false,
+                    analyzingScreen = false,
+                    recentOutcomeSuccess = null,
+                )
+            }
         }
     }
 
@@ -1493,6 +1649,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun notify(message: String) = _state.update { it.copy(banner = message) }
 
     override fun onCleared() {
+        ReetForegroundTurnBus.unregisterStop(this)
+        if (reportsForegroundTurnBus) ReetForegroundTurnBus.clear()
+        reportsForegroundTurnBus = false
         speechGate.cancel()
         speechJob?.cancel()
         ttsPlayer?.shutdown()

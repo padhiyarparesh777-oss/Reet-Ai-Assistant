@@ -83,8 +83,11 @@ fun ReetuOrb(
         OrbState.IDLE -> "Reetu, idle. Tap to talk."
         OrbState.LISTENING -> "Reetu, listening. Tap to stop."
         OrbState.THINKING -> "Reetu, thinking. Tap to cancel."
+        OrbState.ANALYZING_SCREEN -> "Reetu, analyzing screen. Tap to cancel."
         OrbState.ACTING -> "Reetu, executing command."
         OrbState.SPEAKING -> "Reetu, speaking. Tap to stop."
+        OrbState.SUCCESS -> "Reetu, task completed. Tap to talk."
+        OrbState.ERROR -> "Reetu, action needs attention. Tap to talk."
     }
     val interactionSource = remember { MutableInteractionSource() }
     val useGl = orbSize >= COMPACT_GL_THRESHOLD

@@ -122,6 +122,34 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Persists the floating-orb toggle atomically before invoking [onPersisted], so the
+     * service never starts/collects a stale "disabled" DataStore value and hides itself.
+     */
+    fun setFloatingPetEnabled(enabled: Boolean, onPersisted: (Boolean) -> Unit) {
+        val previous = _state.value.settings.floatingPetEnabled
+        _state.update { it.copy(settings = it.settings.copy(floatingPetEnabled = enabled)) }
+        viewModelScope.launch {
+            val saved = runCatching {
+                app.settingsRepository.setFloatingPetEnabled(enabled)
+            }.isSuccess
+            if (saved) {
+                onPersisted(enabled)
+            } else {
+                _state.update { current ->
+                    if (current.settings.floatingPetEnabled == enabled) {
+                        current.copy(
+                            settings = current.settings.copy(floatingPetEnabled = previous),
+                            message = "Floating orb setting save nahi ho payi.",
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
     fun saveProvider(config: ProviderConfig, apiKey: String?) {
         viewModelScope.launch {
             val hasKey = withContext(Dispatchers.IO) {

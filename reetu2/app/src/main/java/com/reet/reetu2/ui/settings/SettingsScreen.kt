@@ -121,13 +121,14 @@ private enum class SettingsPage {
     LABS,
 }
 
-enum class SettingsStartPage { ROOT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES }
+enum class SettingsStartPage { ROOT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES, SECURITY }
 
 private fun pageForStart(startPage: SettingsStartPage): SettingsPage = when (startPage) {
     SettingsStartPage.ROOT -> SettingsPage.ROOT
     SettingsStartPage.PROVIDERS -> SettingsPage.PROVIDERS
     SettingsStartPage.WEB_IMAGE -> SettingsPage.WEB_IMAGE
     SettingsStartPage.SPECIAL_FEATURES -> SettingsPage.PERSONA_AGENT
+    SettingsStartPage.SECURITY -> SettingsPage.SECURITY
 }
 
 @Composable
@@ -225,9 +226,12 @@ fun SettingsScreen(
                         viewModel.notify("Allow 'Display over other apps' first for the Floating orb.")
                         PermissionHub.openOverlaySettings(context)
                     } else {
-                        viewModel.updateSettings { it.copy(floatingPetEnabled = enabled) }
-                        ReetFloatingPetService.sync(context, enabled)
-                        viewModel.notify(if (enabled) "Floating orb active." else "Floating orb hidden.")
+                        viewModel.setFloatingPetEnabled(enabled) { persisted ->
+                            ReetFloatingPetService.sync(context, persisted)
+                            viewModel.notify(
+                                if (persisted) "Floating orb active." else "Floating orb hidden.",
+                            )
+                        }
                     }
                 },
                 onToggleNotifications = { enabled ->

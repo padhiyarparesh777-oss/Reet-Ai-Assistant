@@ -16,6 +16,7 @@ import android.os.Process
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
+import com.reet.reetu2.vision.ScreenVisionBus
 
 data class PermissionSnapshot(
     val accessibilityOn: Boolean = false,
@@ -36,6 +37,7 @@ data class PermissionSnapshot(
     val locationGranted: Boolean = false,
     val activeInputMethodLabel: String = "",
     val exactAlarmGranted: Boolean = false,
+    val screenVisionActive: Boolean = false,
 ) {
     val allStates: List<Boolean>
         get() = listOf(
@@ -112,6 +114,7 @@ object PermissionHub {
             locationGranted = hasPermission(context, Manifest.permission.ACCESS_FINE_LOCATION),
             activeInputMethodLabel = imeLabel,
             exactAlarmGranted = exactAlarm,
+            screenVisionActive = ScreenVisionBus.state.value.isSharingActive,
         )
     }
 

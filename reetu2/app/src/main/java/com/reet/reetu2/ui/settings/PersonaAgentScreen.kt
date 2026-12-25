@@ -59,6 +59,7 @@ private val replyLanguageOptions = listOf(
     "auto" to "Automatic (match command)",
     "Hinglish" to "Hinglish",
     "Hindi" to "हिन्दी (Hindi)",
+    "Gujarati" to "ગુજરાતી (Gujarati)",
     "English" to "English",
     "Marathi" to "मराठी (Marathi)",
     "Tamil" to "தமிழ் (Tamil)",
@@ -254,6 +255,20 @@ fun PersonaAgentScreen(
                         subtitle = "Re-read screen and chain actions across steps",
                         checked = settings.multiStepAgent,
                         onCheckedChange = { enabled -> onUpdate { it.copy(multiStepAgent = enabled) } },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Live Screen Vision context",
+                        subtitle = "Attach active MediaProjection screen frame when replying",
+                        checked = settings.screenVisionContextEnabled,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(screenVisionContextEnabled = enabled) } },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Voice barge-in interrupt",
+                        subtitle = "Tap the orb while speaking to immediately listen again",
+                        checked = settings.voiceBargeInEnabled,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(voiceBargeInEnabled = enabled) } },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(

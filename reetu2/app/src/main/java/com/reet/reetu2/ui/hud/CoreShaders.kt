@@ -22,6 +22,8 @@ uniform float uBass;
 uniform float uMid;
 uniform float uTreble;
 uniform float uGlow;
+uniform float uAlertTint;
+uniform float uScanPulse;
 uniform mat4 uViewProj;
 
 vec3 coreRamp(float h) {
@@ -93,6 +95,8 @@ precision highp int;
 uniform float uTime;
 uniform float uEnergy;
 uniform float uAmp;
+uniform float uAlertTint;
+uniform float uScanPulse;
 in float vHeat;
 in float vPhase;
 in float vKind;
@@ -136,6 +140,8 @@ void main() {
         col = mix(col, vec3(1.0, 0.95, 0.8), 0.25);
     }
     float shimmer = 0.82 + 0.18 * sin(uTime * 2.1 + vPhase * 2.0);
+    col = mix(col, vec3(1.0, 0.96, 0.82), clamp(uScanPulse * 0.28, 0.0, 0.35));
+    col = mix(col, vec3(1.0, 0.33, 0.24), clamp(uAlertTint * 0.58, 0.0, 0.60));
     alpha *= vAlpha * shimmer * (0.82 + 0.30 * uEnergy);
     fragColor = vec4(col * alpha, 1.0);
 }
@@ -300,6 +306,8 @@ uniform float uExposure;
 uniform float uEnergy;
 uniform float uAmp;
 uniform float uGlow;
+uniform float uAlertTint;
+uniform float uScanPulse;
 in vec2 vUv;
 out vec4 fragColor;
 void main() {
@@ -308,7 +316,8 @@ void main() {
     vec3 c = scene + bloom * (0.95 + 0.65 * uEnergy + 0.35 * uAmp);
     c *= uExposure * (0.82 + 0.28 * uGlow) * (1.0 + 0.32 * uEnergy);
     c = 1.0 - exp(-c * 1.25);
-    c *= vec3(1.03, 1.0, 0.94);
+    c *= mix(vec3(1.03, 1.0, 0.94), vec3(1.08, 0.72, 0.62), clamp(uAlertTint * 0.55, 0.0, 0.55));
+    c *= 1.0 + clamp(uScanPulse * 0.14, 0.0, 0.14);
     vec2 d = vUv - 0.5;
     float vig = 1.0 - 0.30 * smoothstep(0.30, 0.78, length(d));
     c *= vig;

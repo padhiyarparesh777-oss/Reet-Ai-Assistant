@@ -3,7 +3,7 @@ package com.reet.reetu2.ai
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Google Gemini via the native `streamGenerateContent?alt=sse` endpoint. */
+/** Google Gemini via the native `streamGenerateContent?alt=sse` endpoint, supporting vision and function declarations. */
 class GeminiProvider(
     private val baseUrl: String,
     private val apiKey: String,
@@ -63,8 +63,27 @@ class GeminiProvider(
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", request.systemPrompt))),
             )
         }
+        if (request.tools.isNotEmpty()) {
+            val decls = JSONArray()
+            request.tools.forEach { spec ->
+                val props = JSONObject()
+                spec.argKeys.forEach { key ->
+                    props.put(key, JSONObject().put("type", "STRING"))
+                }
+                val schema = JSONObject().put("type", "OBJECT")
+                if (props.length() > 0) schema.put("properties", props)
+                decls.put(
+                    JSONObject()
+                        .put("name", spec.name)
+                        .put("description", spec.description)
+                        .put("parameters", schema),
+                )
+            }
+            body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
+        }
 
         val builder = StringBuilder()
+        val toolCalls = mutableListOf<PhoneActionCall>()
         var inputTokens = 0L
         var outputTokens = 0L
         val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
@@ -81,10 +100,29 @@ class GeminiProvider(
                     ?.optJSONArray("parts")
                     ?: continue
                 for (partIndex in 0 until parts.length()) {
-                    val text = parts.optJSONObject(partIndex)?.nonNullString("text").orEmpty()
+                    val part = parts.optJSONObject(partIndex) ?: continue
+                    val text = part.nonNullString("text")
                     if (text.isNotEmpty()) {
                         builder.append(text)
                         onDelta(text)
+                    }
+                    val fnCall = part.optJSONObject("functionCall")
+                    if (fnCall != null) {
+                        val name = fnCall.nonNullString("name").trim()
+                        if (name.isNotEmpty()) {
+                            val argsMap = linkedMapOf<String, String>()
+                            val argsObj = fnCall.optJSONObject("args")
+                            if (argsObj != null) {
+                                val keys = argsObj.keys()
+                                while (keys.hasNext()) {
+                                    val key = keys.next()
+                                    if (!argsObj.isNull(key)) {
+                                        argsMap[key] = argsObj.opt(key)?.toString().orEmpty()
+                                    }
+                                }
+                            }
+                            toolCalls.add(PhoneActionCall(tool = name, args = argsMap))
+                        }
                     }
                 }
             }
@@ -92,7 +130,9 @@ class GeminiProvider(
 
         result.toFailureOrNull("Could not reach Gemini", "Gemini stream interrupted")?.let { return it }
         val text = builder.toString()
-        if (text.isBlank()) return ProviderReply.Failure("Gemini returned an empty response.")
+        if (text.isBlank() && toolCalls.isEmpty()) {
+            return ProviderReply.Failure("Gemini returned an empty response.")
+        }
 
         val promptChars = request.systemPrompt.length + request.turns.sumOf { it.text.length }
         return ProviderReply.Success(
@@ -101,6 +141,7 @@ class GeminiProvider(
                 input = if (inputTokens > 0) inputTokens else HttpSse.estimateTokensFromChars(promptChars),
                 output = if (outputTokens > 0) outputTokens else HttpSse.estimateTokens(text),
             ),
+            toolCalls = toolCalls,
         )
     }
 

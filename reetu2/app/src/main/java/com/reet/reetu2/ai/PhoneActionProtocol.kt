@@ -9,6 +9,11 @@ data class PhoneActionCall(
     val risk: String = "",
 )
 
+sealed class CallValidationResult {
+    data class Valid(val call: PhoneActionCall) : CallValidationResult()
+    data class Invalid(val reason: String) : CallValidationResult()
+}
+
 /**
  * Pure-Kotlin action protocol for:
  * 1) Deterministic fast-path matching (Hindi Devanagari, Hinglish, Indian English)
@@ -76,6 +81,8 @@ object PhoneActionProtocol {
     private val DEVANAGARI_DIGITS = mapOf(
         '०' to '0', '१' to '1', '२' to '2', '३' to '3', '४' to '4',
         '५' to '5', '६' to '6', '७' to '7', '८' to '8', '९' to '9',
+        '૦' to '0', '૧' to '1', '૨' to '2', '૩' to '3', '૪' to '4',
+        '૫' to '5', '૬' to '6', '૭' to '7', '૮' to '8', '૯' to '9',
     )
 
     // Ordered longer phrases first so multi-word verbs match cleanly before single words.
@@ -251,6 +258,33 @@ object PhoneActionProtocol {
         "दो" to "do",
         "एक" to "ek",
         "आधा" to "aadha",
+        // Gujarati common phone-assistant tokens
+        "વોટ્સએપ" to "whatsapp",
+        "યૂટ્યૂબ" to "youtube",
+        "ઇન્સ્ટાગ્રામ" to "instagram",
+        "સેટિંગ્સ" to "settings",
+        "બ્રાઇટનેસ" to "brightness",
+        "વોલ્યુમ" to "volume",
+        "વૉલ્યૂમ" to "volume",
+        "ટૉર્ચ" to "torch",
+        "ફ્લેશલાઇટ" to "flashlight",
+        "બેટરી" to "battery",
+        "સ્ક્રીન" to "screen",
+        "વાઇફાઇ" to "wifi",
+        "બ્લૂટૂથ" to "bluetooth",
+        "અલાર્મ" to "alarm",
+        "ટાઇમર" to "timer",
+        "રીમાઇન્ડર" to "reminder",
+        "ખોલો" to "kholo",
+        "બંધ કરો" to "band karo",
+        "ચાલુ કરો" to "chalu karo",
+        "વધારો" to "badhao",
+        "ઓછું કરો" to "kam karo",
+        "પાછા જાઓ" to "back",
+        "વાંચો" to "padho",
+        "કેટલી" to "kitni",
+        "શું છે" to "kya hai",
+        "અને" to "aur",
     )
 
     private val DEVANAGARI_REPLACEMENT_REGEXES: List<Pair<Regex, String>> by lazy {
@@ -310,6 +344,116 @@ object PhoneActionProtocol {
             .replace(Regex("""\n{3,}"""), "\n\n")
             .trim()
         return cleaned to actions
+    }
+
+    /**
+     * Validates tool existence, filters unknown args against [ToolCatalog], checks
+     * numeric bounds, and guarantees required args before dispatching to Android services.
+     */
+    fun validateAndSanitizeCall(raw: PhoneActionCall): CallValidationResult {
+        val tool = raw.tool.trim().lowercase(Locale.ROOT)
+        if (tool.isEmpty()) return CallValidationResult.Invalid("Tool name missing.")
+        val spec = ToolCatalog.find(tool)
+            ?: return CallValidationResult.Invalid("Unsupported tool '$tool'.")
+        if (spec.riskTier == RiskTier.T3_REFUSE) {
+            return CallValidationResult.Invalid("Security policy blocks '$tool'.")
+        }
+
+        val allowedKeys = spec.argKeys.toSet() + setOf("is_password")
+        val sanitized = linkedMapOf<String, String>()
+        for ((k, v) in raw.args) {
+            val cleanKey = k.trim()
+            val cleanVal = v.trim()
+            if (cleanKey.isEmpty() || cleanKey !in allowedKeys) continue
+            if (cleanVal.length > 2_000) {
+                return CallValidationResult.Invalid("Argument '$cleanKey' for '$tool' exceeds safe length.")
+            }
+            sanitized[cleanKey] = cleanVal
+        }
+
+        when (tool) {
+            "open_app" -> {
+                if ((sanitized["app"] ?: sanitized["name"]).isNullOrBlank()) {
+                    return CallValidationResult.Invalid("open_app requires 'app' name.")
+                }
+            }
+            "tap_text" -> {
+                if ((sanitized["text"] ?: sanitized["label"]).isNullOrBlank()) {
+                    return CallValidationResult.Invalid("tap_text requires 'text'.")
+                }
+            }
+            "tap_node" -> {
+                val idx = sanitized["index"]?.toIntOrNull()
+                if (idx == null || idx < 0 || idx > 500) {
+                    return CallValidationResult.Invalid("tap_node requires a valid non-negative integer 'index'.")
+                }
+            }
+            "tap_xy" -> {
+                val x = sanitized["x"]?.toFloatOrNull()
+                val y = sanitized["y"]?.toFloatOrNull()
+                if (x == null || y == null || !x.isFinite() || !y.isFinite() || x < 0f || y < 0f || x > 10000f || y > 10000f) {
+                    return CallValidationResult.Invalid("tap_xy requires valid screen coordinates (x, y).")
+                }
+            }
+            "long_press" -> {
+                val hasText = !(sanitized["text"] ?: sanitized["label"]).isNullOrBlank()
+                val idx = sanitized["index"]?.toIntOrNull()
+                val hasIdx = idx != null && idx >= 0
+                val x = sanitized["x"]?.toFloatOrNull()
+                val y = sanitized["y"]?.toFloatOrNull()
+                val hasXy = x != null && y != null && x >= 0f && y >= 0f
+                if (!hasText && !hasIdx && !hasXy) {
+                    return CallValidationResult.Invalid("long_press requires 'text', 'index', or ('x','y').")
+                }
+            }
+            "type_text" -> {
+                if (sanitized["text"].isNullOrBlank()) {
+                    return CallValidationResult.Invalid("type_text requires non-blank 'text'.")
+                }
+            }
+            "set_brightness" -> {
+                sanitized["percent"]?.let { rawPct ->
+                    val pct = rawPct.toIntOrNull()
+                    if (pct == null || pct !in 0..100) {
+                        return CallValidationResult.Invalid("set_brightness 'percent' must be 0..100.")
+                    }
+                }
+            }
+            "set_volume" -> {
+                sanitized["percent"]?.let { rawPct ->
+                    if (rawPct.isNotBlank()) {
+                        val pct = rawPct.toIntOrNull()
+                        if (pct == null || pct !in 0..100) {
+                            return CallValidationResult.Invalid("set_volume 'percent' must be 0..100.")
+                        }
+                    }
+                }
+            }
+            "set_alarm" -> {
+                val hr = sanitized["hour"]?.toIntOrNull()
+                val min = sanitized["minute"]?.toIntOrNull() ?: 0
+                if (hr == null || hr !in 0..23 || min !in 0..59) {
+                    return CallValidationResult.Invalid("set_alarm requires hour (0..23) and minute (0..59).")
+                }
+            }
+            "set_timer" -> {
+                val sec = sanitized["seconds"]?.toIntOrNull()
+                if (sec == null || sec <= 0 || sec > 86_400) {
+                    return CallValidationResult.Invalid("set_timer requires seconds between 1 and 86400.")
+                }
+            }
+            "open_url" -> {
+                if ((sanitized["url"] ?: sanitized["query"]).isNullOrBlank()) {
+                    return CallValidationResult.Invalid("open_url requires 'url' or 'query'.")
+                }
+            }
+            "wait" -> {
+                val ms = sanitized["ms"]?.toLongOrNull() ?: 700L
+                sanitized["ms"] = ms.coerceIn(100L, 5000L).toString()
+            }
+        }
+
+        return CallValidationResult.Valid(raw.copy(tool = tool, args = sanitized))
     }
 
     fun looksMultiStepPrompt(rawPrompt: String): Boolean {

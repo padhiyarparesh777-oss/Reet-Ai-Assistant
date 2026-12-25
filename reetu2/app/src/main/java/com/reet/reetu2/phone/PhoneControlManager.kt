@@ -92,6 +92,7 @@ object PhoneControlManager {
         "tap_node",
         "tap_xy",
         "tap_region",
+        "long_press",
         "swipe",
         "scroll",
         "type_text",
@@ -320,6 +321,19 @@ object PhoneControlManager {
                     )
                 }
                 "tap_region" -> wrapAccessibilityTap(ReetAccessibilityService.tapRegion(args["region"].orEmpty()))
+                "long_press" -> {
+                    val idx = args["index"]?.toIntOrNull()
+                    val label = (args["text"] ?: args["label"]).orEmpty().trim()
+                    val x = args["x"]?.toFloatOrNull()
+                    val y = args["y"]?.toFloatOrNull()
+                    val msg = when {
+                        idx != null && idx >= 0 -> ReetAccessibilityService.tapNodeByIndex(idx, longPress = true)
+                        label.isNotEmpty() -> ReetAccessibilityService.clickByText(label, longPress = true)
+                        x != null && y != null -> ReetAccessibilityService.tapCoordinates(x, y, longPress = true)
+                        else -> "Long-press ke liye text, index, ya coordinates chahiye."
+                    }
+                    wrapAccessibilityTap(msg)
+                }
                 "swipe" -> {
                     val dir = args["direction"].orEmpty()
                     val msg = if (dir.isNotBlank()) {
@@ -347,6 +361,8 @@ object PhoneControlManager {
                         text = args["text"].orEmpty(),
                         submitAfter = args["submit"]?.equals("true", ignoreCase = true) == true,
                         append = args["append"]?.equals("true", ignoreCase = true) == true,
+                        targetQuery = args["target"].orEmpty(),
+                        targetIndex = args["index"]?.toIntOrNull(),
                     )
                     ToolOutcome(
                         msg.startsWith("Typed text"),

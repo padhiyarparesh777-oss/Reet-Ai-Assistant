@@ -24,35 +24,37 @@ object ModelCatalog {
         val supportsFiles: Boolean = true,
         val supportsWebSearch: Boolean = true,
         val supportsStreaming: Boolean = true,
+        val supportsToolCalling: Boolean = false,
+        val supportsAudioInput: Boolean = false,
     )
 
     private val openAi = listOf(
-        Entry("gpt-4o-mini", "GPT-4o mini", "Fast, cheap everyday chat", true),
-        Entry("gpt-4o", "GPT-4o", "Strong general model with vision", true),
-        Entry("gpt-4.1-mini", "GPT-4.1 mini", "Balanced speed and quality", true),
-        Entry("gpt-4.1", "GPT-4.1", "Deep reasoning and long context", true),
-        Entry("o4-mini", "o4-mini", "Reasoning-focused, slower", false),
+        Entry("gpt-4o-mini", "GPT-4o mini", "Fast, cheap everyday chat", supportsImages = true, supportsToolCalling = true),
+        Entry("gpt-4o", "GPT-4o", "Strong general model with vision", supportsImages = true, supportsToolCalling = true),
+        Entry("gpt-4.1-mini", "GPT-4.1 mini", "Balanced speed and quality", supportsImages = true, supportsToolCalling = true),
+        Entry("gpt-4.1", "GPT-4.1", "Deep reasoning and long context", supportsImages = true, supportsToolCalling = true),
+        Entry("o4-mini", "o4-mini", "Reasoning-focused, slower", supportsImages = false, supportsToolCalling = true),
     )
 
     private val gemini = listOf(
-        Entry("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast multimodal model", true),
-        Entry("gemini-2.5-pro", "Gemini 2.5 Pro", "Highest quality Gemini", true),
-        Entry("gemini-2.0-flash", "Gemini 2.0 Flash", "Low latency, good value", true),
+        Entry("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast multimodal model", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-2.5-pro", "Gemini 2.5 Pro", "Highest quality Gemini", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-2.0-flash", "Gemini 2.0 Flash", "Low latency, good value", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
     )
 
     private val anthropic = listOf(
-        Entry("claude-sonnet-4-5", "Claude Sonnet 4.5", "Balanced flagship", true),
-        Entry("claude-haiku-4-5", "Claude Haiku 4.5", "Fastest Claude", true),
-        Entry("claude-opus-4-1", "Claude Opus 4.1", "Deepest reasoning", true),
+        Entry("claude-sonnet-4-5", "Claude Sonnet 4.5", "Balanced flagship", supportsImages = true, supportsToolCalling = true),
+        Entry("claude-haiku-4-5", "Claude Haiku 4.5", "Fastest Claude", supportsImages = true, supportsToolCalling = true),
+        Entry("claude-opus-4-1", "Claude Opus 4.1", "Deepest reasoning", supportsImages = true, supportsToolCalling = true),
     )
 
     private val groq = listOf(
-        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Default · Fast open-weights reasoning", false),
-        Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", false),
-        Entry("llama-3.3-70b-versatile", "Llama 3.3 70B", "Fast flagship open-weights generalist", false),
-        Entry("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Ultra-fast, low latency everyday chat", false),
-        Entry("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout", "Fast multimodal vision + text", true),
-        Entry("qwen/qwen3-32b", "Qwen 3 32B", "Strong multilingual & coding", false),
+        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Default · Fast open-weights reasoning", supportsImages = false, supportsToolCalling = true),
+        Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", supportsImages = false, supportsToolCalling = true),
+        Entry("llama-3.3-70b-versatile", "Llama 3.3 70B", "Fast flagship open-weights generalist", supportsImages = false, supportsToolCalling = true),
+        Entry("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Ultra-fast, low latency everyday chat", supportsImages = false, supportsToolCalling = true),
+        Entry("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout", "Fast multimodal vision + text", supportsImages = true, supportsToolCalling = true),
+        Entry("qwen/qwen3-32b", "Qwen 3 32B", "Strong multilingual & coding", supportsImages = false, supportsToolCalling = true),
     )
 
     private val free = listOf(
@@ -62,10 +64,10 @@ object ModelCatalog {
     )
 
     private val compatible = listOf(
-        Entry("qwen/qwen3-32b", "Qwen3 32B", "Open-weights, strong multilingual", false),
-        Entry("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B", "Open-weights generalist", false),
-        Entry("mistralai/mistral-small-3.2-24b-instruct", "Mistral Small 3.2", "Fast open-weights model", false),
-        Entry("deepseek/deepseek-chat-v3", "DeepSeek V3", "Strong coding and math", false),
+        Entry("qwen/qwen3-32b", "Qwen3 32B", "Open-weights, strong multilingual", supportsImages = false, supportsToolCalling = true),
+        Entry("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B", "Open-weights generalist", supportsImages = false, supportsToolCalling = true),
+        Entry("mistralai/mistral-small-3.2-24b-instruct", "Mistral Small 3.2", "Fast open-weights model", supportsImages = false, supportsToolCalling = true),
+        Entry("deepseek/deepseek-chat-v3", "DeepSeek V3", "Strong coding and math", supportsImages = false, supportsToolCalling = true),
     )
 
     fun entriesFor(type: ProviderType): List<Entry> = when (type) {
@@ -91,6 +93,8 @@ object ModelCatalog {
                 supportsFiles = entry.supportsFiles,
                 supportsWebSearch = entry.supportsWebSearch,
                 supportsStreaming = entry.supportsStreaming,
+                supportsToolCalling = entry.supportsToolCalling,
+                supportsAudioInput = entry.supportsAudioInput,
             )
         }
         if (config.model.isBlank()) return catalog

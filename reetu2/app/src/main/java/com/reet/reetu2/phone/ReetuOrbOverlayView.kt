@@ -46,8 +46,18 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
     private var lastFrameNanos = 0L
     private var animating = false
     private var animationsEnabled = true
+    private var screenVisionActive = false
 
     private val density = resources.displayMetrics.density
+    private val visionDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.rgb(255, 200, 61)
+    }
+    private val visionRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = max(1.2f, 1.3f * density)
+        color = Color.argb(170, 255, 200, 61)
+    }
     private val reaction = CoreReactionModel()
     private val geometry = ParticleCoreGeometryFactory.shared
     private val drawParticles = minOf(300, geometry.particleCount)
@@ -177,9 +187,18 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
             OrbState.IDLE -> "Reetu orb idle. Tap to talk."
             OrbState.LISTENING -> "Reetu listening"
             OrbState.THINKING -> "Reetu thinking"
+            OrbState.ANALYZING_SCREEN -> "Reetu analyzing screen"
             OrbState.ACTING -> "Reetu acting"
             OrbState.SPEAKING -> "Reetu speaking"
+            OrbState.SUCCESS -> "Reetu task succeeded"
+            OrbState.ERROR -> "Reetu attention needed"
         }
+        invalidate()
+    }
+
+    fun setScreenVisionActive(active: Boolean) {
+        if (screenVisionActive == active) return
+        screenVisionActive = active
         invalidate()
     }
 
@@ -396,7 +415,7 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
         }
 
         val alphaBoost = (
-            0.78f + 0.28f * frame.energy + 0.22f * frame.amplitude
+            0.78f + 0.28f * frame.energy + 0.22f * frame.amplitude + 0.14f * frame.scanPulse
             ).coerceIn(0.40f, 1.35f)
         for (batch in buckets) {
             if (batch.count == 0) continue
@@ -407,6 +426,20 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
             if (batch.count == 0) continue
             batch.paint.alpha = (batch.baseAlpha * alphaBoost).toInt().coerceIn(0, 255)
             canvas.drawPoints(batch.coords, 0, batch.count * 2, batch.paint)
+        }
+        if (screenVisionActive) {
+            val dotX = cx + minDim * 0.30f
+            val dotY = cy - minDim * 0.30f
+            val pulse = 0.72f + 0.28f * sin(t * 4.2f)
+            visionDotPaint.color = if (frame.alertTint > 0.4f) {
+                Color.rgb(255, 90, 82)
+            } else {
+                Color.rgb(255, 200, 61)
+            }
+            visionDotPaint.alpha = (220f * pulse).toInt().coerceIn(90, 255)
+            visionRingPaint.alpha = (150f * pulse).toInt().coerceIn(50, 200)
+            canvas.drawCircle(dotX, dotY, 4.4f * density, visionRingPaint)
+            canvas.drawCircle(dotX, dotY, 2.8f * density, visionDotPaint)
         }
     }
 }

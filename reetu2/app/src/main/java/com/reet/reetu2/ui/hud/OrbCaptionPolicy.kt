@@ -18,9 +18,9 @@ object OrbCaptionPolicy {
         if (caption.isEmpty) return false
         if (caption.streaming || transcribing || awaitingReply) return true
         return when (orbState) {
-            OrbState.THINKING, OrbState.ACTING, OrbState.SPEAKING -> true
+            OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING, OrbState.SPEAKING -> true
             OrbState.LISTENING -> caption.utterance.isNotBlank() && !caption.utteranceFinal
-            OrbState.IDLE -> false
+            OrbState.IDLE, OrbState.SUCCESS, OrbState.ERROR -> false
         }
     }
 

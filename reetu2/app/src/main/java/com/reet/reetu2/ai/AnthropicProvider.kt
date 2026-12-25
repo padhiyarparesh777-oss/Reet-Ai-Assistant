@@ -3,7 +3,7 @@ package com.reet.reetu2.ai
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Anthropic Messages API with native SSE streaming. */
+/** Anthropic Messages API with native SSE streaming, vision, and tool_use support. */
 class AnthropicProvider(
     private val baseUrl: String,
     private val apiKey: String,
@@ -38,8 +38,30 @@ class AnthropicProvider(
         if (request.systemPrompt.isNotBlank()) {
             body.put("system", request.systemPrompt)
         }
+        if (request.tools.isNotEmpty()) {
+            val toolsArr = JSONArray()
+            request.tools.forEach { spec ->
+                val props = JSONObject()
+                spec.argKeys.forEach { key ->
+                    props.put(key, JSONObject().put("type", "string"))
+                }
+                toolsArr.put(
+                    JSONObject()
+                        .put("name", spec.name)
+                        .put("description", spec.description)
+                        .put(
+                            "input_schema",
+                            JSONObject()
+                                .put("type", "object")
+                                .put("properties", props),
+                        ),
+                )
+            }
+            body.put("tools", toolsArr)
+        }
 
         val builder = StringBuilder()
+        val toolBlocks = linkedMapOf<Int, MutableToolUse>()
         var inputTokens = 0L
         var outputTokens = 0L
         val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
@@ -49,11 +71,29 @@ class AnthropicProvider(
                     val usage = json.optJSONObject("message")?.optJSONObject("usage")
                     if (usage != null) inputTokens = usage.optLong("input_tokens", 0L)
                 }
+                "content_block_start" -> {
+                    val idx = json.optInt("index", -1)
+                    val block = json.optJSONObject("content_block")
+                    if (idx >= 0 && block != null && block.nonNullString("type") == "tool_use") {
+                        toolBlocks[idx] = MutableToolUse(
+                            id = block.nonNullString("id"),
+                            name = block.nonNullString("name"),
+                        )
+                    }
+                }
                 "content_block_delta" -> {
-                    val text = json.optJSONObject("delta")?.nonNullString("text").orEmpty()
-                    if (text.isNotEmpty()) {
-                        builder.append(text)
-                        onDelta(text)
+                    val idx = json.optInt("index", -1)
+                    val delta = json.optJSONObject("delta")
+                    val deltaType = delta?.nonNullString("type").orEmpty()
+                    if (deltaType == "input_json_delta" && idx >= 0) {
+                        val partial = delta?.nonNullString("partial_json").orEmpty()
+                        toolBlocks[idx]?.inputJson?.append(partial)
+                    } else {
+                        val text = delta?.nonNullString("text").orEmpty()
+                        if (text.isNotEmpty()) {
+                            builder.append(text)
+                            onDelta(text)
+                        }
                     }
                 }
                 "message_delta" -> {
@@ -71,7 +111,10 @@ class AnthropicProvider(
 
         result.toFailureOrNull("Could not reach Anthropic", "Anthropic stream failed")?.let { return it }
         val text = builder.toString()
-        if (text.isBlank()) return ProviderReply.Failure("Anthropic returned an empty response.")
+        val toolCalls = toolBlocks.values.mapNotNull { it.toCallOrNull() }
+        if (text.isBlank() && toolCalls.isEmpty()) {
+            return ProviderReply.Failure("Anthropic returned an empty response.")
+        }
 
         val promptChars = request.systemPrompt.length + request.turns.sumOf { it.text.length }
         return ProviderReply.Success(
@@ -80,7 +123,34 @@ class AnthropicProvider(
                 input = if (inputTokens > 0) inputTokens else HttpSse.estimateTokensFromChars(promptChars),
                 output = if (outputTokens > 0) outputTokens else HttpSse.estimateTokens(text),
             ),
+            toolCalls = toolCalls,
         )
+    }
+
+    private class MutableToolUse(
+        val id: String,
+        val name: String,
+        val inputJson: StringBuilder = StringBuilder(),
+    ) {
+        fun toCallOrNull(): PhoneActionCall? {
+            val cleanName = name.trim()
+            if (cleanName.isEmpty()) return null
+            val argsMap = linkedMapOf<String, String>()
+            val raw = inputJson.toString().trim()
+            if (raw.isNotEmpty()) {
+                runCatching {
+                    val obj = JSONObject(raw)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (!obj.isNull(key)) {
+                            argsMap[key] = obj.opt(key)?.toString().orEmpty()
+                        }
+                    }
+                }
+            }
+            return PhoneActionCall(tool = cleanName, args = argsMap, id = id)
+        }
     }
 
     private fun buildNormalizedMessages(turns: List<ChatTurn>): JSONArray {

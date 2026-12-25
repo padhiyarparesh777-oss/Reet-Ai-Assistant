@@ -3,6 +3,7 @@ package com.reet.reetu2.ui.hud
 import com.reet.reetu2.audio.AudioBands
 import com.reet.reetu2.audio.CoreAudioAnalysis
 import kotlin.math.exp
+import kotlin.math.sin
 
 /**
  * Smoothed, renderer-ready energy values derived from orb state + live audio.
@@ -16,6 +17,8 @@ internal data class CoreFrame(
     val energy: Float,
     val rotationSpeed: Float,
     val glow: Float,
+    val alertTint: Float = 0f,
+    val scanPulse: Float = 0f,
 )
 
 /**
@@ -33,6 +36,8 @@ internal class CoreReactionModel {
     private var energy = IDLE_ENERGY
     private var rotationSpeed = IDLE_SPEED
     private var glow = 0.42f + 0.50f * IDLE_ENERGY
+    private var alertTint = 0f
+    private var scanPulse = 0f
 
     fun step(
         dtRaw: Float,
@@ -56,6 +61,8 @@ internal class CoreReactionModel {
         var targetBass = 0f
         var targetMid = 0f
         var targetTreble = 0f
+        var targetAlertTint = 0f
+        var targetScanPulse = 0f
         val baseEnergy: Float
         val baseSpeed: Float
         when (state) {
@@ -67,9 +74,30 @@ internal class CoreReactionModel {
                 baseEnergy = 0.52f
                 baseSpeed = 1.08f
             }
+            OrbState.ANALYZING_SCREEN -> {
+                val wave = 0.5f + 0.5f * sin(timeSec * 4.4f)
+                targetMid = 0.25f + 0.35f * wave
+                targetTreble = 0.30f + 0.40f * wave
+                targetScanPulse = 0.55f + 0.45f * wave
+                baseEnergy = 0.58f
+                baseSpeed = 0.90f
+            }
             OrbState.ACTING -> {
                 baseEnergy = 0.64f
                 baseSpeed = 0.96f
+            }
+            OrbState.SUCCESS -> {
+                targetBass = 0.35f
+                targetMid = 0.25f
+                baseEnergy = 0.72f
+                baseSpeed = 0.46f
+            }
+            OrbState.ERROR -> {
+                val throb = 0.5f + 0.5f * sin(timeSec * 7.8f)
+                targetBass = 0.30f * throb
+                targetAlertTint = 1f
+                baseEnergy = 0.58f
+                baseSpeed = 1.18f
             }
             OrbState.LISTENING -> {
                 val livePresent = liveAudio && (la > 0.002f || lb > 0.002f || lm > 0.002f || lt > 0.002f)
@@ -101,16 +129,14 @@ internal class CoreReactionModel {
                 baseEnergy = 0.34f
                 baseSpeed = 0.66f
             }
-            else -> {
-                baseEnergy = IDLE_ENERGY
-                baseSpeed = IDLE_SPEED
-            }
         }
 
         amplitude = envelope(amplitude, targetAmp, dt, 0.075f, 0.22f)
         bass = envelope(bass, targetBass, dt, 0.085f, 0.26f)
         mid = envelope(mid, targetMid, dt, 0.065f, 0.22f)
         treble = envelope(treble, targetTreble, dt, 0.050f, 0.18f)
+        alertTint = envelope(alertTint, targetAlertTint, dt, 0.08f, 0.30f)
+        scanPulse = envelope(scanPulse, targetScanPulse, dt, 0.10f, 0.28f)
 
         val energyTarget = (baseEnergy + 0.50f * amplitude + 0.16f * bass + 0.08f * mid)
             .coerceIn(0.18f, 1.35f)
@@ -133,19 +159,27 @@ internal class CoreReactionModel {
         bass = 0f
         mid = 0f
         treble = 0f
+        alertTint = if (state == OrbState.ERROR) 1f else 0f
+        scanPulse = if (state == OrbState.ANALYZING_SCREEN) 0.7f else 0f
         val baseEnergy = when (state) {
             OrbState.IDLE -> IDLE_ENERGY
             OrbState.THINKING -> 0.52f
+            OrbState.ANALYZING_SCREEN -> 0.58f
             OrbState.ACTING -> 0.64f
             OrbState.LISTENING -> 0.38f
             OrbState.SPEAKING -> 0.36f
+            OrbState.SUCCESS -> 0.70f
+            OrbState.ERROR -> 0.58f
         }
         val baseSpeed = when (state) {
             OrbState.IDLE -> IDLE_SPEED
             OrbState.THINKING -> 1.02f
+            OrbState.ANALYZING_SCREEN -> 0.90f
             OrbState.ACTING -> 0.92f
             OrbState.LISTENING -> 0.68f
             OrbState.SPEAKING -> 0.62f
+            OrbState.SUCCESS -> 0.46f
+            OrbState.ERROR -> 1.18f
         }
         energy = baseEnergy
         rotationSpeed = baseSpeed
@@ -161,6 +195,8 @@ internal class CoreReactionModel {
         energy = energy,
         rotationSpeed = rotationSpeed,
         glow = glow,
+        alertTint = alertTint,
+        scanPulse = scanPulse,
     )
 
     private fun envelope(current: Float, target: Float, dt: Float, attackTau: Float, releaseTau: Float): Float {

@@ -45,6 +45,7 @@ object ProviderChain {
         val usage: TokenUsage = TokenUsage(),
         val attemptedLabels: List<String> = emptyList(),
         val switchedAfterZeroChars: Boolean = false,
+        val toolCalls: List<PhoneActionCall> = emptyList(),
     )
 
     /**
@@ -227,6 +228,7 @@ object ProviderChain {
                         usage = reply.usage,
                         attemptedLabels = attempted,
                         switchedAfterZeroChars = index > 0,
+                        toolCalls = reply.toolCalls,
                     )
                 }
                 is ProviderReply.Failure -> {

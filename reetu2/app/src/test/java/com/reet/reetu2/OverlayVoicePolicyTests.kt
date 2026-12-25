@@ -4,10 +4,13 @@ import com.reet.reetu2.core.ThemeMode
 import com.reet.reetu2.phone.BackgroundListeningAction
 import com.reet.reetu2.phone.BackgroundListeningPolicy
 import com.reet.reetu2.phone.FloatingOrbLifecyclePolicy
+import com.reet.reetu2.phone.ForegroundTurnState
+import com.reet.reetu2.phone.ReetForegroundTurnBus
 import com.reet.reetu2.settings.SettingsMigrationPolicy
 import com.reet.reetu2.ui.hud.OrbCaptionPolicy
 import com.reet.reetu2.ui.hud.OrbCaptionState
 import com.reet.reetu2.ui.hud.OrbState
+import com.reet.reetu2.ui.hud.reduceOrbState
 import com.reet.reetu2.voice.SpeechRequestGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +38,7 @@ class OverlayVoicePolicyTests {
         nowElapsed: Long = 10_000L,
         notBeforeElapsed: Long = 0L,
         audioBusy: Boolean = false,
+        otherBusy: Boolean = false,
         ignoreCooldown: Boolean = false,
         interrupting: Boolean = false,
     ) = BackgroundListeningPolicy.decide(
@@ -56,6 +60,7 @@ class OverlayVoicePolicyTests {
         nowElapsed = nowElapsed,
         notBeforeElapsed = notBeforeElapsed,
         audioBusy = audioBusy,
+        otherBusy = otherBusy,
         ignoreCooldown = ignoreCooldown,
         interrupting = interrupting,
     )
@@ -104,7 +109,86 @@ class OverlayVoicePolicyTests {
         assertTrue(BackgroundListeningPolicy.recordingConflicts(listOf(6), ownSessionActive = false))
         assertFalse(BackgroundListeningPolicy.recordingConflicts(listOf(6), ownSessionActive = true))
         assertTrue(BackgroundListeningPolicy.recordingConflicts(listOf(6, 1), ownSessionActive = true))
+        assertTrue(BackgroundListeningPolicy.recordingConflicts(listOf(6, 6), ownSessionActive = true))
+        assertTrue(BackgroundListeningPolicy.recordingConflicts(listOf(6, 6), ownSessionActive = false))
         assertFalse(BackgroundListeningPolicy.recordingConflicts(emptyList(), ownSessionActive = true))
+    }
+
+    @Test
+    fun foregroundTurnBusyBlocksBackgroundMicUntilSettledOrInterrupted() {
+        assertEquals(BackgroundListeningAction.WAIT, decide(otherBusy = true))
+        assertEquals(
+            BackgroundListeningAction.PAUSE,
+            decide(otherBusy = true, activeOrPending = true),
+        )
+        // An explicit orb tap interrupts the foreground turn instead of waiting forever.
+        assertEquals(
+            BackgroundListeningAction.START,
+            decide(otherBusy = true, interrupting = true),
+        )
+    }
+
+    @Test
+    fun orbStateIncludesSpeechPendingAndRequestInFlight() {
+        assertEquals(
+            OrbState.SPEAKING,
+            reduceOrbState(
+                listening = false,
+                speaking = false,
+                isStreaming = false,
+                speechPending = true,
+            ),
+        )
+        assertEquals(
+            OrbState.THINKING,
+            reduceOrbState(
+                listening = false,
+                speaking = false,
+                isStreaming = false,
+                requestInFlight = true,
+            ),
+        )
+        assertEquals(
+            OrbState.LISTENING,
+            reduceOrbState(
+                listening = true,
+                speaking = false,
+                isStreaming = false,
+                speechPending = true,
+            ),
+        )
+    }
+
+    @Test
+    fun foregroundTurnBusStopsEveryRegisteredOwnerAndReplacesByOwner() {
+        val ownerA = Any()
+        val ownerB = Any()
+        var stoppedA = 0
+        var stoppedB = 0
+        try {
+            ReetForegroundTurnBus.clear()
+            ReetForegroundTurnBus.registerStop(ownerA) { stoppedA++ }
+            ReetForegroundTurnBus.registerStop(ownerA) { stoppedA += 10 }
+            ReetForegroundTurnBus.registerStop(ownerB) { stoppedB++ }
+            ReetForegroundTurnBus.setState(
+                ForegroundTurnState(busy = true, speaking = true, thinking = false),
+            )
+            assertTrue(ReetForegroundTurnBus.state.value.busy)
+            assertTrue(ReetForegroundTurnBus.state.value.speaking)
+
+            ReetForegroundTurnBus.requestStop()
+            assertEquals(10, stoppedA)
+            assertEquals(1, stoppedB)
+
+            ReetForegroundTurnBus.unregisterStop(ownerA)
+            ReetForegroundTurnBus.requestStop()
+            assertEquals(10, stoppedA)
+            assertEquals(2, stoppedB)
+        } finally {
+            ReetForegroundTurnBus.unregisterStop(ownerA)
+            ReetForegroundTurnBus.unregisterStop(ownerB)
+            ReetForegroundTurnBus.clear()
+        }
     }
 
     @Test
@@ -180,9 +264,45 @@ class OverlayVoicePolicyTests {
                 latestStartId = 13,
             ),
         )
+        // A second ACTION_STOP during hide supersedes the first hide's generation/startId.
+        assertFalse(
+            FloatingOrbLifecyclePolicy.isHideStillCurrent(
+                hideGeneration = 4,
+                currentGeneration = 5,
+                hideStartId = 13,
+                latestStartId = 14,
+            ),
+        )
         assertTrue(FloatingOrbLifecyclePolicy.shouldRestoreOverlayOnRestart(stopping = true, hasOverlayRoot = true))
         assertFalse(FloatingOrbLifecyclePolicy.shouldRestoreOverlayOnRestart(stopping = false, hasOverlayRoot = true))
         assertFalse(FloatingOrbLifecyclePolicy.shouldRestoreOverlayOnRestart(stopping = true, hasOverlayRoot = false))
+    }
+
+    @Test
+    fun delayedOpenFallbackOnlyPostsForLatestStillBackgroundRequest() {
+        assertTrue(
+            FloatingOrbLifecyclePolicy.shouldPostOpenFallback(
+                requestToken = 2,
+                currentToken = 2,
+                foreground = false,
+            ),
+        )
+        // MainActivity arrived before the 1.5s timer.
+        assertFalse(
+            FloatingOrbLifecyclePolicy.shouldPostOpenFallback(
+                requestToken = 2,
+                currentToken = 3,
+                foreground = true,
+            ),
+        )
+        // hideAndStop or another open invalidated the request token.
+        assertFalse(
+            FloatingOrbLifecyclePolicy.shouldPostOpenFallback(
+                requestToken = 2,
+                currentToken = 3,
+                foreground = false,
+            ),
+        )
     }
 
     @Test

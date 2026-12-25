@@ -1,11 +1,16 @@
 package com.reet.reetu2.ai
 
+import com.reet.reetu2.agent.AgentActivityLog
+import com.reet.reetu2.agent.AgentPhase
+import com.reet.reetu2.agent.ScreenObservation
+import com.reet.reetu2.agent.StateVerificationEngine
 import com.reet.reetu2.core.ActionStep
 import com.reet.reetu2.core.ActionStepStatus
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.SearchResult
 import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.phone.PhoneExecutionResult
+import com.reet.reetu2.vision.SensitiveScreenDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -111,6 +116,7 @@ object AgentLoopRunner {
         val error: String = "",
         val sources: List<SearchResult> = emptyList(),
         val searchNote: String = "",
+        val toolCalls: List<PhoneActionCall> = emptyList(),
     )
 
     suspend fun run(
@@ -121,16 +127,21 @@ object AgentLoopRunner {
         speakOverride: Boolean,
         voiceMuted: Boolean,
         streamRound: suspend (turns: List<ChatTurn>, screenSnapshot: String, onDelta: suspend (String) -> Unit) -> StreamRoundResult,
+        streamRoundMultimodal: (suspend (turns: List<ChatTurn>, screenSnapshot: String, screenFrameDataUri: String, onDelta: suspend (String) -> Unit) -> StreamRoundResult)? = null,
         enrichCall: (PhoneActionCall) -> PhoneActionCall = { it },
         preflightTool: suspend (PhoneActionCall) -> PhoneControlManager.PreflightResult = { PhoneControlManager.PreflightResult(it) },
         executeTool: suspend (call: PhoneActionCall, isFollowUpStep: Boolean) -> PhoneExecutionResult,
         readScreen: suspend () -> String = { "" },
+        observeScreen: suspend () -> ScreenObservation? = { null },
+        awaitUiTransition: suspend (sinceSeq: Long, timeoutMs: Long) -> Boolean = { _, _ -> false },
+        getScreenFrame: () -> String = { "" },
         isAccessibilityEnabled: () -> Boolean = { false },
         saveMemories: suspend (List<String>) -> Unit = {},
         onVisiblePreview: (String) -> Unit = {},
         onActionStepProgress: (List<ActionStep>) -> Unit = {},
         onPendingConfirmation: (PendingConfirmation) -> Unit = {},
         onSpeakEarlyChunk: suspend (String) -> Unit = {},
+        onPhaseChanged: (AgentPhase) -> Unit = {},
         nowMs: () -> Long = { System.currentTimeMillis() },
         elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
         delayFn: suspend (Long) -> Unit = { delay(it) },
@@ -141,7 +152,7 @@ object AgentLoopRunner {
         val savedMemoryFacts = mutableListOf<String>()
 
         val maxRounds = if (settings.phoneControlEnabled && settings.multiStepAgent) {
-            settings.phoneAgentMaxSteps.coerceIn(1, 6)
+            settings.phoneAgentMaxSteps.coerceIn(1, 12)
         } else {
             1
         }
@@ -158,17 +169,46 @@ object AgentLoopRunner {
         var pendingFromLoop: PendingConfirmation? = null
         var earlySpoken = false
 
+        onPhaseChanged(AgentPhase.UNDERSTANDING)
+        AgentActivityLog.record(
+            phase = AgentPhase.UNDERSTANDING,
+            title = "Understanding request",
+            detail = lastUserPrompt.take(120),
+            nowMs = nowMs(),
+        )
+
+        var latestObs: ScreenObservation? = null
+
         for (stepIndex in 0 until maxRounds) {
-            val screenSnapshot = if (stepIndex > 0 && isAccessibilityEnabled()) {
-                readScreen()
+            val frameDataUri = if (settings.screenVisionContextEnabled) getScreenFrame() else ""
+            if (stepIndex > 0 || frameDataUri.isNotBlank()) {
+                onPhaseChanged(AgentPhase.OBSERVING)
+                if (frameDataUri.isNotBlank()) {
+                    AgentActivityLog.record(
+                        phase = AgentPhase.OBSERVING,
+                        title = "Inspecting live screen vision",
+                        detail = if (isAccessibilityEnabled()) "Frame + Accessibility UI context" else "Live visual frame",
+                        nowMs = nowMs(),
+                    )
+                }
+            }
+            val currentObs = if (isAccessibilityEnabled() && (stepIndex > 0 || frameDataUri.isNotBlank())) {
+                observeScreen()
             } else {
-                ""
+                null
+            }
+            if (currentObs != null) latestObs = currentObs
+            val screenSnapshot = when {
+                currentObs != null -> currentObs.toPromptSummary()
+                stepIndex > 0 && isAccessibilityEnabled() -> readScreen()
+                frameDataUri.isNotBlank() && isAccessibilityEnabled() -> readScreen()
+                else -> ""
             }
 
             val buffer = StringBuilder()
             var lastFlush = 0L
             var roundEarlySpoken = false
-            val result = streamRound(workingTurns, screenSnapshot) { chunk ->
+            val onDelta: suspend (String) -> Unit = { chunk ->
                 buffer.append(chunk)
                 val now = elapsedRealtimeMs()
                 if (now - lastFlush >= 60L) {
@@ -184,8 +224,23 @@ object AgentLoopRunner {
                     }
                 }
             }
+            val result = if (streamRoundMultimodal != null) {
+                streamRoundMultimodal(workingTurns, screenSnapshot, frameDataUri, onDelta)
+            } else {
+                streamRound(workingTurns, screenSnapshot, onDelta)
+            }
             finalResult = result
-            if (!result.ok) break
+            if (!result.ok) {
+                onPhaseChanged(AgentPhase.ERROR)
+                AgentActivityLog.record(
+                    phase = AgentPhase.ERROR,
+                    title = "Provider error",
+                    detail = result.error,
+                    ok = false,
+                    nowMs = nowMs(),
+                )
+                break
+            }
 
             val (noMemText, aiMemories) = MemoryEngine.extractAiMemoryTags(result.text)
             if (settings.autoSaveMemories && aiMemories.isNotEmpty()) {
@@ -196,16 +251,61 @@ object AgentLoopRunner {
                 }
             }
 
-            val (cleanVisible, rawActionCalls) = PhoneActionProtocol.extractActionTags(noMemText)
+            val (cleanVisible, tagActionCalls) = PhoneActionProtocol.extractActionTags(noMemText)
             latestVisibleText = cleanVisible
+
+            val rawActionCalls = buildList {
+                addAll(result.toolCalls)
+                tagActionCalls.forEach { tagCall ->
+                    val dup = any { it.tool.equals(tagCall.tool, ignoreCase = true) && it.args == tagCall.args }
+                    if (!dup) add(tagCall)
+                }
+            }
 
             if (rawActionCalls.isEmpty()) break
             if (!settings.phoneControlEnabled || !settings.allowAiPhoneActions) break
 
+            onPhaseChanged(AgentPhase.PLANNING)
+            AgentActivityLog.record(
+                phase = AgentPhase.PLANNING,
+                title = "Planned ${rawActionCalls.size} action(s)",
+                detail = rawActionCalls.joinToString(", ") { it.tool },
+                nowMs = nowMs(),
+            )
+
+            // Validate every tool call schema before ActionGate or execution.
+            val validatedCalls = mutableListOf<PhoneActionCall>()
+            var validationError: PhoneExecutionResult? = null
+            for (raw in rawActionCalls) {
+                when (val v = PhoneActionProtocol.validateAndSanitizeCall(raw)) {
+                    is CallValidationResult.Valid -> validatedCalls.add(v.call)
+                    is CallValidationResult.Invalid -> {
+                        val err = PhoneExecutionResult(
+                            tool = raw.tool,
+                            ok = false,
+                            message = "Invalid tool arguments: ${v.reason}",
+                        )
+                        validationError = err
+                        allActionOutcomes.add(err)
+                        allActionSteps.add(toActionStep(raw, err, 0L))
+                        onActionStepProgress(allActionSteps.toList())
+                        AgentActivityLog.record(
+                            phase = AgentPhase.SAFETY_CHECK,
+                            title = "Blocked invalid args (${raw.tool})",
+                            detail = v.reason,
+                            ok = false,
+                            nowMs = nowMs(),
+                        )
+                        break
+                    }
+                }
+            }
+            if (validationError != null || validatedCalls.isEmpty()) break
+
             // When autoExecuteActions is OFF, queue the first actionable call for explicit user approval
             // instead of silently dropping action tags and displaying LLM prose as completed.
             if (!settings.autoExecuteActions) {
-                val rawFirst = rawActionCalls.firstOrNull { !it.tool.equals("done", ignoreCase = true) }
+                val rawFirst = validatedCalls.firstOrNull { !it.tool.equals("done", ignoreCase = true) }
                     ?: break
                 val enriched = enrichCall(rawFirst)
                 val preflight = preflightTool(enriched)
@@ -288,10 +388,11 @@ object AgentLoopRunner {
             }
 
             val roundOutcomes = mutableListOf<PhoneExecutionResult>()
+            val roundVerificationNotes = mutableListOf<String>()
             var hardStopOnFailure = false
             var doneCalled = false
 
-            for (rawCall in rawActionCalls) {
+            for (rawCall in validatedCalls) {
                 val enrichedCall = enrichCall(rawCall)
                 val preflight = preflightTool(enrichedCall)
                 if (preflight.error != null) {
@@ -304,6 +405,7 @@ object AgentLoopRunner {
                     break
                 }
 
+                onPhaseChanged(AgentPhase.SAFETY_CHECK)
                 when (
                     val decision = ActionGate.evaluate(
                         call = preflight.call,
@@ -321,6 +423,13 @@ object AgentLoopRunner {
                         allActionOutcomes.add(outcome)
                         allActionSteps.add(toActionStep(preflight.call, outcome, 0L))
                         onActionStepProgress(allActionSteps.toList())
+                        AgentActivityLog.record(
+                            phase = AgentPhase.SAFETY_CHECK,
+                            title = "Refused ${preflight.call.tool}",
+                            detail = decision.reason,
+                            ok = false,
+                            nowMs = nowMs(),
+                        )
                         hardStopOnFailure = true
                         break
                     }
@@ -348,15 +457,61 @@ object AgentLoopRunner {
                         allActionSteps.add(step)
                         onPendingConfirmation(pendingFromLoop)
                         onActionStepProgress(allActionSteps.toList())
+                        AgentActivityLog.record(
+                            phase = AgentPhase.SAFETY_CHECK,
+                            title = "Confirmation needed (${preflight.call.tool})",
+                            detail = decision.promptHinglish,
+                            ok = true,
+                            nowMs = nowMs(),
+                        )
                         hardStopOnFailure = true
                         break
                     }
 
                     is GateDecision.Allow -> {
+                        val preActionObs = if (isAccessibilityEnabled()) {
+                            observeScreen() ?: latestObs
+                        } else {
+                            latestObs
+                        }
+                        if (preActionObs != null &&
+                            decision.call.tool in setOf("type_text", "tap_text", "tap_node", "tap_xy", "long_press")
+                        ) {
+                            val sens = SensitiveScreenDetector.assess(
+                                packageName = preActionObs.packageName,
+                                activityClass = preActionObs.activityClass,
+                                hasPasswordField = preActionObs.hasPasswordField,
+                                visibleLabels = preActionObs.elements.map { it.label },
+                                secureWindowDetected = preActionObs.hasSecureWindow,
+                            )
+                            if (sens.isSensitive && decision.call.tool == "type_text") {
+                                val blockedOutcome = PhoneExecutionResult(
+                                    tool = decision.call.tool,
+                                    ok = false,
+                                    message = sens.reason,
+                                )
+                                roundOutcomes.add(blockedOutcome)
+                                allActionOutcomes.add(blockedOutcome)
+                                allActionSteps.add(toActionStep(decision.call, blockedOutcome, 0L))
+                                onActionStepProgress(allActionSteps.toList())
+                                AgentActivityLog.record(
+                                    phase = AgentPhase.SAFETY_CHECK,
+                                    title = "Blocked typing on sensitive screen",
+                                    detail = sens.reason,
+                                    ok = false,
+                                    nowMs = nowMs(),
+                                )
+                                hardStopOnFailure = true
+                                break
+                            }
+                        }
+
+                        onPhaseChanged(AgentPhase.EXECUTING)
                         val started = elapsedRealtimeMs()
                         val outcome = try {
                             executeTool(decision.call, stepIndex > 0)
                         } catch (c: CancellationException) {
+                            onPhaseChanged(AgentPhase.STOPPED)
                             throw c
                         }
                         val elapsed = (elapsedRealtimeMs() - started).coerceAtLeast(1L)
@@ -364,6 +519,13 @@ object AgentLoopRunner {
                         allActionOutcomes.add(outcome)
                         allActionSteps.add(toActionStep(decision.call, outcome, elapsed))
                         onActionStepProgress(allActionSteps.toList())
+                        AgentActivityLog.record(
+                            phase = AgentPhase.EXECUTING,
+                            title = ToolCatalog.titleFor(decision.call.tool),
+                            detail = outcome.message,
+                            ok = outcome.ok,
+                            nowMs = nowMs(),
+                        )
 
                         if (decision.call.tool.equals("done", ignoreCase = true)) {
                             doneCalled = true
@@ -373,13 +535,39 @@ object AgentLoopRunner {
                         if (!outcome.ok) {
                             if (outcome.missingPermission != null ||
                                 outcome.guided ||
-                                outcome.tool !in setOf("tap_text", "tap_node")
+                                outcome.tool !in setOf("tap_text", "tap_node", "long_press")
                             ) {
                                 hardStopOnFailure = true
                             }
                             break
                         }
-                        if (outcome.needsObservation) delayFn(450L)
+                        if (outcome.needsObservation || (outcome.ok && decision.call.tool in ToolCatalog.observationTools)) {
+                            onPhaseChanged(AgentPhase.VERIFYING)
+                            val transitioned = if (preActionObs != null) {
+                                awaitUiTransition(preActionObs.uiEventSeq, 950L)
+                            } else {
+                                false
+                            }
+                            if (!transitioned) delayFn(450L)
+                            val postObs = if (isAccessibilityEnabled()) observeScreen() else null
+                            if (postObs != null) {
+                                latestObs = postObs
+                                val ver = StateVerificationEngine.verify(
+                                    tool = decision.call.tool,
+                                    args = decision.call.args,
+                                    before = preActionObs,
+                                    after = postObs,
+                                )
+                                roundVerificationNotes.add(ver.summary)
+                                AgentActivityLog.record(
+                                    phase = AgentPhase.VERIFYING,
+                                    title = "Verified ${decision.call.tool}",
+                                    detail = ver.summary,
+                                    ok = ver.verified && ver.errorDetected == null,
+                                    nowMs = nowMs(),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -392,7 +580,7 @@ object AgentLoopRunner {
                 roundOutcomes.any { it.ok && it.tool in setOf("open_settings", "open_whatsapp", "compose_sms") }
             val retryableUiFail = isAccessibilityEnabled() &&
                 roundOutcomes.any {
-                    !it.ok && !it.guided && it.missingPermission == null && it.tool in setOf("tap_text", "tap_node")
+                    !it.ok && !it.guided && it.missingPermission == null && it.tool in setOf("tap_text", "tap_node", "long_press")
                 }
             val needsFollowUp = settings.multiStepAgent &&
                 !doneCalled &&
@@ -401,23 +589,33 @@ object AgentLoopRunner {
             if (!needsFollowUp) break
 
             val explicitObserve = roundOutcomes.any { it.ok && it.tool in setOf("read_screen", "list_apps", "wait") }
-            if (!explicitObserve) delayFn(650L)
+            if (!explicitObserve) {
+                val preSeq = latestObs?.uiEventSeq ?: 0L
+                val transitioned = if (preSeq > 0L) awaitUiTransition(preSeq, 750L) else false
+                if (!transitioned) delayFn(650L)
+            }
 
             workingTurns.add(ChatTurn(role = "assistant", text = cleanVisible.ifBlank { "Checking device..." }))
-            val screenNow = if (isAccessibilityEnabled()) readScreen() else ""
+            val postScreenObs = if (isAccessibilityEnabled()) observeScreen() else null
+            if (postScreenObs != null) latestObs = postScreenObs
+            val screenNow = postScreenObs?.toPromptSummary() ?: if (isAccessibilityEnabled()) readScreen() else ""
             val feedback = buildString {
                 appendLine("Device tool execution output:")
                 roundOutcomes.forEach { r ->
                     appendLine("- ${r.tool} (ok=${r.ok}): ${r.message}")
+                }
+                if (roundVerificationNotes.isNotEmpty()) {
+                    appendLine("State verification:")
+                    roundVerificationNotes.forEach { note -> appendLine("- $note") }
                 }
                 if (screenNow.isNotBlank()) {
                     appendLine("\nUpdated screen:")
                     appendLine(screenNow)
                 }
                 appendLine(
-                    "Continue with the next action tag ONLY if more steps remain; " +
+                    "Continue with the next action tag/tool call ONLY if more steps remain; " +
                         "call `done` or reply concisely when finished; " +
-                        "if a tool failed (ok=false) and cannot be retried, report the failure honestly without claiming success.",
+                        "never claim an action succeeded unless verification or tool output confirms it.",
                 )
             }
             workingTurns.add(ChatTurn(role = "user", text = feedback))

@@ -88,18 +88,45 @@ object OrbCaptionBus {
         }
     }
 
-    /** Progress hint such as an active phone action or "Soch rahi hoon…". */
+    /**
+     * Progress hint such as an active phone action or "Ruk gaya.".
+     *
+     * A status update interrupts any in-flight streaming/partial state: clearing
+     * [OrbCaptionState.streaming] and finalizing the utterance stops an aborted turn
+     * from pinning the caption forever through [OrbCaptionPolicy.keepsAlive].
+     */
     fun publishStatus(
         status: String,
         nowMs: Long = System.currentTimeMillis(),
     ) {
         val cleanText = clean(status, MAX_STATUS_CHARS)
         _state.update { current ->
-            if (cleanText.isEmpty() && current.status.isEmpty()) {
+            val changed = cleanText.isNotEmpty() || current.status.isNotEmpty() || current.streaming
+            if (!changed) {
                 current
             } else {
                 current.copy(
                     status = cleanText,
+                    streaming = false,
+                    utteranceFinal = true,
+                    updatedAtMs = nowMs,
+                    seq = current.seq + 1,
+                )
+            }
+        }
+    }
+
+    /**
+     * Marks an aborted/errored partial utterance as final so a stale listening
+     * caption can expire normally instead of being kept alive by a re-armed mic.
+     */
+    fun finalizeUtterance(nowMs: Long = System.currentTimeMillis()) {
+        _state.update { current ->
+            if (current.utterance.isBlank() || current.utteranceFinal) {
+                current
+            } else {
+                current.copy(
+                    utteranceFinal = true,
                     updatedAtMs = nowMs,
                     seq = current.seq + 1,
                 )
