@@ -41,5 +41,6 @@ Implemented in `ui/hud/GalaxyCoreRenderer.kt` + `ui/hud/ReetuOrb.kt` (no bitmap 
 
 ## Screen Integration
 - `StateLabel`: active states (`LISTENING` / `ACTING` / `SPEAKING`) now tint `energyGold`; `THINKING` white, `IDLE` secondary grey.
-- `VoiceHudScreen`: faint radial amber atmosphere behind the stage on pure black; no other layout change.
+- `VoiceHudScreen`: faint radial amber atmosphere behind the stage on pure black. Minimal Home HUD (v2.0.26): removed quick-command chips (`Battery status`, `Open WhatsApp`, `Brightness 40%`, `Read screen`) and the bottom `PermissionHealthPill`; top bar now has only the golden `ReetuMark` leading and one `Settings` icon action. Orb, state label, transcript, contextual `Open chat` button, mic button, essential permission/mic banners, and the TTS confirmation sheet remain.
+- Voice output (v2.0.26) no longer uses Android device `TextToSpeech`: `TtsPlayer` plays only online `Free Girl Voice` (Swara / Neerja Expressive / Neerja via Edge neural TTS) or optional ElevenLabs, with honest synthesis errors.
 - Everything else inherits tokens via `ReetuTheme` / `ReetuColors` (monochrome chrome, typography, spacing, motion unchanged), keeping all prior honesty/permission/voice/brain behavior intact.
