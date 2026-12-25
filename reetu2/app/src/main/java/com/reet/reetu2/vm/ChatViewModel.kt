@@ -1388,9 +1388,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     // -- helpers ----------------------------------------------------------
 
-    private fun phoneModelLabel(currentSettings: AppSettings): String =
-        if (currentSettings.reetuStyle == ReetuStyle.JARVIS) "Reetu · Jarvis" else "Reetu · Phone Control"
-
     private suspend fun buildTurns(history: List<Message>): List<ChatTurn> = withContext(Dispatchers.IO) {
         history
             .filter { it.content.isNotBlank() || it.attachments.isNotEmpty() }
