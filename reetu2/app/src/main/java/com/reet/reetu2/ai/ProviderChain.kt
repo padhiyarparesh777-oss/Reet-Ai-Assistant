@@ -13,10 +13,10 @@ import kotlinx.coroutines.sync.withLock
  *   followed by direct configured fallbacks.
  * - When `settings.providerOrder` is non-empty: respects user order.
  * - Default order when `providerOrder` is empty:
- *   1. Selected `activeModelKey` provider (if usable)
+ *   1. Selected `activeModelKey` provider (if usable; default is keyless Free AI `free::openai-fast`)
  *   2. Groq (preset or user key)
  *   3. User providers (Gemini / OpenRouter / OpenAI / Anthropic / Custom)
- *   4. Free AI (no key) LAST — serialized by a single-flight concurrency mutex
+ *   4. Free AI (no key) LAST when another provider is explicitly selected — serialized by a single-flight concurrency mutex
  *   5. Clear Hinglish error
  *
  * Advances to the next candidate ONLY when zero characters were emitted by the current attempt.

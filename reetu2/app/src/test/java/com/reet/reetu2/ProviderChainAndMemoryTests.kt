@@ -6,6 +6,7 @@ import com.reet.reetu2.ai.ChatRequest
 import com.reet.reetu2.ai.ChatTurn
 import com.reet.reetu2.ai.GeminiProvider
 import com.reet.reetu2.ai.MemoryEngine
+import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.ai.ProviderChain
 import com.reet.reetu2.ai.ProviderReply
 import com.reet.reetu2.ai.ProxyConfig
@@ -35,9 +36,10 @@ class ProviderChainAndMemoryTests {
     )
 
     @Test
-    fun candidateOrderPrioritizesActiveModelAndProxyAndKeepsFreeLast() {
-        // With proxy enabled and default activeModelKey ("groq::openai/gpt-oss-20b"),
-        // proxy routes via activeModelKey's provider ("groq") FIRST, then direct Groq -> Gemini -> OpenRouter -> Free.
+    fun candidateOrderPrioritizesActiveFreeModelAndProxyWithFallbacksInOrder() {
+        // With proxy enabled and default activeModelKey ("free::openai-fast"),
+        // proxy routes via activeModelKey's provider ("free") FIRST, then direct
+        // free -> Groq -> Gemini -> OpenRouter -> free is already leading.
         val withProxy = ProviderChain.buildCandidates(
             configs = sampleConfigs(),
             settings = AppSettings(),
@@ -47,13 +49,32 @@ class ProviderChainAndMemoryTests {
         )
 
         assertEquals(
-            listOf("groq", "groq", "gemini", "openrouter", "free"),
+            listOf("free", "free", "groq", "gemini", "openrouter"),
             withProxy.map { it.config.id },
         )
         assertTrue(withProxy.first().useProxy)
+        assertEquals("free", withProxy.first().config.id)
+        assertEquals("openai-fast", withProxy.first().model.id)
         assertFalse(withProxy[1].useProxy)
-        assertEquals("gsk_preset_123", withProxy[1].apiKey)
-        assertEquals("free", withProxy.last().config.id)
+        assertEquals("", withProxy[1].apiKey)
+        assertEquals("gsk_preset_123", withProxy[2].apiKey)
+        assertEquals("gemini", withProxy[3].config.id)
+        assertEquals("openrouter", withProxy[4].config.id)
+
+        // Without proxy, the default keyless free model leads and Groq stays next in failover order.
+        val defaultDirect = ProviderChain.buildCandidates(
+            configs = sampleConfigs(),
+            settings = AppSettings(),
+            proxy = ProxyConfig(enabled = false),
+            apiKeyFor = { cfg -> if (cfg.id == "gemini" || cfg.id == "openrouter") "key_${cfg.id}" else "" },
+            presetGroqKey = "gsk_preset_123",
+        )
+        assertEquals(
+            listOf("free", "groq", "gemini", "openrouter"),
+            defaultDirect.map { it.config.id },
+        )
+        assertEquals(ModelCatalog.DEFAULT_FREE_MODEL_KEY, defaultDirect.first().model.key)
+        assertEquals("openai-fast", defaultDirect.first().model.id)
 
         // When user selects Gemini + OpenRouter fallback without proxy, selected precedes Groq and Free is last.
         val geminiFirst = ProviderChain.buildCandidates(
@@ -93,7 +114,7 @@ class ProviderChainAndMemoryTests {
         val configs = sampleConfigs()
         val candidates = ProviderChain.buildCandidates(
             configs = configs,
-            settings = AppSettings(),
+            settings = AppSettings(activeModelKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY),
             proxy = ProxyConfig(),
             apiKeyFor = { cfg -> if (cfg.id == "gemini") "gem_key" else "" },
             presetGroqKey = "groq_key",
@@ -133,7 +154,7 @@ class ProviderChainAndMemoryTests {
     fun failoverDoesNotSwitchMidStreamAfterPartialChars() = runBlocking {
         val candidates = ProviderChain.buildCandidates(
             configs = sampleConfigs(),
-            settings = AppSettings(),
+            settings = AppSettings(activeModelKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY),
             proxy = ProxyConfig(),
             apiKeyFor = { "" },
             presetGroqKey = "groq_key",

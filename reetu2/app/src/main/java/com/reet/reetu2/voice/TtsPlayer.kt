@@ -18,14 +18,14 @@ import java.io.File
 
 /**
  * Online neural female voice playback for Reetu2.0:
- * - Free Girl Voice (Hindi + English female via Edge neural TTS, no key required)
+ * - Free Pro Female Voice (Hindi + English female via Edge neural TTS, no key required)
  * - ElevenLabs Multilingual v2 female voices (preset or user key)
  * - Fish Audio S3 Pro Free / selected reference voice (preset or user key)
  *
  * Android's built-in TextToSpeech engine is intentionally never used. If the selected
- * online voice fails, Reetu retries with the fallback chain (Fish Audio → Free Girl
- * Voice → ElevenLabs when a key is available; Free Girl Voice → ElevenLabs) before
- * reporting an honest error.
+ * online voice fails, Reetu retries with the fallback chain (Fish Audio → Free Pro
+ * Female Voice → ElevenLabs when a key is available; Free Pro Female Voice → ElevenLabs)
+ * before reporting an honest error.
  *
  * `onSpeakingChanged(true)` is only emitted once audio playback actually starts,
  * never while remote synthesis is still in flight.
@@ -121,7 +121,7 @@ class TtsPlayer(context: Context) {
     ): SynthesizedSpeech {
         val primary = settings.ttsProvider
         if (primary == TtsProviderType.FISH_AUDIO && fishAudioKey.isBlank()) {
-            throw IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Girl Voice.")
+            throw IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Pro Female Voice.")
         }
         val providers = listOf(primary) + NeuralTtsUtils.fallbackProviders(
             primary = primary,

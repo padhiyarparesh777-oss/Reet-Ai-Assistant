@@ -222,8 +222,8 @@ const val FISH_AUDIO_DEFAULT_REFERENCE_ID = "933563129e564b19a115bedd57b7406a"
 const val FISH_AUDIO_DEFAULT_MODEL = "s3-pro-free"
 
 enum class TtsProviderType(val label: String) {
-    EDGE_FREE("Free Girl Voice (Hindi + English)"),
-    ELEVENLABS("ElevenLabs (Cute Female Voices)"),
+    EDGE_FREE("Free Pro Female Voice (Hindi + English)"),
+    ELEVENLABS("ElevenLabs (Online Female Voices)"),
     FISH_AUDIO("Fish Audio (S3 Pro Free)");
 
     companion object {
@@ -325,7 +325,7 @@ data class AppSettings(
     val speakInlineVoiceReplies: Boolean = true,
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",
-    val activeModelKey: String = "groq::openai/gpt-oss-20b",
+    val activeModelKey: String = "free::openai-fast",
     val fallbackModelKey: String = "",
     val onboardingDone: Boolean = false,
     // Special Features: Phone Control & Automation
@@ -372,7 +372,7 @@ data class AppSettings(
     val edgeHidePercent: Int = 45,
     val snapToEdge: Boolean = true,
     val voiceEnabled: Boolean = true,
-    val voicePitch: Float = 1.15f,
+    val voicePitch: Float = 1.0f,
     val wakeWordEnabled: Boolean = true,
     val customWakeWord: String = "Reet",
     val girlfriendPersonality: GirlfriendPersonality = GirlfriendPersonality.SWEET,

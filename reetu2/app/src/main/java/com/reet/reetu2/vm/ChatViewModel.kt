@@ -91,7 +91,7 @@ data class ChatUiState(
     val speaking: Boolean = false,
     val speechPending: Boolean = false,
     val models: List<ModelSpec> = emptyList(),
-    val activeModelKey: String = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
+    val activeModelKey: String = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
     val webSearchOn: Boolean = false,
     val transcriptionConfigured: Boolean = false,
     val transcribingAudio: Boolean = false,

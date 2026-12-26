@@ -16,6 +16,10 @@ object ModelCatalog {
     const val DEFAULT_GROQ_MODEL_ID = "openai/gpt-oss-20b"
     const val DEFAULT_GROQ_MODEL_KEY = "$DEFAULT_GROQ_PROVIDER_ID::$DEFAULT_GROQ_MODEL_ID"
 
+    const val DEFAULT_FREE_PROVIDER_ID = "free"
+    const val DEFAULT_FREE_MODEL_ID = "openai-fast"
+    const val DEFAULT_FREE_MODEL_KEY = "$DEFAULT_FREE_PROVIDER_ID::$DEFAULT_FREE_MODEL_ID"
+
     data class Entry(
         val id: String,
         val label: String,
@@ -49,7 +53,7 @@ object ModelCatalog {
     )
 
     private val groq = listOf(
-        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Default · Fast open-weights reasoning", supportsImages = false, supportsToolCalling = true),
+        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Fast open-weights reasoning", supportsImages = false, supportsToolCalling = true),
         Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", supportsImages = false, supportsToolCalling = true),
         Entry("llama-3.3-70b-versatile", "Llama 3.3 70B", "Fast flagship open-weights generalist", supportsImages = false, supportsToolCalling = true),
         Entry("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Ultra-fast, low latency everyday chat", supportsImages = false, supportsToolCalling = true),
@@ -58,7 +62,7 @@ object ModelCatalog {
     )
 
     private val free = listOf(
-        Entry("openai-fast", "GPT-6 Luna (Free + Auto Backup)", "No API key needed · Auto-switches if busy", false),
+        Entry("openai-fast", "GPT-6 Luna · Free Default", "No API key needed · Auto-switches if busy", false),
         Entry("llama-3.2-3b-free", "Llama 3.2 3B (HF Free)", "No API key or cooldown · Open-weights chat", false),
         Entry("gemma-2-2b-free", "Gemma 2 2B (HF Free)", "No API key · Fast everyday chat", false),
     )

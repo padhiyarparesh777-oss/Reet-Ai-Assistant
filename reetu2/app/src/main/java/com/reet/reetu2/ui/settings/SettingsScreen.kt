@@ -1752,8 +1752,8 @@ private fun SecurityPage(
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
-                title = "Free Girl Voice",
-                subtitle = "Default free Hindi + English female voice sends reply text to a third-party Hugging Face Space. Optional ElevenLabs or Fish Audio engines are online-only; no offline Android TTS fallback.",
+                title = "Free Pro Female Voice",
+                subtitle = "Default free professional Hindi + English female voice (Swara/Neerja/Aria/Jenny/Hollie) sends reply text to a third-party Hugging Face Space. Optional ElevenLabs or Fish Audio engines are online-only; no offline Android TTS fallback.",
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(

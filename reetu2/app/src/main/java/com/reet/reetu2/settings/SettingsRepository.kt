@@ -126,10 +126,11 @@ class SettingsRepository(context: Context) {
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
-        activeModelKey = SettingsMigrationPolicy.activeModelKey(
+        activeModelKey = SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
             stored = this[Keys.ACTIVE_MODEL],
-            migrated = this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED],
-            defaultKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
+            migrated = this[Keys.FREE_DEFAULT_MIGRATED],
+            legacyDefaultKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
+            defaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
         ),
         fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
@@ -186,7 +187,10 @@ class SettingsRepository(context: Context) {
         edgeHidePercent = (this[Keys.EDGE_HIDE_PERCENT] ?: 45).coerceIn(15, 65),
         snapToEdge = this[Keys.SNAP_TO_EDGE] ?: true,
         voiceEnabled = this[Keys.VOICE_ENABLED] ?: true,
-        voicePitch = (this[Keys.VOICE_PITCH] ?: 1.15f).coerceIn(0.6f, 1.6f),
+        voicePitch = SettingsMigrationPolicy.voicePitch(
+            stored = this[Keys.VOICE_PITCH],
+            migrated = this[Keys.VOICE_PITCH_DEFAULT_MIGRATED],
+        ),
         wakeWordEnabled = this[Keys.WAKE_WORD_ENABLED] ?: true,
         customWakeWord = this[Keys.CUSTOM_WAKE_WORD] ?: "Reet",
         girlfriendPersonality = this[Keys.GIRLFRIEND_PERSONALITY].toEnum(GirlfriendPersonality.SWEET),
@@ -232,6 +236,7 @@ class SettingsRepository(context: Context) {
         this[Keys.PROXY_URL] = settings.proxyUrl
         this[Keys.ACTIVE_MODEL] = settings.activeModelKey
         this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] = true
+        this[Keys.FREE_DEFAULT_MIGRATED] = true
         this[Keys.FALLBACK_MODEL] = settings.fallbackModelKey
         this[Keys.ONBOARDING_DONE] = settings.onboardingDone
         this[Keys.PHONE_CONTROL] = settings.phoneControlEnabled
@@ -277,6 +282,7 @@ class SettingsRepository(context: Context) {
         this[Keys.VOICE_PITCH] = settings.voicePitch.coerceIn(0.6f, 1.6f)
         this[Keys.WAKE_WORD_ENABLED] = settings.wakeWordEnabled
         this[Keys.CUSTOM_WAKE_WORD] = settings.customWakeWord
+        this[Keys.VOICE_PITCH_DEFAULT_MIGRATED] = true
         this[Keys.GIRLFRIEND_PERSONALITY] = settings.girlfriendPersonality.name
         this[Keys.PET_NAME_FOR_USER] = settings.petNameForUser
         this[Keys.START_ON_BOOT] = settings.startOnBoot
@@ -323,6 +329,7 @@ class SettingsRepository(context: Context) {
         val PROXY_URL = stringPreferencesKey("proxy_url")
         val ACTIVE_MODEL = stringPreferencesKey("active_model")
         val GROQ_OSS_20B_DEFAULT_MIGRATED = booleanPreferencesKey("groq_oss_20b_default_migrated")
+        val FREE_DEFAULT_MIGRATED = booleanPreferencesKey("free_default_migrated")
         val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val PHONE_CONTROL = booleanPreferencesKey("phone_control_enabled")
@@ -367,6 +374,7 @@ class SettingsRepository(context: Context) {
         val SNAP_TO_EDGE = booleanPreferencesKey("snap_to_edge")
         val VOICE_ENABLED = booleanPreferencesKey("voice_enabled")
         val VOICE_PITCH = floatPreferencesKey("voice_pitch")
+        val VOICE_PITCH_DEFAULT_MIGRATED = booleanPreferencesKey("voice_pitch_default_migrated")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val CUSTOM_WAKE_WORD = stringPreferencesKey("custom_wake_word")
         val GIRLFRIEND_PERSONALITY = stringPreferencesKey("girlfriend_personality")

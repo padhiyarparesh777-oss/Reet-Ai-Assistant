@@ -161,7 +161,7 @@ fun VoiceSettingsScreen(
                                 onSelect = { picked -> onUpdate { it.copy(edgeVoice = picked) } },
                             )
                             Text(
-                                text = "Privacy note: Free Girl Voice sends reply text over the internet to a third-party service (Hugging Face Space). No offline Android TTS is used; if the free service is busy, Reetu retries with ElevenLabs if a key is available, otherwise shows an honest voice error.",
+                                text = "Privacy note: Free Pro Female Voice sends reply text over the internet to a third-party service (Hugging Face Space). Default is Swara (professional Hindi + Hinglish female); Aria, Jenny, Hollie and Neerja are additional professional English/Indian female voices. No offline Android TTS is used; if the free service is busy, Reetu retries with ElevenLabs if a key is available, otherwise shows an honest voice error.",
                                 style = type.meta,
                                 color = ReetuColors.textSecondary,
                                 modifier = Modifier.padding(bottom = 10.dp),

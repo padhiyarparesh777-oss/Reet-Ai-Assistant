@@ -147,9 +147,11 @@ class ReetUnitTests {
         assertTrue(groqModels.any { it.id == "openai/gpt-oss-120b" })
         assertEquals("openai/gpt-oss-20b", groqModels.first().id)
         assertEquals("groq::openai/gpt-oss-20b", ModelCatalog.DEFAULT_GROQ_MODEL_KEY)
-        assertEquals(ModelCatalog.DEFAULT_GROQ_MODEL_KEY, AppSettings().activeModelKey)
+        assertEquals("free::openai-fast", ModelCatalog.DEFAULT_FREE_MODEL_KEY)
+        assertEquals(ModelCatalog.DEFAULT_FREE_MODEL_KEY, AppSettings().activeModelKey)
+        assertTrue(ProviderRepository.defaults().any { it.id == "free" && it.type == ProviderType.FREE && it.model == "openai-fast" })
         val defaultModels = ProviderRepository.defaults().flatMap { ModelCatalog.modelsFor(it) }
-        assertEquals("GPT-OSS 20B", ModelCatalog.resolveActive(defaultModels, AppSettings().activeModelKey)?.label)
+        assertEquals("GPT-6 Luna · Free Default", ModelCatalog.resolveActive(defaultModels, AppSettings().activeModelKey)?.label)
         assertTrue(groqModels.first { it.id == "meta-llama/llama-4-scout-17b-16e-instruct" }.supportsImages)
         assertTrue(ProviderRepository.defaults().any { it.id == "groq" && it.type == ProviderType.GROQ && it.model == "openai/gpt-oss-20b" })
 
@@ -383,6 +385,9 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         )
         assertEquals(20, NeuralTtsUtils.ratePercentFromSpeed(1.2f))
         assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("SwaraNeural") })
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-US-AriaNeural") && it.second.contains("Professional") })
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-US-JennyNeural") && it.second.contains("Professional") })
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-GB-HollieNeural") })
         assertTrue(NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES.any { it.first == "cjdvj1xfq4kI74qe4wz1" })
     }
 
@@ -396,12 +401,14 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         assertEquals(TtsProviderType.FISH_AUDIO, TtsProviderType.fromStored("FISH_AUDIO"))
         assertEquals(TtsProviderType.EDGE_FREE, AppSettings().ttsProvider)
         assertEquals("hi-IN-SwaraNeural - hi-IN (Female)", AppSettings().edgeVoice)
+        assertEquals(1.0f, AppSettings().voicePitch, 0.001f)
         assertEquals("933563129e564b19a115bedd57b7406a", AppSettings().fishAudioReferenceId)
         assertEquals("s3-pro-free", AppSettings().fishAudioModel)
 
-        assertEquals(3, NeuralTtsUtils.EDGE_FEMALE_VOICES.size)
+        assertEquals(6, NeuralTtsUtils.EDGE_FEMALE_VOICES.size)
         assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.first.contains("(Female)") })
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.second.contains("Girl") || it.second.contains("Free") })
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.second.contains("Female") && it.second.contains("Free") })
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.first().second.contains("Professional"))
         assertTrue(NeuralTtsUtils.elevenLabsVoiceLabel("").contains("Nehal"))
         assertEquals("Swara", NeuralTtsUtils.edgeVoiceLabel("").substringBefore(" ·"))
         assertEquals(
@@ -460,9 +467,9 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         )
 
         assertEquals(
-            "Add your Fish Audio API key in Settings → Voice, or switch to Free Girl Voice.",
+            "Add your Fish Audio API key in Settings → Voice, or switch to Free Pro Female Voice.",
             NeuralTtsUtils.friendlyTtsError(
-                IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Girl Voice."),
+                IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Pro Female Voice."),
             ),
         )
         assertTrue(
@@ -470,8 +477,12 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
                 .contains("Fish Audio"),
         )
         assertTrue(
-            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Fish Audio returned HTTP 503. | Free Girl Voice HTTP 502"))
+            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Fish Audio returned HTTP 503. | Free Pro Female Voice HTTP 502"))
                 .contains("Voice audio nahi mila"),
+        )
+        assertTrue(
+            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Free Girl Voice returned no audio URL."))
+                .contains("Free Pro Female Voice"),
         )
     }
 

@@ -433,6 +433,50 @@ class OverlayVoicePolicyTests {
         assertEquals("default", SettingsMigrationPolicy.activeModelKey("   ", true, "default"))
         assertEquals("default", SettingsMigrationPolicy.activeModelKey(null, true, "default"))
 
+        assertEquals(
+            "free::openai-fast",
+            SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
+                stored = "groq::openai/gpt-oss-20b",
+                migrated = null,
+                legacyDefaultKey = "groq::openai/gpt-oss-20b",
+                defaultKey = "free::openai-fast",
+            ),
+        )
+        assertEquals(
+            "free::openai-fast",
+            SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
+                stored = null,
+                migrated = true,
+                legacyDefaultKey = "groq::openai/gpt-oss-20b",
+                defaultKey = "free::openai-fast",
+            ),
+        )
+        assertEquals(
+            "gemini::gemini-2.5-pro",
+            SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
+                stored = "gemini::gemini-2.5-pro",
+                migrated = null,
+                legacyDefaultKey = "groq::openai/gpt-oss-20b",
+                defaultKey = "free::openai-fast",
+            ),
+        )
+        assertEquals(
+            "custom::model",
+            SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
+                stored = "custom::model",
+                migrated = true,
+                legacyDefaultKey = "groq::openai/gpt-oss-20b",
+                defaultKey = "free::openai-fast",
+            ),
+        )
+
+        assertEquals(1.0f, SettingsMigrationPolicy.voicePitch(stored = null, migrated = null), 0.001f)
+        assertEquals(1.0f, SettingsMigrationPolicy.voicePitch(stored = 1.15f, migrated = null), 0.001f)
+        assertEquals(1.0f, SettingsMigrationPolicy.voicePitch(stored = 1.15f, migrated = false), 0.001f)
+        assertEquals(1.25f, SettingsMigrationPolicy.voicePitch(stored = 1.25f, migrated = null), 0.001f)
+        assertEquals(1.15f, SettingsMigrationPolicy.voicePitch(stored = 1.15f, migrated = true), 0.001f)
+        assertEquals(1.0f, SettingsMigrationPolicy.voicePitch(stored = null, migrated = true), 0.001f)
+
         assertTrue(SettingsMigrationPolicy.floatingPetEnabled(stored = null, migrated = null))
         assertTrue(SettingsMigrationPolicy.floatingPetEnabled(stored = false, migrated = false))
         assertTrue(SettingsMigrationPolicy.floatingPetEnabled(stored = false, migrated = null))

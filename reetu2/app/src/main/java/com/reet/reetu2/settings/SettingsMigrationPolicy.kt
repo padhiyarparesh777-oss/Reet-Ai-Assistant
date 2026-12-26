@@ -17,6 +17,35 @@ object SettingsMigrationPolicy {
         return stored?.takeIf { it.isNotBlank() } ?: defaultKey
     }
 
+    /**
+     * Switches untouched legacy Groq defaults to the new keyless free AI default,
+     * while preserving any explicit user model selection.
+     */
+    fun activeModelKeyWithFreeDefault(
+        stored: String?,
+        migrated: Boolean?,
+        legacyDefaultKey: String,
+        defaultKey: String,
+    ): String {
+        val clean = stored?.trim().orEmpty()
+        if (migrated == true) return clean.ifBlank { defaultKey }
+        return if (clean.isBlank() || clean == legacyDefaultKey) defaultKey else clean
+    }
+
+    /**
+     * The old 1.15 default made every online voice sound artificially high/pitched.
+     * Drop that untouched legacy default to neutral 1.0 while preserving explicit choices.
+     */
+    fun voicePitch(stored: Float?, migrated: Boolean?): Float {
+        val clean = stored?.coerceIn(0.6f, 1.6f)
+        if (migrated == true) return clean ?: DEFAULT_VOICE_PITCH
+        if (clean == null || kotlin.math.abs(clean - LEGACY_VOICE_PITCH) < 0.0001f) return DEFAULT_VOICE_PITCH
+        return clean
+    }
+
+    const val DEFAULT_VOICE_PITCH = 1.0f
+    const val LEGACY_VOICE_PITCH = 1.15f
+
     fun floatingPetEnabled(stored: Boolean?, migrated: Boolean?): Boolean =
         if (migrated != true) true else stored ?: true
 

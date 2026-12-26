@@ -42,7 +42,7 @@ class ReetCompanionTests {
         assertEquals(45, defaults.edgeHidePercent)
         assertTrue(defaults.snapToEdge)
         assertTrue(defaults.voiceEnabled)
-        assertEquals(1.15f, defaults.voicePitch, 0.001f)
+        assertEquals(1.0f, defaults.voicePitch, 0.001f)
         assertFalse(defaults.startOnBoot)
         assertFalse(defaults.showOnLockScreen)
         assertTrue(defaults.vibrateOnTap)
