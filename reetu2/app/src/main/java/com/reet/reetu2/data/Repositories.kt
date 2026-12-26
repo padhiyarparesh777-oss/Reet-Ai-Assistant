@@ -31,33 +31,56 @@ class ChatRepository(private val db: ReetDatabase) {
         assistantId: Long?,
         modelKey: String,
         projectId: Long? = null,
-    ): Long = db.createConversation(title, assistantId, modelKey, projectId)
+    ): Long = db.createConversation(title, assistantId, modelKey, projectId).also {
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun setProject(conversationId: Long, projectId: Long?) =
+    fun setProject(conversationId: Long, projectId: Long?) {
         db.setConversationProject(conversationId, projectId)
+        ChatSyncBus.notifyChanged()
+    }
 
     fun conversationsForProject(projectId: Long): List<Conversation> =
         db.listConversationsForProject(projectId)
 
-    fun rename(id: Long, title: String) = db.renameConversation(id, title)
+    fun rename(id: Long, title: String) {
+        db.renameConversation(id, title)
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun setPinned(id: Long, pinned: Boolean) = db.setConversationPinned(id, pinned)
+    fun setPinned(id: Long, pinned: Boolean) {
+        db.setConversationPinned(id, pinned)
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun setArchived(id: Long, archived: Boolean) = db.setConversationArchived(id, archived)
+    fun setArchived(id: Long, archived: Boolean) {
+        db.setConversationArchived(id, archived)
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun setModel(id: Long, modelKey: String) = db.setConversationModel(id, modelKey)
+    fun setModel(id: Long, modelKey: String) {
+        db.setConversationModel(id, modelKey)
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun delete(id: Long) = db.deleteConversation(id)
+    fun delete(id: Long) {
+        db.deleteConversation(id)
+        ChatSyncBus.notifyChanged()
+    }
 
     fun messages(conversationId: Long): List<Message> = db.listMessages(conversationId)
 
     fun addMessage(message: Message): Long {
         val id = db.insertMessage(message)
         db.touchConversation(message.conversationId)
+        ChatSyncBus.notifyChanged()
         return id
     }
 
-    fun updateMessageContent(id: Long, content: String) = db.updateMessageContent(id, content)
+    fun updateMessageContent(id: Long, content: String) {
+        db.updateMessageContent(id, content)
+        ChatSyncBus.notifyChanged()
+    }
 
     fun updateMessageResult(
         id: Long,
@@ -65,14 +88,25 @@ class ChatRepository(private val db: ReetDatabase) {
         modelLabel: String,
         isError: Boolean,
         actionSteps: List<ActionStep> = emptyList(),
-    ) = db.updateMessageResult(id, content, modelLabel, isError, actionSteps)
+    ) {
+        db.updateMessageResult(id, content, modelLabel, isError, actionSteps)
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun setFeedback(id: Long, feedback: Int) = db.setMessageFeedback(id, feedback)
+    fun setFeedback(id: Long, feedback: Int) {
+        db.setMessageFeedback(id, feedback)
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun deleteMessage(id: Long) = db.deleteMessage(id)
+    fun deleteMessage(id: Long) {
+        db.deleteMessage(id)
+        ChatSyncBus.notifyChanged()
+    }
 
-    fun truncateFrom(conversationId: Long, fromMessageId: Long) =
+    fun truncateFrom(conversationId: Long, fromMessageId: Long) {
         db.deleteMessagesFrom(conversationId, fromMessageId)
+        ChatSyncBus.notifyChanged()
+    }
 
     fun exportAsText(conversationId: Long): String {
         val conversation = db.getConversation(conversationId) ?: return ""

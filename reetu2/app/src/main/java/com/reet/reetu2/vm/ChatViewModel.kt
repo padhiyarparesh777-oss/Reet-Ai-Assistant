@@ -38,6 +38,8 @@ import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.data.ChatRepository
+import com.reet.reetu2.data.ChatSyncBus
+import com.reet.reetu2.data.ChatSyncPolicy
 import com.reet.reetu2.data.ReminderScheduler
 import com.reet.reetu2.agent.AgentActionCoordinator
 import com.reet.reetu2.agent.AgentActivityLog
@@ -67,6 +69,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,6 +126,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var streamingJob: Job? = null
     private var speechJob: Job? = null
     private var outcomeResetJob: Job? = null
+    private var chatSyncJob: Job? = null
     private val speechGate = SpeechRequestGate()
     private var settings: AppSettings = AppSettings()
 
@@ -206,6 +210,62 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             ReminderScheduler.missedAlerts.collect {
                 surfaceMissedRemindersIfAny()
+            }
+        }
+        viewModelScope.launch {
+            // The floating-orb service owns a separate headless ChatViewModel over
+            // the same SQLite store; refresh an already-open Chat tab when it writes.
+            ChatSyncBus.version.drop(1).collect {
+                scheduleStoreSync()
+            }
+        }
+    }
+
+    private fun scheduleStoreSync() {
+        chatSyncJob?.cancel()
+        chatSyncJob = viewModelScope.launch {
+            delay(120)
+            syncFromStoreIfIdle()
+        }
+    }
+
+    private suspend fun syncFromStoreIfIdle() {
+        val snapshot = _state.value
+        if (!ChatSyncPolicy.canAutoRefresh(snapshot.isStreaming, snapshot.requestInFlight)) return
+        refreshConversations()
+        val activeId = snapshot.activeConversationId ?: return
+        val conversation = withContext(Dispatchers.IO) {
+            app.chatRepository.conversation(activeId)
+        } ?: return
+        val messages = withContext(Dispatchers.IO) { app.chatRepository.messages(activeId) }
+        val project = conversation.projectId?.let { pid ->
+            withContext(Dispatchers.IO) { app.projectRepository.get(pid) }
+        }
+        val stepsMap = messages
+            .filter { it.actionSteps.isNotEmpty() }
+            .associate { it.id to it.actionSteps }
+        _state.update { current ->
+            if (!ChatSyncPolicy.shouldApplyActiveConversation(
+                    targetConversationId = activeId,
+                    currentConversationId = current.activeConversationId,
+                    isStreaming = current.isStreaming,
+                    requestInFlight = current.requestInFlight,
+                )
+            ) {
+                current
+            } else {
+                val lastAssistant = messages.lastOrNull { it.role == Role.ASSISTANT }
+                current.copy(
+                    activeTitle = conversation.title,
+                    activeAssistantId = conversation.assistantId,
+                    activeProjectId = project?.id,
+                    activeProjectName = project?.name.orEmpty(),
+                    messages = messages,
+                    messageActionSteps = stepsMap,
+                    currentActionSteps = lastAssistant?.actionSteps.orEmpty(),
+                    lastProviderLabel = lastAssistant?.modelLabel
+                        ?.takeIf { it.isNotBlank() } ?: current.lastProviderLabel,
+                )
             }
         }
     }

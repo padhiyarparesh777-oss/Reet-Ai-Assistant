@@ -151,7 +151,7 @@ class ReetUnitTests {
         assertEquals(ModelCatalog.DEFAULT_FREE_MODEL_KEY, AppSettings().activeModelKey)
         assertTrue(ProviderRepository.defaults().any { it.id == "free" && it.type == ProviderType.FREE && it.model == "openai-fast" })
         val defaultModels = ProviderRepository.defaults().flatMap { ModelCatalog.modelsFor(it) }
-        assertEquals("GPT-6 Luna · Free Default", ModelCatalog.resolveActive(defaultModels, AppSettings().activeModelKey)?.label)
+        assertEquals("Free AI Fast · Free Default", ModelCatalog.resolveActive(defaultModels, AppSettings().activeModelKey)?.label)
         assertTrue(groqModels.first { it.id == "meta-llama/llama-4-scout-17b-16e-instruct" }.supportsImages)
         assertTrue(ProviderRepository.defaults().any { it.id == "groq" && it.type == ProviderType.GROQ && it.model == "openai/gpt-oss-20b" })
 

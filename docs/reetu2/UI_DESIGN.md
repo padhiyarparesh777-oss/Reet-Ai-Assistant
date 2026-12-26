@@ -250,7 +250,7 @@ Single scrollable settings root with grouped cards; sub-pages open in-place (sli
 │  AI & VOICE                                │
 │  ┌──────────────────────────────────────┐  │
 │  │ AI provider       Free AI + 2 keys   │  │  → Providers page: list with status dot,
-│  │ Active model   GPT-6 Luna · Free AI   │  │    Test connection, reorder failover,
+│  │ Active model   Free AI Fast · Free AI │  │    Test connection, reorder failover,
 │  │ Failover order    Free → Groq → …    │  │    masked keys (Keystore), add provider
 │  │ Voice             Swara (Hindi+EN)   │  │  → Voice page: engine, voice, speed, autoplay
 │  │ Wake word         Off (beta)         │  │    toggle + explainer + sample "Hey Reetu"
