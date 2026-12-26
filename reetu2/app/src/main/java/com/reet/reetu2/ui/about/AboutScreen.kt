@@ -167,7 +167,7 @@ fun AboutScreen(
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
                         title = "Free Girl Voice",
-                        subtitle = "Default free Hindi + English female voice sends reply text to a third-party Hugging Face Space. No offline Android TTS fallback; ElevenLabs with your key is optional.",
+                        subtitle = "Default free Hindi + English female voice sends reply text to a third-party Hugging Face Space. Optional ElevenLabs or Fish Audio engines are online-only; no offline Android TTS fallback.",
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
@@ -268,7 +268,8 @@ fun AboutScreen(
                                 "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
                                 "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
                                 "requests go to that provider or proxy you configured. The default Free Girl voice also sends reply text to a " +
-                                "third-party Hugging Face Space; no offline Android TTS fallback is used. " +
+                                "third-party Hugging Face Space; optional ElevenLabs or Fish Audio voices send reply text to those online services. " +
+                                "No offline Android TTS fallback is used. " +
                                 "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->
                             "Built with AndroidX / Jetpack Compose (Apache 2.0), Kotlin Coroutines (Apache 2.0), " +

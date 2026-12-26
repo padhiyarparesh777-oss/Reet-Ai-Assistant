@@ -1670,12 +1670,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         try {
-            val elevenKey = withContext(Dispatchers.IO) { app.providerRepository.elevenLabsKey() }
+            val (elevenKey, fishKey) = withContext(Dispatchers.IO) {
+                app.providerRepository.elevenLabsKey() to app.providerRepository.fishAudioKey()
+            }
             if (!speechGate.isCurrent(requestToken) || !ttsPlaybackAllowed) {
                 clearPendingIfCurrent()
                 return
             }
-            val started = tts().speak(text, current, elevenKey)
+            val started = tts().speak(
+                text = text,
+                settings = current,
+                elevenLabsKey = elevenKey,
+                fishAudioKey = fishKey,
+            )
             if (!started) clearPendingIfCurrent()
         } catch (t: Throwable) {
             clearPendingIfCurrent()

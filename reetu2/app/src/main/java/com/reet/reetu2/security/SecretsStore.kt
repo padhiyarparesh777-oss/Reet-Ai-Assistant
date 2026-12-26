@@ -98,6 +98,8 @@ class SecretsStore(context: Context) {
         const val KEY_TRANSCRIPTION = "transcription_api_key"
         const val KEY_ELEVENLABS = "elevenlabs_api_key"
         const val KEY_PRESET_ELEVENLABS_HASH = "preset_elevenlabs_key_hash"
+        const val KEY_FISH_AUDIO = "fish_audio_api_key"
+        const val KEY_PRESET_FISH_AUDIO_HASH = "preset_fish_audio_key_hash"
         const val KEY_PROXY = "proxy_token"
         const val KEY_FIREBASE_API_KEY = "firebase_api_key"
         const val KEY_FIREBASE_ID_TOKEN = "firebase_id_token"

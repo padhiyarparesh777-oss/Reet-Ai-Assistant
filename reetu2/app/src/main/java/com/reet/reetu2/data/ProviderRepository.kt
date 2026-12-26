@@ -41,6 +41,11 @@ class ProviderRepository(
             hashName = SecretsStore.KEY_PRESET_ELEVENLABS_HASH,
             presetValue = BuildConfig.PRESET_ELEVENLABS_KEY,
         )
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_FISH_AUDIO,
+            hashName = SecretsStore.KEY_PRESET_FISH_AUDIO_HASH,
+            presetValue = BuildConfig.PRESET_FISH_AUDIO_KEY,
+        )
     }
 
     private fun applyPresetSecret(
@@ -96,6 +101,10 @@ class ProviderRepository(
     fun elevenLabsKey(): String = secrets.get(SecretsStore.KEY_ELEVENLABS)
 
     fun setElevenLabsKey(key: String) = secrets.put(SecretsStore.KEY_ELEVENLABS, key)
+
+    fun fishAudioKey(): String = secrets.get(SecretsStore.KEY_FISH_AUDIO)
+
+    fun setFishAudioKey(key: String) = secrets.put(SecretsStore.KEY_FISH_AUDIO, key)
 
     fun groqKey(): String = secrets.get(SecretsStore.KEY_GROQ)
 

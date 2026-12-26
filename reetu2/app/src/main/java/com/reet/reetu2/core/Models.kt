@@ -218,9 +218,13 @@ enum class TranscriptionProviderType(val label: String) {
     CUSTOM("Custom endpoint"),
 }
 
+const val FISH_AUDIO_DEFAULT_REFERENCE_ID = "933563129e564b19a115bedd57b7406a"
+const val FISH_AUDIO_DEFAULT_MODEL = "s3-pro-free"
+
 enum class TtsProviderType(val label: String) {
     EDGE_FREE("Free Girl Voice (Hindi + English)"),
-    ELEVENLABS("ElevenLabs (Cute Female Voices)");
+    ELEVENLABS("ElevenLabs (Cute Female Voices)"),
+    FISH_AUDIO("Fish Audio (S3 Pro Free)");
 
     companion object {
         /** Maps stored values safely; legacy "DEVICE" (removed Android TTS) migrates to free neural voice. */
@@ -316,6 +320,8 @@ data class AppSettings(
     val edgeVoice: String = "hi-IN-SwaraNeural - hi-IN (Female)",
     val elevenLabsVoiceId: String = "cjdvj1xfq4kI74qe4wz1",
     val elevenLabsModel: String = "eleven_multilingual_v2",
+    val fishAudioReferenceId: String = FISH_AUDIO_DEFAULT_REFERENCE_ID,
+    val fishAudioModel: String = FISH_AUDIO_DEFAULT_MODEL,
     val speakInlineVoiceReplies: Boolean = true,
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",

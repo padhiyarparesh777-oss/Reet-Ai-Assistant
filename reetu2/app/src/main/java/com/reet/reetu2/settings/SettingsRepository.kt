@@ -13,6 +13,8 @@ import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AccentColor
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
+import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_MODEL
+import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_REFERENCE_ID
 import com.reet.reetu2.core.GirlfriendPersonality
 import com.reet.reetu2.core.ImageProviderType
 import com.reet.reetu2.core.ReetAnimSpeed
@@ -119,6 +121,8 @@ class SettingsRepository(context: Context) {
         edgeVoice = this[Keys.EDGE_VOICE] ?: "hi-IN-SwaraNeural - hi-IN (Female)",
         elevenLabsVoiceId = this[Keys.ELEVENLABS_VOICE_ID] ?: "cjdvj1xfq4kI74qe4wz1",
         elevenLabsModel = this[Keys.ELEVENLABS_MODEL] ?: "eleven_multilingual_v2",
+        fishAudioReferenceId = this[Keys.FISH_AUDIO_REFERENCE_ID] ?: FISH_AUDIO_DEFAULT_REFERENCE_ID,
+        fishAudioModel = this[Keys.FISH_AUDIO_MODEL] ?: FISH_AUDIO_DEFAULT_MODEL,
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
@@ -221,6 +225,8 @@ class SettingsRepository(context: Context) {
         this[Keys.EDGE_VOICE] = settings.edgeVoice
         this[Keys.ELEVENLABS_VOICE_ID] = settings.elevenLabsVoiceId
         this[Keys.ELEVENLABS_MODEL] = settings.elevenLabsModel
+        this[Keys.FISH_AUDIO_REFERENCE_ID] = settings.fishAudioReferenceId
+        this[Keys.FISH_AUDIO_MODEL] = settings.fishAudioModel
         this[Keys.SPEAK_INLINE_VOICE] = settings.speakInlineVoiceReplies
         this[Keys.PROXY_ENABLED] = settings.proxyEnabled
         this[Keys.PROXY_URL] = settings.proxyUrl
@@ -310,6 +316,8 @@ class SettingsRepository(context: Context) {
         val EDGE_VOICE = stringPreferencesKey("edge_voice")
         val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
         val ELEVENLABS_MODEL = stringPreferencesKey("elevenlabs_model")
+        val FISH_AUDIO_REFERENCE_ID = stringPreferencesKey("fish_audio_reference_id")
+        val FISH_AUDIO_MODEL = stringPreferencesKey("fish_audio_model")
         val SPEAK_INLINE_VOICE = booleanPreferencesKey("speak_inline_voice")
         val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
         val PROXY_URL = stringPreferencesKey("proxy_url")

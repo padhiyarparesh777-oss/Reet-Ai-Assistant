@@ -81,6 +81,7 @@ fun VoiceSettingsScreen(
     var speaking by remember { mutableStateOf(false) }
     var transcriptionKey by remember { mutableStateOf("") }
     var elevenLabsKey by remember { mutableStateOf("") }
+    var fishAudioKey by remember { mutableStateOf("") }
     var wakeWordInput by remember { mutableStateOf(settings.customWakeWord) }
     LaunchedEffect(settings.customWakeWord) {
         if (wakeWordInput != settings.customWakeWord) {
@@ -93,6 +94,9 @@ fun VoiceSettingsScreen(
     }
     val elevenLabsMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
         value = viewModel.elevenLabsKeyMasked()
+    }
+    val fishAudioMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.fishAudioKeyMasked()
     }
 
     DisposableEffect(Unit) {
@@ -236,6 +240,81 @@ fun VoiceSettingsScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (settings.ttsProvider == TtsProviderType.FISH_AUDIO) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = settings.fishAudioReferenceId,
+                                onValueChange = { value -> onUpdate { it.copy(fishAudioReferenceId = value) } },
+                                label = { Text("Voice reference ID") },
+                                placeholder = { Text("933563129e564b19a115bedd57b7406a") },
+                                singleLine = true,
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.fishAudioModel,
+                                onValueChange = { value -> onUpdate { it.copy(fishAudioModel = value) } },
+                                label = { Text("Model id (header)") },
+                                placeholder = { Text("s3-pro-free") },
+                                singleLine = true,
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = fishAudioKey,
+                                onValueChange = { fishAudioKey = it },
+                                label = { Text("Fish Audio API key") },
+                                placeholder = {
+                                    Text(savedKeyPlaceholder(fishAudioMasked, "Paste Fish Audio API key"))
+                                },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        if (fishAudioKey.isNotBlank()) {
+                                            viewModel.setFishAudioKey(fishAudioKey)
+                                            fishAudioKey = ""
+                                            viewModel.notify("Fish Audio key saved.")
+                                        } else {
+                                            viewModel.notify("Enter your Fish Audio API key first.")
+                                        }
+                                    },
+                                ) { Text("Save Fish Audio key", color = ReetuColors.accent) }
+                                if (fishAudioMasked?.isNotBlank() == true) StatusPill("Key saved", tone = StatusTone.SUCCESS)
+                            }
+                            if (fishAudioMasked?.isNotBlank() == true) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { viewModel.clearFishAudioKey() }) {
+                                        Text("Clear saved key", color = ReetuColors.danger)
+                                    }
+                                    Text(
+                                        text = "A built-in preset Fish Audio key may still work if present.",
+                                        style = type.meta,
+                                        color = ReetuColors.textMuted,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Privacy note: Fish Audio sends reply text over the internet to api.fish.audio (S3 Pro Free by default). A built-in preset key may be used if present; voice speed is applied during playback.",
+                                style = type.meta,
+                                color = ReetuColors.textSecondary,
+                            )
                         }
                     }
 

@@ -20,10 +20,12 @@ import java.io.File
  * Online neural female voice playback for Reetu2.0:
  * - Free Girl Voice (Hindi + English female via Edge neural TTS, no key required)
  * - ElevenLabs Multilingual v2 female voices (preset or user key)
+ * - Fish Audio S3 Pro Free / selected reference voice (preset or user key)
  *
- * Android's built-in TextToSpeech engine is intentionally never used. If the free
- * voice service fails and an ElevenLabs key is available, Reetu retries once with
- * ElevenLabs before reporting an honest error.
+ * Android's built-in TextToSpeech engine is intentionally never used. If the selected
+ * online voice fails, Reetu retries with the fallback chain (Fish Audio → Free Girl
+ * Voice → ElevenLabs when a key is available; Free Girl Voice → ElevenLabs) before
+ * reporting an honest error.
  *
  * `onSpeakingChanged(true)` is only emitted once audio playback actually starts,
  * never while remote synthesis is still in flight.
@@ -48,7 +50,12 @@ class TtsPlayer(context: Context) {
     var onError: ((String) -> Unit)? = null
 
     /** Returns true when background synthesis actually started for [text]. */
-    fun speak(text: String, settings: AppSettings, elevenLabsKey: String = ""): Boolean {
+    fun speak(
+        text: String,
+        settings: AppSettings,
+        elevenLabsKey: String = "",
+        fishAudioKey: String = "",
+    ): Boolean {
         if (released) return false
         if (!settings.voiceEnabled) {
             pauseOrStop()
@@ -62,19 +69,19 @@ class TtsPlayer(context: Context) {
         val token = ++synthesisToken
         synthesisJob = scope.launch {
             val result = runCatching {
-                synthesizeWithFallback(clean, settings, elevenLabsKey)
+                synthesizeWithFallback(clean, settings, elevenLabsKey, fishAudioKey)
             }
             if (token != synthesisToken) return@launch
             result.fold(
-                onSuccess = { mp3File ->
+                onSuccess = { speech ->
                     if (token != synthesisToken) {
-                        runCatching { mp3File.delete() }
+                        runCatching { speech.file.delete() }
                         return@launch
                     }
                     playMp3File(
-                        file = mp3File,
+                        file = speech.file,
                         // EDGE_FREE already encodes voiceSpeed server-side via ratePercent.
-                        speed = if (settings.ttsProvider == TtsProviderType.EDGE_FREE) 1.0f else settings.voiceSpeed,
+                        speed = if (speech.provider == TtsProviderType.EDGE_FREE) 1.0f else settings.voiceSpeed,
                         pitch = settings.voicePitch,
                     )
                 },
@@ -83,7 +90,7 @@ class TtsPlayer(context: Context) {
                     if (error is CancellationException) return@fold
                     OrbAudioBus.clearSpeaking()
                     onSpeakingChanged?.invoke(false)
-                    onError?.invoke(friendlySynthesisError(error))
+                    onError?.invoke(NeuralTtsUtils.friendlyTtsError(error))
                 },
             )
         }
@@ -101,36 +108,46 @@ class TtsPlayer(context: Context) {
         scope.cancel()
     }
 
+    private data class SynthesizedSpeech(
+        val file: File,
+        val provider: TtsProviderType,
+    )
+
     private suspend fun synthesizeWithFallback(
         text: String,
         settings: AppSettings,
         elevenLabsKey: String,
-    ): File {
-        return try {
-            NeuralTtsClient.synthesizeToMp3File(appContext.cacheDir, text, settings, elevenLabsKey)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (primary: Exception) {
-            if (settings.ttsProvider == TtsProviderType.EDGE_FREE && elevenLabsKey.isNotBlank()) {
-                try {
-                    NeuralTtsClient.synthesizeToMp3File(
-                        cacheDir = appContext.cacheDir,
-                        text = text,
-                        settings = settings.copy(ttsProvider = TtsProviderType.ELEVENLABS),
-                        elevenLabsKey = elevenLabsKey,
-                    )
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (fallback: Exception) {
-                    throw IllegalStateException(
-                        "${primary.message.orEmpty()} | ${fallback.message.orEmpty()}",
-                        fallback,
-                    )
-                }
-            } else {
-                throw primary
+        fishAudioKey: String,
+    ): SynthesizedSpeech {
+        val primary = settings.ttsProvider
+        if (primary == TtsProviderType.FISH_AUDIO && fishAudioKey.isBlank()) {
+            throw IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Girl Voice.")
+        }
+        val providers = listOf(primary) + NeuralTtsUtils.fallbackProviders(
+            primary = primary,
+            hasElevenLabsKey = elevenLabsKey.isNotBlank(),
+        )
+        var combinedErrors = ""
+        var lastError: Exception? = null
+        for (provider in providers) {
+            try {
+                val file = NeuralTtsClient.synthesizeToMp3File(
+                    cacheDir = appContext.cacheDir,
+                    text = text,
+                    settings = settings.copy(ttsProvider = provider),
+                    elevenLabsKey = elevenLabsKey,
+                    fishAudioKey = fishAudioKey,
+                )
+                return SynthesizedSpeech(file = file, provider = provider)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (error: Exception) {
+                lastError = error
+                val message = error.message.orEmpty().trim()
+                combinedErrors = if (combinedErrors.isBlank()) message else "$combinedErrors | $message"
             }
         }
+        throw IllegalStateException(combinedErrors.ifBlank { "Voice synthesis failed." }, lastError)
     }
 
     private fun stopPlaybackOnly() {
@@ -274,17 +291,4 @@ class TtsPlayer(context: Context) {
         }
     }
 
-    private fun friendlySynthesisError(error: Throwable): String {
-        val raw = error.message?.trim().orEmpty()
-        return when {
-            raw.startsWith("Add your ElevenLabs") -> raw
-            raw.contains("ElevenLabs", ignoreCase = true) && !raw.contains("Free Girl Voice", ignoreCase = true) -> raw
-            raw.contains("Free Girl Voice", ignoreCase = true) ||
-                raw.contains("Audio download", ignoreCase = true) ||
-                raw.contains("Empty MP3", ignoreCase = true) ||
-                raw.contains("Free Neural", ignoreCase = true) ->
-                "Free Girl Voice abhi online nahi hai — internet check karo ya Settings → Voice me ElevenLabs voice chuno."
-            else -> "Voice audio nahi mila — internet check karo ya Settings → Voice me doosri female voice chuno."
-        }
-    }
 }

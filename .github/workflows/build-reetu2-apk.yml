@@ -55,6 +55,7 @@ jobs:
           REET_VERSION_NAME: 2.0.${{ github.run_number }}
           REET_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY }}
           REET_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY }}
+          REET_PRESET_FISH_AUDIO_KEY: ${{ secrets.REET_PRESET_FISH_AUDIO_KEY }}
         run: |
           cd reetu2
           if [ -d backend ] && ls backend/test_*.py >/dev/null 2>&1; then
@@ -76,8 +77,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAS_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY != '' }}
           HAS_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY != '' }}
+          HAS_PRESET_FISH_AUDIO_KEY: ${{ secrets.REET_PRESET_FISH_AUDIO_KEY != '' }}
         run: |
-          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_PRESET_ELEVENLABS_KEY" = "true" ]; then
+          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_PRESET_ELEVENLABS_KEY" = "true" ] || [ "$HAS_PRESET_FISH_AUDIO_KEY" = "true" ]; then
             echo "Skipping public GitHub Release upload because private preset API key(s) are baked into the APK. Use the private Workflow Artifact (Reetu2-APK) instead."
             exit 0
           fi

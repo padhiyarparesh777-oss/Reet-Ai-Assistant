@@ -422,6 +422,33 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setFishAudioKey(key: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { app.providerRepository.setFishAudioKey(key.trim()) }
+            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
+        }
+    }
+
+    fun clearFishAudioKey() {
+        viewModelScope.launch {
+            val hasKey = withContext(Dispatchers.IO) {
+                app.providerRepository.setFishAudioKey("")
+                app.providerRepository.all()
+                app.providerRepository.fishAudioKey().isNotBlank()
+            }
+            _state.update {
+                it.copy(
+                    secretsVersion = it.secretsVersion + 1,
+                    message = if (hasKey) {
+                        "Saved Fish Audio key cleared. Built-in preset Fish Audio key may still be used."
+                    } else {
+                        "Saved Fish Audio key cleared."
+                    },
+                )
+            }
+        }
+    }
+
     fun setProxyToken(token: String) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { app.providerRepository.setProxyToken(token.trim()) }
@@ -443,6 +470,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     suspend fun transcriptionKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.transcriptionKey()) }
     suspend fun groqKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.groqKey()) }
     suspend fun elevenLabsKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.elevenLabsKey()) }
+    suspend fun fishAudioKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.fishAudioKey()) }
     suspend fun proxyTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.proxyToken()) }
 
     fun savePresetKeys(
@@ -500,8 +528,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun testVoice(tts: com.reet.reetu2.voice.TtsPlayer, sampleText: String) {
         viewModelScope.launch {
-            val elevenLabsKey = withContext(Dispatchers.IO) { app.providerRepository.elevenLabsKey() }
-            tts.speak(sampleText, _state.value.settings, elevenLabsKey)
+            val (elevenLabsKey, fishAudioKey) = withContext(Dispatchers.IO) {
+                app.providerRepository.ensureDefaults()
+                app.providerRepository.elevenLabsKey() to app.providerRepository.fishAudioKey()
+            }
+            tts.speak(
+                text = sampleText,
+                settings = _state.value.settings,
+                elevenLabsKey = elevenLabsKey,
+                fishAudioKey = fishAudioKey,
+            )
         }
     }
     suspend fun providerKeyMasked(config: ProviderConfig): String =

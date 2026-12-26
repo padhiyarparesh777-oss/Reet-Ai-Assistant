@@ -393,8 +393,11 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored(null))
         assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored("garbage"))
         assertEquals(TtsProviderType.ELEVENLABS, TtsProviderType.fromStored("ELEVENLABS"))
+        assertEquals(TtsProviderType.FISH_AUDIO, TtsProviderType.fromStored("FISH_AUDIO"))
         assertEquals(TtsProviderType.EDGE_FREE, AppSettings().ttsProvider)
         assertEquals("hi-IN-SwaraNeural - hi-IN (Female)", AppSettings().edgeVoice)
+        assertEquals("933563129e564b19a115bedd57b7406a", AppSettings().fishAudioReferenceId)
+        assertEquals("s3-pro-free", AppSettings().fishAudioModel)
 
         assertEquals(3, NeuralTtsUtils.EDGE_FEMALE_VOICES.size)
         assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.first.contains("(Female)") })
@@ -404,6 +407,71 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         assertEquals(
             "custom-voice-id",
             NeuralTtsUtils.elevenLabsVoiceLabel("custom-voice-id"),
+        )
+    }
+
+    @Test
+    fun fishAudioRequestAndFallbackHelpersAreHonest() {
+        assertEquals("https://api.fish.audio/v1/tts", NeuralTtsUtils.FISH_AUDIO_ENDPOINT)
+        assertEquals("s3-pro-free", NeuralTtsUtils.fishAudioModelOrDefault("  "))
+        assertEquals("custom-model", NeuralTtsUtils.fishAudioModelOrDefault(" custom-model "))
+        assertEquals("933563129e564b19a115bedd57b7406a", NeuralTtsUtils.fishAudioReferenceOrDefault(""))
+        assertEquals("ref-123", NeuralTtsUtils.fishAudioReferenceOrDefault(" ref-123 "))
+
+        assertEquals(
+            "{\"text\":\"Namaste \\\"Reetu\\\"\\nline\",\"reference_id\":\"ref-123\",\"format\":\"mp3\"}",
+            NeuralTtsUtils.fishAudioPayload("Namaste \"Reetu\"\nline", "ref-123"),
+        )
+        assertTrue(
+            NeuralTtsUtils.fishAudioPayload("hi", "").contains("\"reference_id\":\"933563129e564b19a115bedd57b7406a\""),
+        )
+
+        val headers = NeuralTtsUtils.fishAudioHeaders(" fish_key_test ", "")
+        assertEquals("Bearer fish_key_test", headers["Authorization"])
+        assertEquals("application/json", headers["Content-Type"])
+        assertEquals("audio/mpeg", headers["Accept"])
+        assertEquals("s3-pro-free", headers["model"])
+        assertEquals("fish-s2", NeuralTtsUtils.fishAudioHeaders("k", "fish-s2")["model"])
+
+        assertTrue(NeuralTtsUtils.looksLikeMp3("audio/mpeg", "ID3audio".toByteArray()))
+        assertTrue(NeuralTtsUtils.looksLikeMp3(null, byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte())))
+        assertFalse(NeuralTtsUtils.looksLikeMp3("application/json", "{\"message\":\"bad\"}".toByteArray()))
+        assertFalse(NeuralTtsUtils.looksLikeMp3(null, ByteArray(0)))
+
+        assertEquals(
+            emptyList<TtsProviderType>(),
+            NeuralTtsUtils.fallbackProviders(TtsProviderType.ELEVENLABS, hasElevenLabsKey = true),
+        )
+        assertEquals(
+            listOf(TtsProviderType.ELEVENLABS),
+            NeuralTtsUtils.fallbackProviders(TtsProviderType.EDGE_FREE, hasElevenLabsKey = true),
+        )
+        assertEquals(
+            emptyList<TtsProviderType>(),
+            NeuralTtsUtils.fallbackProviders(TtsProviderType.EDGE_FREE, hasElevenLabsKey = false),
+        )
+        assertEquals(
+            listOf(TtsProviderType.EDGE_FREE, TtsProviderType.ELEVENLABS),
+            NeuralTtsUtils.fallbackProviders(TtsProviderType.FISH_AUDIO, hasElevenLabsKey = true),
+        )
+        assertEquals(
+            listOf(TtsProviderType.EDGE_FREE),
+            NeuralTtsUtils.fallbackProviders(TtsProviderType.FISH_AUDIO, hasElevenLabsKey = false),
+        )
+
+        assertEquals(
+            "Add your Fish Audio API key in Settings → Voice, or switch to Free Girl Voice.",
+            NeuralTtsUtils.friendlyTtsError(
+                IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Girl Voice."),
+            ),
+        )
+        assertTrue(
+            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Fish Audio returned HTTP 503."))
+                .contains("Fish Audio"),
+        )
+        assertTrue(
+            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Fish Audio returned HTTP 503. | Free Girl Voice HTTP 502"))
+                .contains("Voice audio nahi mila"),
         )
     }
 

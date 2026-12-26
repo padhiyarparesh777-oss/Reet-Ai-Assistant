@@ -34,6 +34,7 @@ android {
         // Empty in public CI builds unless explicitly supplied in a private/local environment.
         buildConfigField("String", "PRESET_GROQ_KEY", gradleEscape(System.getenv("REET_PRESET_GROQ_KEY").orEmpty()))
         buildConfigField("String", "PRESET_ELEVENLABS_KEY", gradleEscape(System.getenv("REET_PRESET_ELEVENLABS_KEY").orEmpty()))
+        buildConfigField("String", "PRESET_FISH_AUDIO_KEY", gradleEscape(System.getenv("REET_PRESET_FISH_AUDIO_KEY").orEmpty()))
     }
 
     signingConfigs {

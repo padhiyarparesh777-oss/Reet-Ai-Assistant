@@ -2,6 +2,8 @@ package com.reet.reetu2.voice
 
 import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_MODEL
+import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_REFERENCE_ID
 import com.reet.reetu2.core.TtsProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -16,8 +18,8 @@ import java.net.URL
 import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin helpers for ElevenLabs & Free Girl Voice (Edge neural) Hindi+English
- * TTS synthesis, kept free of Android framework calls for fast JVM unit testing.
+ * Pure-Kotlin helpers for ElevenLabs, Fish Audio & Free Girl Voice (Edge neural)
+ * Hindi+English TTS synthesis, kept free of Android framework calls for fast JVM unit testing.
  */
 object NeuralTtsUtils {
 
@@ -69,9 +71,104 @@ object NeuralTtsUtils {
         val urlRegex = Regex(""""url"\s*:\s*"(https://[^"]+\.(?:mp3|wav))"""")
         return urlRegex.find(sseBody)?.groupValues?.getOrNull(1)
     }
+
+    const val FISH_AUDIO_ENDPOINT = "https://api.fish.audio/v1/tts"
+
+    fun fishAudioModelOrDefault(model: String): String =
+        model.trim().ifBlank { FISH_AUDIO_DEFAULT_MODEL }
+
+    fun fishAudioReferenceOrDefault(referenceId: String): String =
+        referenceId.trim().ifBlank { FISH_AUDIO_DEFAULT_REFERENCE_ID }
+
+    fun fishAudioPayload(text: String, referenceId: String): String =
+        "{\"text\":${jsonString(text)},\"reference_id\":${jsonString(fishAudioReferenceOrDefault(referenceId))},\"format\":\"mp3\"}"
+
+    fun fishAudioHeaders(apiKey: String, modelId: String): Map<String, String> = linkedMapOf(
+        "Authorization" to "Bearer ${apiKey.trim()}",
+        "Content-Type" to "application/json",
+        "Accept" to "audio/mpeg",
+        "model" to fishAudioModelOrDefault(modelId),
+    )
+
+    fun looksLikeMp3(contentType: String?, bytes: ByteArray): Boolean {
+        if (bytes.size >= 3 &&
+            bytes[0] == 'I'.code.toByte() &&
+            bytes[1] == 'D'.code.toByte() &&
+            bytes[2] == '3'.code.toByte()
+        ) return true
+        if (bytes.size >= 2 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xE0) == 0xE0
+        ) return true
+        if (bytes.isEmpty()) return false
+        val first = bytes[0].toInt().toChar()
+        if (first == '{' || first == '[' || first == '<') return false
+        return contentType?.trim()?.startsWith("audio/", ignoreCase = true) == true
+    }
+
+    /**
+     * Providers to retry after [primary] fails. Free Girl Voice stays the shared
+     * free fallback; ElevenLabs is used only when a key is available.
+     */
+    fun fallbackProviders(
+        primary: TtsProviderType,
+        hasElevenLabsKey: Boolean,
+    ): List<TtsProviderType> = when (primary) {
+        TtsProviderType.EDGE_FREE ->
+            if (hasElevenLabsKey) listOf(TtsProviderType.ELEVENLABS) else emptyList()
+        TtsProviderType.ELEVENLABS -> emptyList()
+        TtsProviderType.FISH_AUDIO -> buildList {
+            add(TtsProviderType.EDGE_FREE)
+            if (hasElevenLabsKey) add(TtsProviderType.ELEVENLABS)
+        }
+    }
+
+    fun friendlyTtsError(error: Throwable): String {
+        val raw = error.message?.trim().orEmpty()
+        val mentionsFish = raw.contains("Fish Audio", ignoreCase = true)
+        val mentionsEleven = raw.contains("ElevenLabs", ignoreCase = true)
+        val mentionsEdge = raw.contains("Free Girl Voice", ignoreCase = true) ||
+            raw.contains("Audio download", ignoreCase = true) ||
+            raw.contains("Empty MP3", ignoreCase = true) ||
+            raw.contains("Free Neural", ignoreCase = true)
+        return when {
+            raw.startsWith("Add your ElevenLabs") -> raw
+            raw.startsWith("Add your Fish Audio") -> raw
+            mentionsFish && (mentionsEdge || mentionsEleven) ->
+                "Voice audio nahi mila — internet check karo ya Settings → Voice me doosri female voice chuno."
+            mentionsFish ->
+                "Fish Audio voice abhi online nahi hai — internet check karo ya Settings → Voice me Free Girl Voice chuno."
+            mentionsEleven && !mentionsEdge -> raw
+            mentionsEdge ->
+                "Free Girl Voice abhi online nahi hai — internet check karo ya Settings → Voice me ElevenLabs voice chuno."
+            else -> "Voice audio nahi mila — internet check karo ya Settings → Voice me doosri female voice chuno."
+        }
+    }
+
+    private fun jsonString(value: String): String = buildString(value.length + 16) {
+        append('"')
+        for (ch in value) {
+            when (ch) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> {
+                    if (ch.code < 0x20) {
+                        append("\\u")
+                        append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+        }
+        append('"')
+    }
 }
 
-/** Downloads real female Hindi+English MP3 speech audio from ElevenLabs or Free Girl Voice (Edge neural TTS). */
+/** Downloads real female Hindi+English MP3 speech audio from ElevenLabs, Fish Audio or Free Girl Voice (Edge neural TTS). */
 internal object NeuralTtsClient {
 
     private const val EDGE_GRADIO_ENDPOINT = "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/call/tts_interface"
@@ -81,7 +178,8 @@ internal object NeuralTtsClient {
         cacheDir: File,
         text: String,
         settings: AppSettings,
-        elevenLabsKey: String,
+        elevenLabsKey: String = "",
+        fishAudioKey: String = "",
     ): File = when (settings.ttsProvider) {
         TtsProviderType.ELEVENLABS -> synthesizeElevenLabs(
             cacheDir = cacheDir,
@@ -95,6 +193,13 @@ internal object NeuralTtsClient {
             text = text,
             voice = settings.edgeVoice.ifBlank { NeuralTtsUtils.EDGE_FEMALE_VOICES.first().first },
             ratePercent = NeuralTtsUtils.ratePercentFromSpeed(settings.voiceSpeed),
+        )
+        TtsProviderType.FISH_AUDIO -> synthesizeFishAudio(
+            cacheDir = cacheDir,
+            text = text,
+            referenceId = NeuralTtsUtils.fishAudioReferenceOrDefault(settings.fishAudioReferenceId),
+            modelId = NeuralTtsUtils.fishAudioModelOrDefault(settings.fishAudioModel),
+            apiKey = fishAudioKey,
         )
     }
 
@@ -231,6 +336,83 @@ internal object NeuralTtsClient {
             cancelDl?.dispose()
             dlConn.disconnect()
         }
+    }
+
+    private suspend fun synthesizeFishAudio(
+        cacheDir: File,
+        text: String,
+        referenceId: String,
+        modelId: String,
+        apiKey: String,
+    ): File = withContext(Dispatchers.IO) {
+        val key = apiKey.trim()
+        require(key.isNotEmpty()) {
+            "Add your Fish Audio API key in Settings → Voice, or switch to Free Girl Voice."
+        }
+        val body = NeuralTtsUtils.fishAudioPayload(text, referenceId)
+        val headers = NeuralTtsUtils.fishAudioHeaders(key, modelId)
+        val conn = (URL(NeuralTtsUtils.FISH_AUDIO_ENDPOINT).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 40_000
+            doOutput = true
+            headers.forEach { (name, value) -> setRequestProperty(name, value) }
+            setRequestProperty("User-Agent", "Reetu2.0/2.0")
+        }
+        val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { conn.disconnect() } }
+        try {
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val detail = fishApiError(err).ifBlank { "Request failed." }
+                throw IllegalStateException("Fish Audio returned HTTP $code. $detail")
+            }
+            val contentType = conn.contentType
+            val audioBytes = conn.inputStream.use { it.readBytes() }
+            if (audioBytes.size <= 128) {
+                val textBody = String(audioBytes, Charsets.UTF_8)
+                val detail = if (textBody.trimStart().startsWith("{")) fishApiError(textBody) else ""
+                throw IllegalStateException(
+                    if (detail.isNotBlank()) {
+                        "Fish Audio returned error: $detail"
+                    } else {
+                        "Fish Audio returned empty audio."
+                    },
+                )
+            }
+            if (!NeuralTtsUtils.looksLikeMp3(contentType, audioBytes)) {
+                val detail = fishApiError(String(audioBytes, Charsets.UTF_8))
+                val fallbackDetail = if (detail.isNotBlank()) {
+                    detail
+                } else {
+                    val type = contentType.orEmpty().ifBlank { "unknown" }
+                    "Unexpected content type $type."
+                }
+                throw IllegalStateException("Fish Audio returned non-audio response. $fallbackDetail")
+            }
+            writeTempMp3(cacheDir, audioBytes)
+        } catch (c: CancellationException) {
+            throw c
+        } finally {
+            cancelHook?.dispose()
+            conn.disconnect()
+        }
+    }
+
+    private fun fishApiError(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching {
+            val obj = JSONObject(trimmed)
+            listOf("message", "error", "detail", "msg")
+                .asSequence()
+                .map { it to obj.optString(it).trim() }
+                .firstOrNull { (_, value) -> value.isNotEmpty() && value != "null" }
+                ?.second
+                .orEmpty()
+        }.getOrDefault("")
+        return parsed.ifBlank { trimmed.take(180) }
     }
 
     private fun writeTempMp3(cacheDir: File, bytes: ByteArray): File {
