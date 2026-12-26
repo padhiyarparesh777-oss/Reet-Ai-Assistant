@@ -3017,11 +3017,18 @@ class ReetFloatingPetService : Service() {
                     mainHandler.removeCallbacks(longPressRunnable)
                     mainHandler.postDelayed(longPressRunnable, longPressTimeout)
                     charContainer.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                    stickerView?.setTouchInteraction(true, 0f, 0f)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
+                    val touchUnit = (characterSizePx() * 0.35f).coerceAtLeast(1f)
+                    stickerView?.setTouchInteraction(
+                        pressed = true,
+                        dragX = (dx / touchUnit).coerceIn(-1f, 1f),
+                        dragY = (dy / touchUnit).coerceIn(-1f, 1f),
+                    )
                     if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         moved = true
                         isDraggingCharacter = true
@@ -3050,6 +3057,7 @@ class ReetFloatingPetService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPressRunnable)
                     isDraggingCharacter = false
+                    stickerView?.setTouchInteraction(false, 0f, 0f)
                     charContainer.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
                     val bounds = currentScreenBounds(wm)
                     val curSize = characterSizePx()
