@@ -112,8 +112,15 @@ class AnthropicProvider(
         result.toFailureOrNull("Could not reach Anthropic", "Anthropic stream failed")?.let { return it }
         val text = builder.toString()
         val toolCalls = toolBlocks.values.mapNotNull { it.toCallOrNull() }
+        val malformedToolCall = toolBlocks.values.any { it.malformedArgs }
         if (text.isBlank() && toolCalls.isEmpty()) {
-            return ProviderReply.Failure("Anthropic returned an empty response.")
+            return ProviderReply.Failure(
+                if (malformedToolCall) {
+                    "Anthropic returned a malformed tool call."
+                } else {
+                    "Anthropic returned an empty response."
+                },
+            )
         }
 
         val promptChars = request.systemPrompt.length + request.turns.sumOf { it.text.length }
@@ -127,26 +134,24 @@ class AnthropicProvider(
         )
     }
 
-    private class MutableToolUse(
+    internal class MutableToolUse(
         val id: String,
         val name: String,
         val inputJson: StringBuilder = StringBuilder(),
     ) {
+        var malformedArgs: Boolean = false
+            private set
+
         fun toCallOrNull(): PhoneActionCall? {
             val cleanName = name.trim()
             if (cleanName.isEmpty()) return null
-            val argsMap = linkedMapOf<String, String>()
             val raw = inputJson.toString().trim()
-            if (raw.isNotEmpty()) {
-                runCatching {
-                    val obj = JSONObject(raw)
-                    val keys = obj.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        if (!obj.isNull(key)) {
-                            argsMap[key] = obj.opt(key)?.toString().orEmpty()
-                        }
-                    }
+            val argsMap = if (raw.isEmpty()) {
+                emptyMap()
+            } else {
+                PhoneActionProtocol.parseToolArgsObject(raw) ?: run {
+                    malformedArgs = true
+                    return null
                 }
             }
             return PhoneActionCall(tool = cleanName, args = argsMap, id = id)

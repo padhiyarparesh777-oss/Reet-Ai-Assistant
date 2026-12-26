@@ -165,10 +165,12 @@ class ReetAccessibilityService : AccessibilityService() {
         fun launchActivity(intent: Intent): Boolean {
             val svc = instance ?: return false
             val launchIntent = Intent(intent).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
-            svc.startActivity(launchIntent)
-            return true
+            return runCatching {
+                svc.startActivity(launchIntent)
+                true
+            }.getOrDefault(false)
         }
 
         fun labelForNodeIndex(index: Int): String? =

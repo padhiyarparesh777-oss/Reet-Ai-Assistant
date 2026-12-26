@@ -2,7 +2,9 @@ package com.reet.reetu2.phone
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
@@ -21,6 +23,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
@@ -43,6 +46,7 @@ import com.reet.reetu2.data.ReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -150,16 +154,26 @@ object PhoneControlManager {
     private val APP_PACKAGES = mapOf(
         "instagram" to "com.instagram.android",
         "whatsapp" to "com.whatsapp",
+        "whatsapp business" to "com.whatsapp.w4b",
         "youtube" to "com.google.android.youtube",
         "youtube music" to "com.google.android.apps.youtube.music",
         "chrome" to "com.android.chrome",
+        "google chrome" to "com.android.chrome",
         "spotify" to "com.spotify.music",
         "gmail" to "com.google.android.gm",
         "maps" to "com.google.android.apps.maps",
+        "google maps" to "com.google.android.apps.maps",
         "gboard" to "com.google.android.inputmethod.latin",
         "play store" to "com.android.vending",
         "telegram" to "org.telegram.messenger",
     )
+
+    @Volatile
+    private var cachedLauncherPackages: List<Pair<String, String>> = emptyList()
+
+    @Volatile
+    private var cachedLauncherAtMs: Long = 0L
+    private const val LAUNCHER_CACHE_TTL_MS = 60_000L
 
     private val DIRECT_PHONE_REGEX = Regex("""^\+?[0-9*#]{5,16}$""")
     private val URL_SCHEME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:""")
@@ -582,9 +596,13 @@ object PhoneControlManager {
         appName: String,
         isFollowUpStep: Boolean,
     ): ToolOutcome {
-        val rawKey = appName.trim().lowercase(Locale.ROOT)
+        val rawTrim = appName.trim()
+        val rawKey = rawTrim.lowercase(Locale.ROOT)
         if (rawKey.isEmpty()) return ToolOutcome(false, "Kaunsa app kholna hai, naam batao.")
-        val key = APP_ALIASES.entries.firstOrNull { rawKey == it.key || rawKey.contains(it.key) }?.value ?: rawKey
+        val cleanedSection = rawTrim.replace(Regex("""\s+(?:section|tab|page|option|menu)$""", RegexOption.IGNORE_CASE), "").trim()
+        val key = APP_ALIASES.entries.firstOrNull { rawKey == it.key }?.value
+            ?: APP_ALIASES.entries.firstOrNull { rawKey.contains(it.key) }?.value
+            ?: rawKey
         return when {
             key == "settings" || key.contains("phone setting") -> {
                 startSafeActivity(context, Intent(Settings.ACTION_SETTINGS), isFollowUpStep)
@@ -596,19 +614,39 @@ object PhoneControlManager {
             }
             else -> {
                 val (label, targetPkg, launch) = withContext(Dispatchers.IO) {
+                    val directPkg = APP_PACKAGES[key]
+                    if (directPkg != null) {
+                        val fastLaunch = context.packageManager.getLaunchIntentForPackage(directPkg)
+                        if (fastLaunch != null) {
+                            return@withContext Triple(
+                                rawTrim.replaceFirstChar { it.uppercase() },
+                                directPkg,
+                                fastLaunch,
+                            )
+                        }
+                    }
                     val (resolvedLabel, pkg) = resolvePackageForName(context, key)
                     val launchIntent = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }
                     Triple(resolvedLabel, pkg, launchIntent)
                 }
-                if (targetPkg != null) {
-                    if (launch != null) {
-                        startSafeActivity(context, launch, isFollowUpStep)
-                        ToolOutcome(true, "${label.ifBlank { appName }} khol diya.")
-                    } else {
-                        ToolOutcome(false, "'$appName' directly launch nahi ho sakta.")
-                    }
+                if (targetPkg != null && launch != null) {
+                    startSafeActivity(context, launch, isFollowUpStep)
+                    ToolOutcome(true, "${label.ifBlank { rawTrim }} khol diya.")
                 } else {
-                    ToolOutcome(false, "'$appName' phone me installed nahi mila.")
+                    // Fallback: if the spoken target refers to an in-app tab/section (e.g. "Reels section"),
+                    // try semantic Accessibility resolution on the current foreground app before failing.
+                    val uiTarget = cleanedSection.ifBlank { rawTrim }
+                    if (ReetAccessibilityService.isEnabled()) {
+                        val touched = ReetAccessibilityService.clickByText(uiTarget)
+                        if (touched.startsWith("Touched")) {
+                            return ToolOutcome(true, "$uiTarget khol diya.")
+                        }
+                    }
+                    if (targetPkg != null) {
+                        ToolOutcome(false, "'$rawTrim' directly launch nahi ho sakta.")
+                    } else {
+                        ToolOutcome(false, "'$rawTrim' phone me installed nahi mila.")
+                    }
                 }
             }
         }
@@ -705,7 +743,9 @@ object PhoneControlManager {
         val clean = query.trim()
         if (clean.isEmpty()) return ToolOutcome(false, "YouTube pe kya play karna hai, naam batao.")
 
-        val videoId = withContext(Dispatchers.IO) { fetchTopYouTubeVideoId(clean) }
+        val videoId = withTimeoutOrNull(1_400L) {
+            withContext(Dispatchers.IO) { fetchTopYouTubeVideoId(clean) }
+        }
         if (videoId != null) {
             val watchUri = Uri.parse("https://www.youtube.com/watch?v=$videoId")
             val intent = Intent(Intent.ACTION_VIEW, watchUri).apply {
@@ -1906,14 +1946,24 @@ object PhoneControlManager {
         (context.applicationContext as? ReetApp)?.reminderRepository ?: ReminderRepository(db(context))
 
     private fun resolvePackageForName(context: Context, key: String): Pair<String, String?> {
-        val pm = context.packageManager
-        val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-        val resolved = pm.queryIntentActivities(launcherIntent, 0).mapNotNull { info ->
-            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
-            label to pkg
+        val now = SystemClock.elapsedRealtime()
+        val resolved = if (cachedLauncherPackages.isNotEmpty() && now - cachedLauncherAtMs < LAUNCHER_CACHE_TTL_MS) {
+            cachedLauncherPackages
+        } else {
+            val pm = context.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            pm.queryIntentActivities(launcherIntent, 0).mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                label to pkg
+            }.also { list ->
+                if (list.isNotEmpty()) {
+                    cachedLauncherPackages = list
+                    cachedLauncherAtMs = now
+                }
+            }
         }
         val exact = resolved.firstOrNull { (label, _) -> label.equals(key, ignoreCase = true) }
             ?: resolved.firstOrNull { (label, _) -> label.lowercase(Locale.ROOT).startsWith(key) }
@@ -1960,11 +2010,51 @@ object PhoneControlManager {
         intent: Intent,
         isFollowUpStep: Boolean = false,
     ) {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (ReetAccessibilityService.launchActivity(intent)) return
-        if (isFollowUpStep || !isAppInForeground()) {
+        val launchIntent = Intent(intent).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        if (ReetAccessibilityService.launchActivity(launchIntent)) return
+        val hasOverlay = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+        val inForeground = isAppInForeground()
+        if (!inForeground && !hasOverlay) {
             throw BackgroundLaunchBlockedException()
         }
-        context.startActivity(intent)
+        val directStarted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !inForeground && hasOverlay) {
+                val opts = ActivityOptions.makeBasic()
+                context.startActivity(launchIntent, opts.toBundle())
+            } else {
+                context.startActivity(launchIntent)
+            }
+            true
+        }.getOrDefault(false)
+        if (directStarted) return
+
+        if (hasOverlay) {
+            val piStarted = runCatching {
+                val pi = PendingIntent.getActivity(
+                    context,
+                    (SystemClock.elapsedRealtime() and 0x7FFF).toInt(),
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                        )
+                    pi.send(context, 0, null, null, null, null, opts.toBundle())
+                } else {
+                    pi.send()
+                }
+                true
+            }.getOrDefault(false)
+            if (piStarted) return
+        }
+
+        if (isFollowUpStep || !inForeground) {
+            throw BackgroundLaunchBlockedException()
+        }
+        context.startActivity(launchIntent)
     }
 }

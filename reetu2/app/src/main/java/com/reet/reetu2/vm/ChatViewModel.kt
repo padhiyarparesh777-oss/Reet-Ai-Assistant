@@ -1,6 +1,8 @@
 package com.reet.reetu2.vm
 
 import android.app.Application
+import android.app.KeyguardManager
+import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -37,6 +39,7 @@ import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.ReminderScheduler
+import com.reet.reetu2.agent.AgentActionCoordinator
 import com.reet.reetu2.agent.AgentActivityLog
 import com.reet.reetu2.agent.AgentPhase
 import com.reet.reetu2.phone.ForegroundTurnState
@@ -49,7 +52,10 @@ import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.util.FileIngest
 import com.reet.reetu2.vision.ScreenVisionBus
 import com.reet.reetu2.vision.ScreenVisionStatus
+import com.reet.reetu2.vision.SensitiveScreenDetector
 import com.reet.reetu2.voice.SpeechRequestGate
+import com.reet.reetu2.voice.VoiceSessionBus
+import com.reet.reetu2.voice.VoiceSessionState
 import com.reet.reetu2.util.Notifier
 import com.reet.reetu2.util.ShareUtils
 import com.reet.reetu2.voice.TtsPlayer
@@ -664,22 +670,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun send() = sendInternal(speakOverride = false)
 
-    fun sendVoiceCommand(transcript: String) {
+    fun sendVoiceCommand(transcript: String, interrupt: Boolean = true) {
         val clean = transcript.trim()
         if (clean.isEmpty()) return
-        // Voice turns must not overwrite an unsent Chat draft or its staged attachments.
-        sendInternal(speakOverride = true, voiceText = clean)
+        // Voice turns prioritize the latest user instruction and must not overwrite an unsent Chat draft.
+        sendInternal(speakOverride = true, voiceText = clean, interrupt = interrupt)
     }
 
-    private fun sendInternal(speakOverride: Boolean, voiceText: String? = null) {
-        val snapshot = _state.value
-        if (snapshot.isStreaming || requestGuard.requestInFlight) return
+    private fun sendInternal(
+        speakOverride: Boolean,
+        voiceText: String? = null,
+        interrupt: Boolean = false,
+    ) {
+        var snapshot = _state.value
+        if (snapshot.isStreaming || requestGuard.requestInFlight) {
+            if (!interrupt) return
+            stopSpeaking()
+            requestGuard.cancelActive()
+            streamingJob?.cancel()
+            streamingJob = null
+            AgentActionCoordinator.nextCommandToken()
+            _state.update {
+                it.copy(
+                    isStreaming = false,
+                    requestInFlight = false,
+                    streamingMessageId = null,
+                    analyzingScreen = false,
+                )
+            }
+            snapshot = _state.value
+        }
         val text = (voiceText ?: snapshot.draft).trim()
         val attachments = if (voiceText != null) emptyList() else snapshot.pendingAttachments
         if (text.isEmpty() && attachments.isEmpty()) return
 
         stopSpeaking()
-        if (voiceText != null) beginCaptionTurn(text)
+        val commandToken = AgentActionCoordinator.nextCommandToken()
+        if (voiceText != null) {
+            VoiceSessionBus.publish(VoiceSessionState.COMMAND_DETECTED)
+            beginCaptionTurn(text)
+        }
 
         if (attachments.any { it.kind == AttachmentKind.IMAGE } &&
             snapshot.activeModel?.supportsImages == false
@@ -789,13 +819,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 null
             }
             if (directAction != null) {
-                handleDirectPhoneCommand(conversationId, directAction, settings, speakOverride)
+                publishCaptionStatus(quickPreStatusFor(directAction))
+                handleDirectPhoneCommand(conversationId, directAction, settings, speakOverride, commandToken)
                 return@launchRequest
             }
 
             // 4. Multi-step LLM tool loop / chat stream.
-            generateReply(conversationId, _state.value.messages, settings, speakOverride)
+            VoiceSessionBus.publish(VoiceSessionState.UNDERSTANDING)
+            generateReply(conversationId, _state.value.messages, settings, speakOverride, commandToken)
         }
+    }
+
+    private fun quickPreStatusFor(call: PhoneActionCall): String = when (call.tool.lowercase(java.util.Locale.ROOT)) {
+        "open_app" -> "${(call.args["app"] ?: call.args["name"]).orEmpty().ifBlank { "App" }} khol rahi hoon..."
+        "play_youtube" -> "${call.args["query"].orEmpty().ifBlank { "Video" }} search kar rahi hoon..."
+        "tap_text" -> "${(call.args["text"] ?: call.args["label"]).orEmpty().ifBlank { "Option" }} khol rahi hoon..."
+        else -> "${ToolCatalog.titleFor(call.tool)}..."
     }
 
     private suspend fun existingConversationIdOrNull(id: Long?): Long? {
@@ -861,6 +900,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         action: PhoneActionCall,
         currentSettings: AppSettings,
         speakOverride: Boolean,
+        commandToken: Long = AgentActionCoordinator.currentToken(),
     ) {
         val enriched = enrichCallForGate(action)
         val preflight = PhoneControlManager.preflightTarget(app, enriched, currentSettings)
@@ -987,6 +1027,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     call = decision.call,
                     currentSettings = currentSettings,
                     speakOverride = speakOverride,
+                    commandToken = commandToken,
                 )
             }
         }
@@ -997,15 +1038,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         call: PhoneActionCall,
         currentSettings: AppSettings,
         speakOverride: Boolean,
+        commandToken: Long = AgentActionCoordinator.currentToken(),
     ) {
         val started = SystemClock.elapsedRealtime()
+        VoiceSessionBus.publish(VoiceSessionState.EXECUTING)
         AgentActivityLog.record(
             phase = AgentPhase.EXECUTING,
             title = ToolCatalog.titleFor(call.tool),
             detail = AgentLoopRunner.formatArgsSummary(call.args),
         )
-        val result = PhoneControlManager.execute(app, call, currentSettings)
+        val result = AgentActionCoordinator.runExclusiveUi(commandToken) {
+            PhoneControlManager.execute(app, call, currentSettings)
+        }
         val durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+        VoiceSessionBus.publish(VoiceSessionState.VERIFYING)
         AgentActivityLog.record(
             phase = AgentPhase.VERIFYING,
             title = "${ToolCatalog.titleFor(call.tool)} · ${if (result.ok) "done" else "issue"}",
@@ -1144,6 +1190,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         history: List<Message>,
         currentSettings: AppSettings,
         speakOverride: Boolean = false,
+        commandToken: Long = AgentActionCoordinator.currentToken(),
     ) {
         _state.update { it.copy(isStreaming = true, currentActionSteps = emptyList()) }
         var placeholderId = -1L
@@ -1247,7 +1294,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 enrichCall = ::enrichCallForGate,
                 preflightTool = { call -> PhoneControlManager.preflightTarget(app, call, currentSettings) },
                 executeTool = { call, isFollowUpStep ->
-                    PhoneControlManager.execute(app, call, currentSettings, isFollowUpStep)
+                    AgentActionCoordinator.runExclusiveUi(commandToken) {
+                        PhoneControlManager.execute(app, call, currentSettings, isFollowUpStep)
+                    }
                 },
                 readScreen = { withContext(Dispatchers.IO) { ReetAccessibilityService.readCurrentScreen() } },
                 observeScreen = { withContext(Dispatchers.IO) { ReetAccessibilityService.observeScreen() } },
@@ -1255,10 +1304,32 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     ReetAccessibilityService.awaitUiTransition(seq, timeoutMs)
                 },
                 getScreenFrame = {
-                    if (currentSettings.screenVisionContextEnabled) {
-                        ScreenVisionBus.latestFreshFrame()?.dataUri.orEmpty()
-                    } else {
+                    if (!currentSettings.screenVisionContextEnabled) {
                         ""
+                    } else {
+                        // Never hand a cached frame to the model if the live screen has since
+                        // become sensitive (lock screen, password/OTP/PIN/UPI/banking app).
+                        val keyguard = app.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                        val deviceLocked = runCatching { keyguard?.isDeviceLocked == true }.getOrDefault(false)
+                        val a11yContext = if (ReetAccessibilityService.isEnabled()) {
+                            runCatching { ReetAccessibilityService.inspectSensitivityContext() }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val assessment = SensitiveScreenDetector.assess(
+                            packageName = a11yContext?.packageName.orEmpty(),
+                            activityClass = a11yContext?.activityClass.orEmpty(),
+                            hasPasswordField = a11yContext?.hasPasswordField == true,
+                            visibleLabels = a11yContext?.visibleLabels.orEmpty(),
+                            secureWindowDetected = a11yContext?.hasSecureWindow == true,
+                            deviceLocked = deviceLocked,
+                        )
+                        if (assessment.isSensitive) {
+                            ScreenVisionBus.setProtectedScreen(assessment.reason)
+                            ""
+                        } else {
+                            ScreenVisionBus.latestFreshFrame()?.dataUri.orEmpty()
+                        }
                     }
                 },
                 isAccessibilityEnabled = { ReetAccessibilityService.isEnabled() },
@@ -1435,12 +1506,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun stop() {
         stopSpeaking()
         outcomeResetJob?.cancel()
+        AgentActionCoordinator.nextCommandToken()
         val streamingId = _state.value.streamingMessageId
         val preservedSteps = _state.value.currentActionSteps
         val preservedLabel = _state.value.lastProviderLabel
         requestGuard.cancelActive()
         streamingJob?.cancel()
         streamingJob = null
+        VoiceSessionBus.publish(
+            if (VoiceSessionBus.active.value) VoiceSessionState.LISTENING_AGAIN else VoiceSessionState.STOPPED,
+        )
         AgentActivityLog.record(
             phase = AgentPhase.STOPPED,
             title = "Stopped by user",

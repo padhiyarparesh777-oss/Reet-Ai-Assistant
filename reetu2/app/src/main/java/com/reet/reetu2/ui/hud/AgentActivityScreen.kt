@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -255,9 +256,12 @@ fun AgentActivityScreen(
                                         }
                                     }
                                     ScreenVisionStatus.REQUESTING_PERMISSION -> {
-                                        TextButton(onClick = { ScreenVisionBus.resetStopped() }) {
-                                            Text("Cancel", style = type.label, color = ReetuColors.textSecondary)
-                                        }
+                                        Text(
+                                            text = "Waiting for Android permission…",
+                                            style = type.meta,
+                                            color = ReetuColors.textSecondary,
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                        )
                                     }
                                 }
 
@@ -368,7 +372,7 @@ fun AgentActivityScreen(
 @Composable
 private fun AgentActivityCard(entry: AgentActivityEntry) {
     val type = LocalReetuTypography.current
-    val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     val dotColor = when {
         !entry.ok || entry.phase == AgentPhase.ERROR -> ReetuColors.danger
         entry.phase == AgentPhase.OBSERVING -> ReetuColors.energyGold

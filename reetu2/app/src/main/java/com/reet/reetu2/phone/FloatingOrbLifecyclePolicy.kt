@@ -24,3 +24,57 @@ object FloatingOrbLifecyclePolicy {
     fun shouldPostOpenFallback(requestToken: Int, currentToken: Int, foreground: Boolean): Boolean =
         requestToken == currentToken && !foreground
 }
+
+data class OrbAttachedPanelCoordinates(
+    val x: Int,
+    val y: Int,
+    val placedRight: Boolean,
+)
+
+/**
+ * Pure-Kotlin coordinated window geometry keeping the floating text overlay
+ * anchored beside the orb without covering the orb or clipping system bars / IME.
+ */
+object OrbAttachedPanelLayoutPolicy {
+    fun compute(
+        orbX: Int,
+        orbY: Int,
+        orbSizePx: Int,
+        panelWidthPx: Int,
+        panelHeightPx: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        gapPx: Int,
+        marginPx: Int,
+        topSafePx: Int,
+        bottomSafePx: Int,
+    ): OrbAttachedPanelCoordinates {
+        val safeScreenW = screenWidthPx.coerceAtLeast(panelWidthPx + marginPx * 2)
+        val safeScreenH = screenHeightPx.coerceAtLeast(topSafePx + bottomSafePx + panelHeightPx)
+        val orbCenterX = orbX + orbSizePx / 2
+        val spaceRight = safeScreenW - (orbX + orbSizePx + gapPx + marginPx)
+        val spaceLeft = orbX - (gapPx + marginPx)
+        val placeRight = when {
+            spaceRight >= panelWidthPx -> true
+            spaceLeft >= panelWidthPx -> false
+            else -> orbCenterX <= safeScreenW / 2
+        }
+        val rawX = if (placeRight) {
+            orbX + orbSizePx + gapPx
+        } else {
+            orbX - panelWidthPx - gapPx
+        }
+        val maxX = (safeScreenW - panelWidthPx - marginPx).coerceAtLeast(marginPx)
+        val clampedX = rawX.coerceIn(marginPx, maxX)
+
+        val minY = topSafePx.coerceAtLeast(marginPx)
+        val maxY = (safeScreenH - bottomSafePx - panelHeightPx).coerceAtLeast(minY)
+        val idealY = orbY + (orbSizePx - panelHeightPx) / 2
+        val clampedY = idealY.coerceIn(minY, maxY)
+        return OrbAttachedPanelCoordinates(
+            x = clampedX,
+            y = clampedY,
+            placedRight = placeRight,
+        )
+    }
+}

@@ -60,8 +60,21 @@ object Notifier {
             .setContentIntent(pendingIntent)
             .build()
 
-        runCatching {
+        // Inline runtime-permission check so Android Lint can verify the guard, plus
+        // explicit SecurityException handling if permission is revoked between check and call.
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked between check and notify; skip silently.
+        } catch (_: RuntimeException) {
+            // System blocked the notification (e.g. app ops); never crash the chat.
         }
     }
 

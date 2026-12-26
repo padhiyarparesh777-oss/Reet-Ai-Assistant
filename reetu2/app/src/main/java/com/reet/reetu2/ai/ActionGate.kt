@@ -164,11 +164,20 @@ object ActionGate {
         }
         val sensitiveUiTap = tool in setOf("tap_text", "tap_node") &&
             SENSITIVE_UI_TARGET_REGEX.containsMatchIn(sensitiveUiTarget)
+        // Coordinate taps and long presses are blind/irreversible enough to always confirm.
+        val coordinateOrLongPressTap = when {
+            tool in setOf("tap_xy", "tap_region", "long_press") -> true
+            tool in setOf("tap_text", "tap_node") &&
+                args["long_press"]?.equals("true", ignoreCase = true) == true -> true
+            else -> false
+        }
 
-        // 2. T2 Require Confirmation: direct calls, sends, mass wipes, sensitive UI taps.
+        // 2. T2 Require Confirmation: direct calls, sends, mass wipes, sensitive UI taps,
+        // coordinate taps, and long-press gestures.
         val requiresConfirm = when {
             spec.riskTier == RiskTier.T2_CONFIRM -> true
             sensitiveUiTap -> true
+            coordinateOrLongPressTap -> true
             tool == "type_text" && args["submit"]?.equals("true", ignoreCase = true) == true -> true
             tool == "forget_fact" && args["all"]?.equals("true", ignoreCase = true) == true -> true
             tool == "delete_note" && args["all"]?.equals("true", ignoreCase = true) == true -> true
@@ -242,6 +251,20 @@ object ActionGate {
                 val target = (args["text"] ?: args["label"] ?: args["target"]).orEmpty().trim()
                 val label = target.ifBlank { "sensitive button" }
                 "$label tap karun?" to "Sensitive UI tap: $label"
+            }
+            "tap_xy" -> {
+                val x = args["x"].orEmpty().trim()
+                val y = args["y"].orEmpty().trim()
+                "Screen par ($x, $y) tap karun?" to "Coordinate tap: ($x, $y)"
+            }
+            "tap_region" -> {
+                val region = args["region"].orEmpty().trim().ifBlank { "screen" }
+                "$region region tap karun?" to "Region tap: $region"
+            }
+            "long_press" -> {
+                val target = (args["text"] ?: args["label"] ?: args["index"]).orEmpty().trim()
+                val label = target.ifBlank { "screen element" }
+                "$label long-press karun?" to "Long press: $label"
             }
             else -> "${ToolCatalog.titleFor(tool)} chalau?" to tool
         }

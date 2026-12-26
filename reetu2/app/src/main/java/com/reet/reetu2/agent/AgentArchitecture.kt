@@ -1,10 +1,16 @@
 package com.reet.reetu2.agent
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class UIElementInfo(
     val index: Int,
@@ -154,9 +160,11 @@ object StateVerificationEngine {
             )
         }
         if (after.hasErrorDialog && after.errorSnippet.isNotBlank()) {
+            val stateChanged = before != null &&
+                (before.uiEventSeq != after.uiEventSeq || before.packageName != after.packageName)
             return VerificationResult(
                 verified = false,
-                stateChanged = before?.uiEventSeq != after.uiEventSeq || before?.packageName != after.packageName,
+                stateChanged = stateChanged,
                 loadingDetected = after.hasLoadingIndicator,
                 errorDetected = after.errorSnippet,
                 summary = "Error dialog detected after '$tool': ${after.errorSnippet}",
@@ -276,8 +284,7 @@ object AgentActivityLog {
     private val _entries = MutableStateFlow<List<AgentActivityEntry>>(emptyList())
     val entries: StateFlow<List<AgentActivityEntry>> = _entries.asStateFlow()
 
-    @Volatile
-    private var nextId = 1L
+    private val nextId = AtomicLong(1L)
 
     fun record(
         phase: AgentPhase,
@@ -287,7 +294,7 @@ object AgentActivityLog {
         nowMs: Long = System.currentTimeMillis(),
     ) {
         val entry = AgentActivityEntry(
-            id = nextId++,
+            id = nextId.getAndIncrement(),
             timestampMs = nowMs,
             phase = phase,
             title = title.take(100),
@@ -302,5 +309,37 @@ object AgentActivityLog {
 
     fun clear() {
         _entries.value = emptyList()
+    }
+}
+
+/**
+ * Single serialized UI action queue with priority command cancellation tokens.
+ * Guarantees two competing tasks never execute conflicting UI gestures/launches
+ * simultaneously while letting a newer user command supersede an older one immediately.
+ */
+object AgentActionCoordinator {
+    private val uiMutex = Mutex()
+    private val latestToken = AtomicLong(0L)
+
+    fun nextCommandToken(): Long = latestToken.incrementAndGet()
+
+    fun currentToken(): Long = latestToken.get()
+
+    fun isCurrent(token: Long): Boolean = token == latestToken.get()
+
+    suspend fun <T> runExclusiveUi(
+        token: Long,
+        block: suspend () -> T,
+    ): T {
+        if (!isCurrent(token)) {
+            throw CancellationException("Superseded by newer command.")
+        }
+        return uiMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent(token)) {
+                throw CancellationException("Superseded before UI execution.")
+            }
+            block()
+        }
     }
 }

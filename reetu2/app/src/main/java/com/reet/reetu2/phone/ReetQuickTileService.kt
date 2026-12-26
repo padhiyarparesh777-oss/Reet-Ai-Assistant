@@ -1,6 +1,7 @@
 package com.reet.reetu2.phone
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -60,8 +61,7 @@ class ReetQuickTileService : TileService() {
                     )
                     startActivityAndCollapse(pi)
                 } else {
-                    @Suppress("DEPRECATION")
-                    startActivityAndCollapse(intent)
+                    launchLegacy(intent)
                 }
             }
         }
@@ -71,6 +71,13 @@ class ReetQuickTileService : TileService() {
         } else {
             launch()
         }
+    }
+
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun launchLegacy(intent: Intent) {
+        // PendingIntent overload requires API 34; minSdk is 33 so this fallback is required here.
+        startActivityAndCollapse(intent)
     }
 
     companion object {

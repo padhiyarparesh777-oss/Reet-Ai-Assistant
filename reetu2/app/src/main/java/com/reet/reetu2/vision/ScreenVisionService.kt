@@ -55,11 +55,17 @@ class ScreenVisionService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
 
+    /** Guards projection resources and frame-tracking state across capture/teardown threads. */
+    private val captureLock = Any()
+
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
 
+    @Volatile
     private var captureWidth = 540
+
+    @Volatile
     private var captureHeight = 1080
     private var foregroundStarted = false
 
@@ -94,27 +100,28 @@ class ScreenVisionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                ensureForeground(paused = paused, protected = false)
+                val isPaused = synchronized(captureLock) { paused }
+                ensureForeground(paused = isPaused, protected = false)
                 teardownCaptureAndStop("")
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
-                if (mediaProjection == null) {
+                if (!hasProjection()) {
                     ensureForeground(paused = true, protected = false)
                     teardownCaptureAndStop("")
                     return START_NOT_STICKY
                 }
                 pauseCapture()
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_RESUME -> {
-                if (mediaProjection == null) {
+                if (!hasProjection()) {
                     ensureForeground(paused = false, protected = false)
                     teardownCaptureAndStop("")
                     return START_NOT_STICKY
                 }
                 resumeCapture()
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_START -> {
                 if (!ensureForeground(paused = false, protected = false)) {
@@ -135,7 +142,8 @@ class ScreenVisionService : Service() {
                     return START_NOT_STICKY
                 }
                 startProjection(resultCode, resultData, startId)
-                return START_STICKY
+                // MediaProjection consent cannot be restored after process death, so never restart.
+                return START_NOT_STICKY
             }
             else -> {
                 if (!foregroundStarted) {
@@ -147,13 +155,18 @@ class ScreenVisionService : Service() {
         }
     }
 
+    private fun hasProjection(): Boolean = synchronized(captureLock) { mediaProjection != null }
+
     private fun startProjection(resultCode: Int, resultData: Intent, startId: Int) {
         teardownProjectionResourcesOnly()
-        paused = false
-        tearingDown = false
-        lastSignature = null
-        lastChangeAtMs = System.currentTimeMillis()
-        lastPublishedAtMs = 0L
+        synchronized(captureLock) {
+            paused = false
+            tearingDown = false
+            lastSignature = null
+            lastChangeAtMs = System.currentTimeMillis()
+            lastPublishedAtMs = 0L
+            frameSeq = 0L
+        }
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = runCatching { mpm.getMediaProjection(resultCode, resultData) }.getOrNull()
@@ -165,8 +178,6 @@ class ScreenVisionService : Service() {
 
         val thread = HandlerThread("ReetuScreenVision").apply { start() }
         val handler = Handler(thread.looper)
-        captureThread = thread
-        captureHandler = handler
 
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val metrics = wm.currentWindowMetrics.bounds
@@ -179,8 +190,12 @@ class ScreenVisionService : Service() {
         val dpi = resources.displayMetrics.densityDpi.coerceAtLeast(160)
 
         val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
-        imageReader = reader
-        mediaProjection = projection
+        synchronized(captureLock) {
+            captureThread = thread
+            captureHandler = handler
+            imageReader = reader
+            mediaProjection = projection
+        }
         projection.registerCallback(projectionCallback, handler)
 
         val vd = runCatching {
@@ -200,15 +215,29 @@ class ScreenVisionService : Service() {
             teardownCaptureAndStop("Screen mirror VirtualDisplay create nahi ho paya.")
             return
         }
-        virtualDisplay = vd
+        val registered = synchronized(captureLock) {
+            if (imageReader === reader && mediaProjection === projection) {
+                virtualDisplay = vd
+                true
+            } else {
+                false
+            }
+        }
+        if (!registered) {
+            runCatching { vd.release() }
+            return
+        }
         ScreenVisionBus.setCapturingStarted(continuousObservation = true)
         updateNotification(paused = false, protected = false)
         startCaptureLoop()
     }
 
     private fun startCaptureLoop() {
-        captureJob?.cancel()
-        captureJob = serviceScope.launch {
+        synchronized(captureLock) {
+            captureJob?.cancel()
+            captureJob = null
+        }
+        val job = serviceScope.launch {
             // Brief settle time for VirtualDisplay first frame.
             delay(280L)
             while (isActive && !tearingDown) {
@@ -220,18 +249,31 @@ class ScreenVisionService : Service() {
                         OrbState.ANALYZING_SCREEN,
                         OrbState.ACTING,
                     )
+                val lastChangeAt = synchronized(captureLock) { lastChangeAtMs }
                 val intervalMs = ScreenCapturePolicy.adaptiveIntervalMs(
                     sessionActive = ScreenVisionBus.state.value.continuousObservation,
                     agentActing = agentActing,
-                    lastChangeAgeMs = (now - lastChangeAtMs).coerceAtLeast(0L),
+                    lastChangeAgeMs = (now - lastChangeAt).coerceAtLeast(0L),
                 )
                 ScreenVisionBus.updateAdaptiveInterval(intervalMs)
 
-                if (!paused) {
+                val isPaused = synchronized(captureLock) { paused }
+                if (!isPaused) {
                     sampleAndProcessLatestFrame(now, intervalMs)
                 }
                 delay(intervalMs)
             }
+        }
+        val attached = synchronized(captureLock) {
+            if (imageReader != null && !tearingDown) {
+                captureJob = job
+                true
+            } else {
+                false
+            }
+        }
+        if (!attached) {
+            job.cancel()
         }
     }
 
@@ -244,7 +286,7 @@ class ScreenVisionService : Service() {
         if (!ScreenCapturePolicy.shouldProcessFrame(ScreenVisionBus.state.value.status, screenInteractive, locked)) {
             if (locked) {
                 ScreenVisionBus.setProtectedScreen("Device locked — screen sharing paused.")
-                updateNotification(paused = paused, protected = true)
+                updateNotification(paused = synchronized(captureLock) { paused }, protected = true)
             }
             drainImageReader()
             return
@@ -268,18 +310,26 @@ class ScreenVisionService : Service() {
             if (sensitivity.isSensitive) {
                 drainImageReader()
                 ScreenVisionBus.setProtectedScreen(sensitivity.reason)
-                updateNotification(paused = paused, protected = true)
+                updateNotification(paused = synchronized(captureLock) { paused }, protected = true)
                 return
             }
         }
 
-        val reader = imageReader ?: return
-        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
-        var rawBitmap: Bitmap? = null
+        // Acquire and copy the frame into a Bitmap while holding captureLock so
+        // pause/teardown can never close the ImageReader or race acquireLatestImage().
+        val rawBitmap: Bitmap = synchronized(captureLock) {
+            if (paused) return
+            val reader = imageReader ?: return
+            val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
+            try {
+                imageToBitmap(image) ?: return
+            } finally {
+                runCatching { image.close() }
+            }
+        }
         var croppedBitmap: Bitmap? = null
         try {
-            rawBitmap = imageToBitmap(image) ?: return
-            croppedBitmap = if (rawBitmap.width != captureWidth || rawBitmap.height != captureHeight) {
+            val frameBitmap = if (rawBitmap.width != captureWidth || rawBitmap.height != captureHeight) {
                 Bitmap.createBitmap(
                     rawBitmap,
                     0,
@@ -290,48 +340,65 @@ class ScreenVisionService : Service() {
             } else {
                 rawBitmap
             }
+            croppedBitmap = frameBitmap
 
-            if (isAllZeroSecureFrame(croppedBitmap)) {
+            // Single 32x32 scale pass detects all-zero FLAG_SECURE frames and builds the signature.
+            val analysis = analyzeBitmap(frameBitmap)
+            if (analysis.allZero) {
                 ScreenVisionBus.setProtectedScreen(
                     "Protected / FLAG_SECURE screen active — frame hidden by Android.",
                 )
-                updateNotification(paused = paused, protected = true)
+                updateNotification(paused = synchronized(captureLock) { paused }, protected = true)
                 return
             }
+            val signature = analysis.signature ?: return
 
             if (ScreenVisionBus.state.value.status == ScreenVisionStatus.PROTECTED_SCREEN) {
                 ScreenVisionBus.clearProtectedScreenIfActive()
-                updateNotification(paused = paused, protected = false)
+                updateNotification(paused = synchronized(captureLock) { paused }, protected = false)
             }
 
-            val signature = computeBitmapSignature(croppedBitmap)
-            val changed = ScreenCapturePolicy.isMeaningfulChange(lastSignature, signature)
-            val ageSinceLastPublish = nowMs - lastPublishedAtMs
-            if (!changed && lastPublishedAtMs > 0L && ageSinceLastPublish < ScreenCapturePolicy.FORCE_REFRESH_AGE_MS) {
+            var changed = false
+            var skipDuplicate = false
+            synchronized(captureLock) {
+                if (paused || imageReader == null) return
+                changed = ScreenCapturePolicy.isMeaningfulChange(lastSignature, signature)
+                val ageSinceLastPublish = nowMs - lastPublishedAtMs
+                if (!changed && lastPublishedAtMs > 0L && ageSinceLastPublish < ScreenCapturePolicy.FORCE_REFRESH_AGE_MS) {
+                    skipDuplicate = true
+                }
+            }
+            if (skipDuplicate) {
                 ScreenVisionBus.recordDuplicateSkipped(intervalMs)
                 return
             }
 
+            // JPEG compress/encode outside the lock so pause and teardown stay responsive.
             val output = ByteArrayOutputStream()
-            croppedBitmap.compress(Bitmap.CompressFormat.JPEG, ScreenCapturePolicy.JPEG_QUALITY, output)
+            frameBitmap.compress(Bitmap.CompressFormat.JPEG, ScreenCapturePolicy.JPEG_QUALITY, output)
             val b64 = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
             val dataUri = "data:image/jpeg;base64,$b64"
 
-            lastSignature = signature
-            if (changed) lastChangeAtMs = nowMs
-            lastPublishedAtMs = nowMs
-            frameSeq++
+            var frameNumber = 0L
+            synchronized(captureLock) {
+                if (paused || imageReader == null) return
+                lastSignature = signature
+                if (changed) lastChangeAtMs = nowMs
+                lastPublishedAtMs = nowMs
+                frameSeq++
+                frameNumber = frameSeq
+            }
 
             ScreenVisionBus.publishFrame(
                 ScreenFrameSnapshot(
                     dataUri = dataUri,
-                    width = croppedBitmap.width,
-                    height = croppedBitmap.height,
+                    width = frameBitmap.width,
+                    height = frameBitmap.height,
                     capturedAtMs = nowMs,
                     lumaSignature = signature,
                     activePackage = a11yContext?.packageName.orEmpty(),
                     activeScreenLabel = a11yContext?.activityClass.orEmpty(),
-                    frameNumber = frameSeq,
+                    frameNumber = frameNumber,
                     changedFromPrevious = changed,
                 ),
             )
@@ -339,15 +406,19 @@ class ScreenVisionService : Service() {
             if (croppedBitmap != null && croppedBitmap !== rawBitmap) {
                 runCatching { croppedBitmap.recycle() }
             }
-            if (rawBitmap != null) {
-                runCatching { rawBitmap.recycle() }
-            }
-            runCatching { image.close() }
+            runCatching { rawBitmap.recycle() }
         }
     }
 
     private fun drainImageReader() {
-        val image = runCatching { imageReader?.acquireLatestImage() }.getOrNull() ?: return
+        synchronized(captureLock) {
+            drainImageReaderLocked()
+        }
+    }
+
+    private fun drainImageReaderLocked() {
+        val reader = imageReader ?: return
+        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
         runCatching { image.close() }
     }
 
@@ -365,83 +436,89 @@ class ScreenVisionService : Service() {
         }
     }
 
-    private fun isAllZeroSecureFrame(bitmap: Bitmap): Boolean {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= 0 || h <= 0) return false
-        val stepX = (w / 10).coerceAtLeast(1)
-        val stepY = (h / 10).coerceAtLeast(1)
-        var y = stepY / 2
-        while (y < h) {
-            var x = stepX / 2
-            while (x < w) {
-                val px = bitmap.getPixel(x, y)
-                val r = (px ushr 16) and 0xFF
-                val g = (px ushr 8) and 0xFF
-                val b = px and 0xFF
-                if (r > 0 || g > 0 || b > 0) return false
-                x += stepX
-            }
-            y += stepY
-        }
-        return true
-    }
+    private data class FrameAnalysis(
+        val allZero: Boolean,
+        val signature: LongArray?,
+    )
 
-    private fun computeBitmapSignature(bitmap: Bitmap): LongArray {
+    private fun analyzeBitmap(bitmap: Bitmap): FrameAnalysis {
         val sw = 32
         val sh = 32
         val scaled = Bitmap.createScaledBitmap(bitmap, sw, sh, true)
         return try {
             val pixels = IntArray(sw * sh)
             scaled.getPixels(pixels, 0, sw, 0, 0, sw, sh)
-            val luma = IntArray(pixels.size) { idx ->
-                val c = pixels[idx]
-                val r = (c ushr 16) and 0xFF
-                val g = (c ushr 8) and 0xFF
-                val b = c and 0xFF
-                (r * 299 + g * 587 + b * 114) / 1000
+            if (pixels.all { (it and 0x00FFFFFF) == 0 }) {
+                FrameAnalysis(allZero = true, signature = null)
+            } else {
+                val luma = IntArray(pixels.size) { idx ->
+                    val c = pixels[idx]
+                    val r = (c ushr 16) and 0xFF
+                    val g = (c ushr 8) and 0xFF
+                    val b = c and 0xFF
+                    (r * 299 + g * 587 + b * 114) / 1000
+                }
+                FrameAnalysis(
+                    allZero = false,
+                    signature = ScreenCapturePolicy.computeBlockSignature(luma, sw, sh, grid = 8),
+                )
             }
-            ScreenCapturePolicy.computeBlockSignature(luma, sw, sh, grid = 8)
         } finally {
             if (scaled !== bitmap) runCatching { scaled.recycle() }
         }
     }
 
     private fun pauseCapture() {
-        paused = true
-        drainImageReader()
+        synchronized(captureLock) {
+            paused = true
+            drainImageReaderLocked()
+        }
         ScreenVisionBus.setPaused(true)
         updateNotification(paused = true, protected = false)
     }
 
     private fun resumeCapture() {
-        paused = false
-        lastChangeAtMs = System.currentTimeMillis()
+        synchronized(captureLock) {
+            paused = false
+            lastChangeAtMs = System.currentTimeMillis()
+        }
         ScreenVisionBus.setPaused(false)
         updateNotification(paused = false, protected = false)
     }
 
     private fun teardownProjectionResourcesOnly() {
-        captureJob?.cancel()
-        captureJob = null
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        val proj = mediaProjection
-        mediaProjection = null
-        if (proj != null) {
-            runCatching { proj.unregisterCallback(projectionCallback) }
-            runCatching { proj.stop() }
+        val (jobToCancel, projectionToStop, threadToQuit) = synchronized(captureLock) {
+            val job = captureJob
+            captureJob = null
+            runCatching { virtualDisplay?.release() }
+            virtualDisplay = null
+            runCatching { imageReader?.close() }
+            imageReader = null
+            val projection = mediaProjection
+            mediaProjection = null
+            val thread = captureThread
+            captureThread = null
+            captureHandler = null
+            Triple(job, projection, thread)
         }
-        runCatching { captureThread?.quitSafely() }
-        captureThread = null
-        captureHandler = null
+        jobToCancel?.cancel()
+        if (projectionToStop != null) {
+            runCatching { projectionToStop.unregisterCallback(projectionCallback) }
+            runCatching { projectionToStop.stop() }
+        }
+        runCatching { threadToQuit?.quitSafely() }
     }
 
     private fun teardownCaptureAndStop(errorMessage: String) {
-        if (tearingDown) return
-        tearingDown = true
+        val alreadyTearingDown = synchronized(captureLock) {
+            if (tearingDown) {
+                true
+            } else {
+                tearingDown = true
+                false
+            }
+        }
+        if (alreadyTearingDown) return
         teardownProjectionResourcesOnly()
         if (errorMessage.isNotBlank()) {
             ScreenVisionBus.setError(errorMessage)
@@ -468,6 +545,8 @@ class ScreenVisionService : Service() {
         ).apply {
             description = "Unmistakable live indicator while screen sharing with Reetu is active"
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
         manager.createNotificationChannel(channel)
         val notification = buildNotification(paused = paused, protected = protected)
@@ -536,6 +615,7 @@ class ScreenVisionService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openIntent)
             .addAction(0, if (paused) "Resume" else "Pause", toggleActionIntent)

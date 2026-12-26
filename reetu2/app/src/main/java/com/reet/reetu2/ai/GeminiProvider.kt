@@ -21,30 +21,7 @@ class GeminiProvider(
         val url = buildRequestUrl(baseUrl, request.model)
         val headers = buildHeaders(apiKey)
 
-        val contents = JSONArray()
-        request.turns.forEach { turn ->
-            val parts = JSONArray()
-            if (turn.text.isNotBlank()) {
-                parts.put(JSONObject().put("text", turn.text))
-            }
-            turn.imageDataUris.forEach { dataUri ->
-                parseDataUri(dataUri)?.let { (mime, data) ->
-                    parts.put(
-                        JSONObject().put(
-                            "inline_data",
-                            JSONObject().put("mime_type", mime).put("data", data),
-                        ),
-                    )
-                }
-            }
-            if (parts.length() > 0) {
-                contents.put(
-                    JSONObject()
-                        .put("role", if (turn.role == "assistant") "model" else "user")
-                        .put("parts", parts),
-                )
-            }
-        }
+        val contents = buildContents(request.turns)
         if (contents.length() == 0) {
             return ProviderReply.Failure("Gemini request has no non-empty turns.")
         }
@@ -86,8 +63,22 @@ class GeminiProvider(
         val toolCalls = mutableListOf<PhoneActionCall>()
         var inputTokens = 0L
         var outputTokens = 0L
+        var nonStopFinishReason = ""
         val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
             val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@postAndStream
+            if (json.has("error") && !json.isNull("error")) {
+                val errorObj = json.optJSONObject("error")
+                val message = if (errorObj != null) {
+                    errorObj.nonNullString("message").trim().takeIf { it.isNotEmpty() }
+                        ?: errorObj.nonNullString("status").trim().takeIf { it.isNotEmpty() }
+                        ?: errorObj.nonNullString("code").trim().takeIf { it.isNotEmpty() }
+                        ?: "Gemini reported a streaming error."
+                } else {
+                    json.nonNullString("error").trim().takeIf { it.isNotEmpty() }
+                        ?: "Gemini reported a streaming error."
+                }
+                throw IllegalStateException(message)
+            }
             val usage = json.optJSONObject("usageMetadata")
             if (usage != null) {
                 inputTokens = usage.optLong("promptTokenCount", inputTokens)
@@ -95,8 +86,13 @@ class GeminiProvider(
             }
             val candidates = json.optJSONArray("candidates") ?: return@postAndStream
             for (index in 0 until candidates.length()) {
-                val parts = candidates.optJSONObject(index)
-                    ?.optJSONObject("content")
+                val candidate = candidates.optJSONObject(index) ?: continue
+                val finishReason = candidate.nonNullString("finishReason").trim()
+                if (finishReason.isNotEmpty() && !finishReason.equals("STOP", ignoreCase = true)) {
+                    nonStopFinishReason = finishReason
+                }
+                val parts = candidate
+                    .optJSONObject("content")
                     ?.optJSONArray("parts")
                     ?: continue
                 for (partIndex in 0 until parts.length()) {
@@ -131,7 +127,13 @@ class GeminiProvider(
         result.toFailureOrNull("Could not reach Gemini", "Gemini stream interrupted")?.let { return it }
         val text = builder.toString()
         if (text.isBlank() && toolCalls.isEmpty()) {
-            return ProviderReply.Failure("Gemini returned an empty response.")
+            return ProviderReply.Failure(
+                if (nonStopFinishReason.isNotBlank()) {
+                    "Gemini returned no text (finishReason=$nonStopFinishReason)."
+                } else {
+                    "Gemini returned an empty response."
+                },
+            )
         }
 
         val promptChars = request.systemPrompt.length + request.turns.sumOf { it.text.length }
@@ -146,6 +148,53 @@ class GeminiProvider(
     }
 
     companion object {
+        /** Serializes turns into Gemini `contents`, merging consecutive same-role turns. */
+        internal fun buildContents(turns: List<ChatTurn>): JSONArray {
+            val contents = JSONArray()
+            turns.forEach { turn ->
+                val role = if (turn.role == "assistant") "model" else "user"
+                val parts = JSONArray()
+                if (turn.text.isNotBlank()) {
+                    parts.put(JSONObject().put("text", turn.text))
+                }
+                turn.imageDataUris.forEach { dataUri ->
+                    parseDataUri(dataUri)?.let { (mime, data) ->
+                        parts.put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject().put("mime_type", mime).put("data", data),
+                            ),
+                        )
+                    }
+                }
+                if (parts.length() == 0) return@forEach
+                val lastContent = if (contents.length() > 0) {
+                    contents.optJSONObject(contents.length() - 1)
+                } else {
+                    null
+                }
+                val existingParts = if (lastContent != null &&
+                    lastContent.nonNullString("role") == role
+                ) {
+                    lastContent.optJSONArray("parts")
+                } else {
+                    null
+                }
+                if (existingParts != null) {
+                    for (i in 0 until parts.length()) {
+                        existingParts.put(parts.get(i))
+                    }
+                } else {
+                    contents.put(
+                        JSONObject()
+                            .put("role", role)
+                            .put("parts", parts),
+                    )
+                }
+            }
+            return contents
+        }
+
         internal fun buildRequestUrl(baseUrl: String, model: String): String =
             baseUrl.trimEnd('/') + "/models/" + model + ":streamGenerateContent?alt=sse"
 

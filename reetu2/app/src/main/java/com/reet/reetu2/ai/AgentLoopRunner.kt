@@ -435,11 +435,76 @@ object AgentLoopRunner {
                     }
 
                     is GateDecision.RequireConfirmation -> {
+                        // T2-confirmed typing/tap on a sensitive screen still needs refusal (typing)
+                        // or a sensitivity-aware confirmation prompt (taps/long-press).
+                        val sensitiveScreenTool = decision.call.tool in setOf(
+                            "type_text",
+                            "tap_text",
+                            "tap_node",
+                            "tap_xy",
+                            "tap_region",
+                            "long_press",
+                        )
+                        val confirmObs = if (sensitiveScreenTool) {
+                            if (isAccessibilityEnabled()) {
+                                observeScreen() ?: latestObs
+                            } else {
+                                latestObs
+                            }
+                        } else {
+                            null
+                        }
+                        val confirmSens = confirmObs?.let { assessSensitiveScreen(it) }
+                        if (confirmSens != null &&
+                            confirmSens.isSensitive &&
+                            decision.call.tool == "type_text"
+                        ) {
+                            val blockedOutcome = PhoneExecutionResult(
+                                tool = decision.call.tool,
+                                ok = false,
+                                message = confirmSens.reason,
+                            )
+                            roundOutcomes.add(blockedOutcome)
+                            allActionOutcomes.add(blockedOutcome)
+                            allActionSteps.add(toActionStep(decision.call, blockedOutcome, 0L))
+                            onActionStepProgress(allActionSteps.toList())
+                            AgentActivityLog.record(
+                                phase = AgentPhase.SAFETY_CHECK,
+                                title = "Blocked typing on sensitive screen",
+                                detail = confirmSens.reason,
+                                ok = false,
+                                nowMs = nowMs(),
+                            )
+                            hardStopOnFailure = true
+                            break
+                        }
+                        val sensitiveTapReason = confirmSens
+                            ?.takeIf { it.isSensitive }
+                            ?.reason
+                            ?.takeIf {
+                                decision.call.tool in setOf(
+                                    "tap_text",
+                                    "tap_node",
+                                    "tap_xy",
+                                    "tap_region",
+                                    "long_press",
+                                )
+                            }
+                        val prompt = if (sensitiveTapReason != null) {
+                            "Sensitive screen par ${decision.call.tool} karna hai? $sensitiveTapReason"
+                        } else {
+                            decision.promptHinglish
+                        }
+                        val detail = if (sensitiveTapReason != null) {
+                            "Sensitive screen confirmation: $sensitiveTapReason"
+                        } else {
+                            decision.detail
+                        }
                         val created = nowMs()
                         pendingFromLoop = PendingConfirmation(
                             call = decision.call,
-                            promptHinglish = decision.promptHinglish,
-                            detail = decision.detail,
+                            promptHinglish = prompt,
+                            detail = detail,
                             createdAtMs = created,
                             expiresAtMs = decision.expiresAtMs,
                             conversationId = conversationId,
@@ -450,7 +515,7 @@ object AgentLoopRunner {
                             tool = preflight.call.tool,
                             title = ToolCatalog.titleFor(preflight.call.tool),
                             ok = false,
-                            message = decision.promptHinglish,
+                            message = prompt,
                             status = ActionStepStatus.WARNING,
                             argsSummary = formatArgsSummary(preflight.call.args),
                         )
@@ -459,8 +524,12 @@ object AgentLoopRunner {
                         onActionStepProgress(allActionSteps.toList())
                         AgentActivityLog.record(
                             phase = AgentPhase.SAFETY_CHECK,
-                            title = "Confirmation needed (${preflight.call.tool})",
-                            detail = decision.promptHinglish,
+                            title = if (sensitiveTapReason != null) {
+                                "Confirmation needed on sensitive screen (${preflight.call.tool})"
+                            } else {
+                                "Confirmation needed (${preflight.call.tool})"
+                            },
+                            detail = prompt,
                             ok = true,
                             nowMs = nowMs(),
                         )
@@ -475,15 +544,16 @@ object AgentLoopRunner {
                             latestObs
                         }
                         if (preActionObs != null &&
-                            decision.call.tool in setOf("type_text", "tap_text", "tap_node", "tap_xy", "long_press")
-                        ) {
-                            val sens = SensitiveScreenDetector.assess(
-                                packageName = preActionObs.packageName,
-                                activityClass = preActionObs.activityClass,
-                                hasPasswordField = preActionObs.hasPasswordField,
-                                visibleLabels = preActionObs.elements.map { it.label },
-                                secureWindowDetected = preActionObs.hasSecureWindow,
+                            decision.call.tool in setOf(
+                                "type_text",
+                                "tap_text",
+                                "tap_node",
+                                "tap_xy",
+                                "tap_region",
+                                "long_press",
                             )
+                        ) {
+                            val sens = assessSensitiveScreen(preActionObs)
                             if (sens.isSensitive && decision.call.tool == "type_text") {
                                 val blockedOutcome = PhoneExecutionResult(
                                     tool = decision.call.tool,
@@ -500,6 +570,49 @@ object AgentLoopRunner {
                                     detail = sens.reason,
                                     ok = false,
                                     nowMs = nowMs(),
+                                )
+                                hardStopOnFailure = true
+                                break
+                            }
+                            if (sens.isSensitive &&
+                                decision.call.tool in setOf(
+                                    "tap_text",
+                                    "tap_node",
+                                    "tap_xy",
+                                    "tap_region",
+                                    "long_press",
+                                )
+                            ) {
+                                val created = nowMs()
+                                val prompt = "Sensitive screen par ${decision.call.tool} karna hai? ${sens.reason}"
+                                pendingFromLoop = PendingConfirmation(
+                                    call = decision.call,
+                                    promptHinglish = prompt,
+                                    detail = "Sensitive screen confirmation: ${sens.reason}",
+                                    createdAtMs = created,
+                                    expiresAtMs = created + confirmTimeoutMs.coerceAtLeast(1_000L),
+                                    conversationId = conversationId,
+                                    speakAfter = speakOverride,
+                                )
+                                allActionSteps.add(
+                                    ActionStep(
+                                        id = decision.call.id.ifBlank { "confirm_${allActionSteps.size + 1}" },
+                                        tool = decision.call.tool,
+                                        title = ToolCatalog.titleFor(decision.call.tool),
+                                        ok = false,
+                                        message = prompt,
+                                        status = ActionStepStatus.WARNING,
+                                        argsSummary = formatArgsSummary(decision.call.args),
+                                    ),
+                                )
+                                onPendingConfirmation(pendingFromLoop)
+                                onActionStepProgress(allActionSteps.toList())
+                                AgentActivityLog.record(
+                                    phase = AgentPhase.SAFETY_CHECK,
+                                    title = "Confirmation needed on sensitive screen (${decision.call.tool})",
+                                    detail = prompt,
+                                    ok = true,
+                                    nowMs = created,
                                 )
                                 hardStopOnFailure = true
                                 break
@@ -733,6 +846,15 @@ object AgentLoopRunner {
         val shortened = words.take(maxWords).joinToString(" ").trimEnd('.', ',', ';') + "."
         return if (appendDetailsHintIfLong) "$shortened Details chat me hain." else shortened
     }
+
+    private fun assessSensitiveScreen(observation: ScreenObservation) =
+        SensitiveScreenDetector.assess(
+            packageName = observation.packageName,
+            activityClass = observation.activityClass,
+            hasPasswordField = observation.hasPasswordField,
+            visibleLabels = observation.elements.map { it.label },
+            secureWindowDetected = observation.hasSecureWindow,
+        )
 
     fun toActionStep(
         call: PhoneActionCall,

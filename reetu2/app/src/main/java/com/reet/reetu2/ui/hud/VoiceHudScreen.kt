@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +98,10 @@ import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vision.ScreenVisionBus
 import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.vm.ChatViewModel
+import com.reet.reetu2.voice.ContinuousListeningPolicy
 import com.reet.reetu2.voice.SpeechInput
+import com.reet.reetu2.voice.VoiceSessionBus
+import com.reet.reetu2.voice.VoiceSessionState
 import kotlinx.coroutines.delay
 
 /**
@@ -146,11 +150,13 @@ fun VoiceHudScreen(
         onDispose { ReetForegroundBus.setHudVisible(false) }
     }
 
-    val speech = remember(context) { SpeechInput(context) }
+    val speech = remember(context) { SpeechInput(context).apply { silentActivation = true } }
 
     var listening by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
     var rmsLevel by remember { mutableFloatStateOf(0f) }
+    var continuousVoiceMode by rememberSaveable { mutableStateOf(false) }
+    var hudErrorRestartTick by remember { mutableIntStateOf(0) }
     var micDeniedNeedsSettings by remember {
         mutableStateOf(PermissionPrefs.isMicPermanentlyDenied(context))
     }
@@ -311,23 +317,40 @@ fun VoiceHudScreen(
             transcribing = false
             rmsLevel = 0f
             OrbCaptionBus.publishUtterance(finalText, final = true)
-            speech.stop()
             dispatchCommand(finalText)
         }
-        speech.onError = { err ->
+        speech.onErrorCode = { code, err ->
             listening = false
             transcribing = false
             rmsLevel = 0f
             localActing = false
             OrbCaptionBus.finalizeUtterance()
-            if (err.contains("permission", ignoreCase = true)) {
-                toast("Microphone permission missing hai — Permissions Center kholen.")
-                onOpenPermissions()
-            } else {
-                toast(err)
-            }
-            if (!isRingerSilent()) {
-                view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+            when {
+                ContinuousListeningPolicy.isFatalStopError(code) -> {
+                    continuousVoiceMode = false
+                    VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
+                    toast(
+                        if (err.contains("permission", ignoreCase = true)) {
+                            ContinuousListeningPolicy.PERMISSION_REQUIRED_MESSAGE
+                        } else {
+                            err
+                        },
+                    )
+                    if (err.contains("permission", ignoreCase = true)) onOpenPermissions()
+                }
+                continuousVoiceMode && ContinuousListeningPolicy.isFastRestartError(code) -> {
+                    VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
+                    hudErrorRestartTick += 1
+                }
+                else -> {
+                    toast(err)
+                    if (!isRingerSilent()) {
+                        view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                    }
+                    if (continuousVoiceMode) {
+                        hudErrorRestartTick += 1
+                    }
+                }
             }
         }
         onDispose {
@@ -350,10 +373,33 @@ fun VoiceHudScreen(
         }
     }
 
-    // Observe Stop action from notification.
+    // Auto-resume continuous voice listening on foreground HUD immediately after reply/action finishes.
+    LaunchedEffect(
+        continuousVoiceMode,
+        hudErrorRestartTick,
+        listening,
+        transcribing,
+        localActing,
+        chatState.isStreaming,
+        chatState.requestInFlight,
+        chatState.speaking,
+        chatState.speechPending,
+        chatState.pendingConfirmation?.createdAtMs,
+    ) {
+        if (!continuousVoiceMode) return@LaunchedEffect
+        if (listening || transcribing || localActing) return@LaunchedEffect
+        if (chatState.isStreaming || chatState.requestInFlight || chatState.speaking || chatState.speechPending) return@LaunchedEffect
+        if (chatState.pendingConfirmation != null) return@LaunchedEffect
+        delay(ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS)
+        if (continuousVoiceMode && !listening && !transcribing && !chatState.speaking) {
+            beginListeningOrRequestMic()
+        }
+    }
+
     LaunchedEffect(stopBusSeq) {
         if (stopBusSeq > handledStopBusSeq) {
             handledStopBusSeq = stopBusSeq
+            continuousVoiceMode = false
             speech.stop()
             listening = false
             transcribing = false
@@ -442,8 +488,14 @@ fun VoiceHudScreen(
     fun handlePrimaryOrbOrMicTap() {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         when (orbState) {
-            OrbState.IDLE, OrbState.SUCCESS, OrbState.ERROR -> beginListeningOrRequestMic()
+            OrbState.IDLE, OrbState.SUCCESS, OrbState.ERROR -> {
+                continuousVoiceMode = true
+                VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
+                beginListeningOrRequestMic()
+            }
             OrbState.LISTENING -> {
+                continuousVoiceMode = false
+                VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 speech.stop()
                 listening = false
                 transcribing = false
@@ -454,10 +506,16 @@ fun VoiceHudScreen(
             OrbState.SPEAKING -> {
                 chatViewModel.stopSpeaking()
                 if (latestSettings.voiceBargeInEnabled) {
+                    continuousVoiceMode = true
+                    VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
                     beginListeningOrRequestMic()
+                } else {
+                    continuousVoiceMode = false
                 }
             }
             OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING -> {
+                continuousVoiceMode = false
+                VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 speech.stop()
                 listening = false
                 transcribing = false

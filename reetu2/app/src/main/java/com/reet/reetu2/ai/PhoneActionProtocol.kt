@@ -502,6 +502,67 @@ object PhoneActionProtocol {
         return PhoneActionCall(tool = tool, args = args, id = id, risk = risk)
     }
 
+    /**
+     * Strict pure-Kotlin JSON object parser for tool call arguments.
+     * Returns `null` on truncated/malformed JSON so partial SSE tool streams
+     * never execute default side effects, and works in JVM tests without `org.json` stubs.
+     */
+    internal fun parseToolArgsObject(jsonText: String): Map<String, String>? {
+        val text = jsonText.trim()
+        if (text.isEmpty() || !text.startsWith("{")) return null
+        if (findMatchingBrace(text, 0) != text.length - 1) return null
+        val end = text.length - 1
+        var i = 1
+        fun skipWs() {
+            while (i < end && text[i].isWhitespace()) i++
+        }
+        skipWs()
+        if (i >= end) return emptyMap()
+        val out = linkedMapOf<String, String>()
+        while (i < end) {
+            skipWs()
+            if (i >= end || text[i] != '"') return null
+            val keyPair = readJsonString(text, i) ?: return null
+            val key = keyPair.first
+            i = keyPair.second
+            skipWs()
+            if (i >= end || text[i] != ':') return null
+            i++
+            skipWs()
+            if (i >= end) return null
+            when {
+                text[i] == '"' -> {
+                    val valPair = readJsonString(text, i) ?: return null
+                    out[key] = valPair.first
+                    i = valPair.second
+                }
+                text.startsWith("null", i) -> i += 4
+                text.startsWith("true", i) -> {
+                    out[key] = "true"
+                    i += 4
+                }
+                text.startsWith("false", i) -> {
+                    out[key] = "false"
+                    i += 5
+                }
+                else -> {
+                    val numMatch = Regex("""^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?""")
+                        .find(text.substring(i, end)) ?: return null
+                    out[key] = numMatch.value
+                    i += numMatch.value.length
+                }
+            }
+            skipWs()
+            if (i < end) {
+                if (text[i] != ',') return null
+                i++
+                skipWs()
+                if (i >= end) return null
+            }
+        }
+        return out
+    }
+
     private fun extractTopLevelObjectField(json: String, field: String): String? {
         var depth = 0
         var i = 0
@@ -844,7 +905,9 @@ object PhoneActionProtocol {
         if (raw.contains('?')) return null
 
         val rawNoWake = stripWakePrefix(raw)
-        val norm = normalizeCommandInput(raw)
+            .replace(Regex("""^(?:ab|abhi|accha|achha|ok|okay)\s+""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val norm = normalizeCommandInput(rawNoWake)
         if (norm.length < 3) return null
 
         // Never intercept questions about Reet/Reetu/Reetly or personal/conversational topics.
@@ -964,6 +1027,20 @@ object PhoneActionProtocol {
             val query = youtubeMatch.groupValues[1].trim()
             if (query.isNotBlank()) {
                 return PhoneActionCall("play_youtube", mapOf("query" to query))
+            }
+        }
+
+        // Named song/bhajan play command without explicit app name:
+        // e.g. "Koi Krishna song play karo" or "Ek Krishna song play karo" (keeps generic "koi gaana chalao" as non-fast-path)
+        val namedSongMatch = Regex(
+            """^(?:(?:koi|ek)\s+)?(.+?)\s+(?:song|bhajan|track)\s+(?:play|chalao|chala|bajao|lagao)(?:\s+(?:karo|krdo|do))?$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+        if (namedSongMatch != null) {
+            val subject = namedSongMatch.groupValues[1].trim()
+            val lowerSub = subject.lowercase(Locale.ROOT)
+            if (subject.length >= 2 && lowerSub !in setOf("koi", "ek", "achha", "good", "new", "naya", "gaana", "gana")) {
+                return PhoneActionCall("play_youtube", mapOf("query" to "$subject song"))
             }
         }
 
@@ -1094,7 +1171,7 @@ object PhoneActionProtocol {
         if (norm in setOf("volume up", "volume badhao", "awaz badhao", "aawaz badhao", "sound up")) {
             return PhoneActionCall("set_volume", mapOf("action" to "up"))
         }
-        if (norm in setOf("volume down", "volume kam karo", "awaz kam karo", "aawaz kam karo", "sound down")) {
+        if (norm in setOf("volume down", "volume kam karo", "volume thoda kam karo", "volume thodi kam karo", "volume kam kar do", "awaz kam karo", "aawaz kam karo", "sound down")) {
             return PhoneActionCall("set_volume", mapOf("action" to "down"))
         }
         if (norm in setOf("mute volume", "volume mute", "phone mute karo", "mute karo", "awaz band karo")) {
@@ -1212,6 +1289,17 @@ object PhoneActionProtocol {
             val target = stripOuterQuotes(closeMatch.groupValues[1])
             val normalizedTarget = if (target == "ये ऐप" || target == "यह ऐप") "current" else target
             return PhoneActionCall("close_app", mapOf("app" to normalizedTarget))
+        }
+
+        val sectionMatch = Regex(
+            """^([a-zA-Z0-9 ._-]{2,32})\s+(?:section|tab)\s+(?:open\s+karo|kholo|open)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+        if (sectionMatch != null) {
+            val tabTarget = stripOuterQuotes(sectionMatch.groupValues[1])
+            if (tabTarget.isNotBlank()) {
+                return PhoneActionCall("tap_text", mapOf("text" to tabTarget))
+            }
         }
 
         val openRegex1 = Regex("""^(?:open|launch|start)\s+([a-zA-Z0-9 ._-]{2,40})$""", RegexOption.IGNORE_CASE)

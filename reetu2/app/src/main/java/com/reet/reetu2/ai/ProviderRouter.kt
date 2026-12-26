@@ -61,8 +61,14 @@ object ProviderRouter {
             )
         }
 
+        // Keep the proxy invariant: when the leading candidate is routed through the proxy,
+        // never promote a direct-key candidate that would bypass it.
+        val requireProxy = primary.useProxy
+
         // 1. Prefer any already-configured candidate that supports images.
-        val existingVision = candidates.firstOrNull { it.model.supportsImages }
+        val existingVision = candidates.firstOrNull {
+            it.model.supportsImages && (!requireProxy || it.useProxy)
+        }
         if (existingVision != null) {
             val reordered = listOf(existingVision) + candidates.filterNot { it === existingVision }
             return VisionRoutingDecision(
@@ -74,7 +80,9 @@ object ProviderRouter {
         }
 
         // 2. If Groq is usable (e.g. default GPT-OSS 20B), promote Groq's built-in Llama 4 Scout vision model.
-        val groqCandidate = candidates.firstOrNull { it.config.type == ProviderType.GROQ }
+        val groqCandidate = candidates.firstOrNull {
+            it.config.type == ProviderType.GROQ && (!requireProxy || it.useProxy)
+        }
         if (groqCandidate != null) {
             val scoutSpec = ModelCatalog.modelsFor(groqCandidate.config)
                 .firstOrNull { it.id == GROQ_VISION_MODEL_ID }
@@ -82,6 +90,7 @@ object ProviderRouter {
                 val visionGroq = groqCandidate.copy(
                     model = scoutSpec,
                     label = "${scoutSpec.label} · ${groqCandidate.config.label}",
+                    useProxy = groqCandidate.useProxy,
                 )
                 return VisionRoutingDecision(
                     candidates = listOf(visionGroq) + candidates,

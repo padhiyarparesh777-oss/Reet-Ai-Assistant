@@ -62,9 +62,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +80,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.phone.PermissionHub
+import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.ReetDeviceAdminReceiver
 import com.reet.reetu2.ui.components.InlineBanner
 import com.reet.reetu2.ui.components.SectionHeader
@@ -90,6 +94,9 @@ import com.reet.reetu2.ui.theme.ReetuRadius
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vision.ScreenVisionBus
 import com.reet.reetu2.vision.ScreenVisionStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PermissionsScreen(
@@ -99,7 +106,7 @@ fun PermissionsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val type = LocalReetuTypography.current
 
-    var perms by remember { mutableStateOf(PermissionHub.snapshot(context)) }
+    var perms by remember { mutableStateOf(PermissionSnapshot()) }
     val visionState by ScreenVisionBus.state.collectAsStateWithLifecycle()
     var showGrantAll by remember { mutableStateOf(false) }
     var showSideloadGuide by remember(perms.accessibilityOn, perms.overlayGranted, perms.batteryUnrestricted) {
@@ -107,10 +114,26 @@ fun PermissionsScreen(
     }
     var showOptional by remember { mutableStateOf(false) }
     var banner by remember { mutableStateOf<String?>(null) }
-    var lastSinglePermission by remember { mutableStateOf<String?>(null) }
+    var lastSinglePermission by rememberSaveable { mutableStateOf<String?>(null) }
+    var micPermanentlyDenied by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun refreshMicDenialFlag() {
+        micPermanentlyDenied = PermissionPrefs.isMicPermanentlyDenied(context)
+    }
 
     fun refresh() {
-        perms = PermissionHub.snapshot(context)
+        scope.launch {
+            val (snapshot, micDenied) = withContext(Dispatchers.IO) {
+                PermissionHub.snapshot(context) to PermissionPrefs.isMicPermanentlyDenied(context)
+            }
+            perms = snapshot
+            micPermanentlyDenied = micDenied
+        }
+    }
+
+    LaunchedEffect(context) {
+        refresh()
     }
 
     fun openSafely(label: String, block: () -> Unit) {
@@ -133,7 +156,6 @@ fun PermissionsScreen(
     val singlePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        refresh()
         val requested = lastSinglePermission
         lastSinglePermission = null
         val activity = context as? Activity
@@ -146,6 +168,7 @@ fun PermissionsScreen(
             } else {
                 PermissionPrefs.markMicDenied(context, canAskAgain)
             }
+            refreshMicDenialFlag()
         }
         if (!granted) {
             banner = if (requested == Manifest.permission.RECORD_AUDIO && !canAskAgain) {
@@ -154,12 +177,12 @@ fun PermissionsScreen(
                 "Permission denied. App Info → Permissions me jakar allow kar sakte hain."
             }
         }
+        refresh()
     }
 
     val multiPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
-        refresh()
         if (results.containsKey(Manifest.permission.RECORD_AUDIO)) {
             val micGranted = results[Manifest.permission.RECORD_AUDIO] == true
             if (micGranted) {
@@ -170,6 +193,7 @@ fun PermissionsScreen(
                     ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
                 PermissionPrefs.markMicDenied(context, canAskAgain)
             }
+            refreshMicDenialFlag()
         }
         val denied = results.filterValues { !it }.keys
         if (denied.isNotEmpty()) {
@@ -181,6 +205,7 @@ fun PermissionsScreen(
                 "${denied.size} permission(s) denied. App Info → Permissions me jakar allow kar sakte hain."
             }
         }
+        refresh()
     }
 
     val adminLauncher = rememberLauncherForActivityResult(
@@ -379,10 +404,21 @@ fun PermissionsScreen(
                     PermissionRow(
                         title = "Microphone",
                         purpose = "Voice commands aur speech recognition sunne ke liye.",
+                        hint = if (micPermanentlyDenied && !perms.micGranted) {
+                            "Microphone permanently denied hai — Android prompt dobara nahi aayega. App Info → Permissions → Microphone se Allow karein."
+                        } else {
+                            null
+                        },
                         granted = perms.micGranted,
                         icon = Icons.Outlined.Mic,
-                        actionLabel = "Allow",
-                        onAction = { launchSinglePermission(Manifest.permission.RECORD_AUDIO) },
+                        actionLabel = if (micPermanentlyDenied && !perms.micGranted) "App Info" else "Allow",
+                        onAction = {
+                            if (micPermanentlyDenied && !perms.micGranted) {
+                                openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                            } else {
+                                launchSinglePermission(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
                         onGrantedAction = {
                             openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
                         },
@@ -528,9 +564,12 @@ fun PermissionsScreen(
                                     }
                                 }
                                 ScreenVisionStatus.REQUESTING_PERMISSION -> {
-                                    TextButton(onClick = { ScreenVisionBus.resetStopped() }) {
-                                        Text("Cancel", style = type.label, color = ReetuColors.textSecondary)
-                                    }
+                                    Text(
+                                        text = "Waiting for system consent…",
+                                        style = type.meta,
+                                        color = ReetuColors.textSecondary,
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                    )
                                 }
                             }
                         }
@@ -748,7 +787,7 @@ fun PermissionsScreen(
                         PermissionRow(
                             title = "Keyboard (${perms.activeInputMethodLabel})",
                             purpose = "Input methods aur Gboard typing settings.",
-                            granted = perms.accessibilityOn,
+                            granted = perms.activeInputMethodLabel.isNotBlank(),
                             icon = Icons.Outlined.Keyboard,
                             actionLabel = "Open",
                             isEssential = false,
