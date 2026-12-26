@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -108,43 +109,78 @@ private fun buildReetuTypography(scale: Float): ReetuTypographyTokens {
     )
 }
 
-private val ReetuColorScheme = darkColorScheme(
-    primary = ReetuColors.accent,
-    onPrimary = ReetuColors.accentInk,
-    primaryContainer = ReetuColors.accentSoft,
-    onPrimaryContainer = ReetuColors.accent,
-    secondary = ReetuColors.textSecondary,
-    onSecondary = ReetuColors.bg,
-    secondaryContainer = ReetuColors.surface2,
-    onSecondaryContainer = ReetuColors.textPrimary,
-    tertiary = ReetuColors.accent,
-    onTertiary = ReetuColors.accentInk,
-    background = ReetuColors.bg,
-    onBackground = ReetuColors.textPrimary,
-    surface = ReetuColors.surface1,
-    onSurface = ReetuColors.textPrimary,
-    surfaceVariant = ReetuColors.surface2,
-    onSurfaceVariant = ReetuColors.textSecondary,
-    surfaceContainerLowest = ReetuColors.bg,
-    surfaceContainerLow = ReetuColors.surface1,
-    surfaceContainer = ReetuColors.surface1,
-    surfaceContainerHigh = ReetuColors.surface2,
-    surfaceContainerHighest = ReetuColors.surface3,
-    outline = ReetuColors.hairline,
-    outlineVariant = ReetuColors.hairline,
-    error = ReetuColors.danger,
-    onError = Color(0xFF2E0808),
-    errorContainer = ReetuColors.danger.copy(alpha = 0.14f),
-    onErrorContainer = ReetuColors.danger,
-    scrim = ReetuColors.scrim,
-)
+private fun buildReetuColorScheme(pinkTheme: Boolean) = if (pinkTheme) {
+    lightColorScheme(
+        primary = ReetuColors.accent,
+        onPrimary = ReetuColors.accentInk,
+        primaryContainer = ReetuColors.accentSoft,
+        onPrimaryContainer = ReetuColors.textPrimary,
+        secondary = ReetuColors.textSecondary,
+        onSecondary = ReetuColors.bg,
+        secondaryContainer = ReetuColors.surface2,
+        onSecondaryContainer = ReetuColors.textPrimary,
+        tertiary = ReetuColors.accent,
+        onTertiary = ReetuColors.accentInk,
+        background = ReetuColors.bg,
+        onBackground = ReetuColors.textPrimary,
+        surface = ReetuColors.surface1,
+        onSurface = ReetuColors.textPrimary,
+        surfaceVariant = ReetuColors.surface2,
+        onSurfaceVariant = ReetuColors.textSecondary,
+        surfaceContainerLowest = ReetuColors.bg,
+        surfaceContainerLow = ReetuColors.surface1,
+        surfaceContainer = ReetuColors.surface1,
+        surfaceContainerHigh = ReetuColors.surface2,
+        surfaceContainerHighest = ReetuColors.surface3,
+        outline = ReetuColors.hairline,
+        outlineVariant = ReetuColors.hairline,
+        error = ReetuColors.danger,
+        onError = Color(0xFFFFFFFF),
+        errorContainer = ReetuColors.danger.copy(alpha = 0.14f),
+        onErrorContainer = ReetuColors.danger,
+        scrim = ReetuColors.scrim,
+    )
+} else {
+    darkColorScheme(
+        primary = ReetuColors.accent,
+        onPrimary = ReetuColors.accentInk,
+        primaryContainer = ReetuColors.accentSoft,
+        onPrimaryContainer = ReetuColors.accent,
+        secondary = ReetuColors.textSecondary,
+        onSecondary = ReetuColors.bg,
+        secondaryContainer = ReetuColors.surface2,
+        onSecondaryContainer = ReetuColors.textPrimary,
+        tertiary = ReetuColors.accent,
+        onTertiary = ReetuColors.accentInk,
+        background = ReetuColors.bg,
+        onBackground = ReetuColors.textPrimary,
+        surface = ReetuColors.surface1,
+        onSurface = ReetuColors.textPrimary,
+        surfaceVariant = ReetuColors.surface2,
+        onSurfaceVariant = ReetuColors.textSecondary,
+        surfaceContainerLowest = ReetuColors.bg,
+        surfaceContainerLow = ReetuColors.surface1,
+        surfaceContainer = ReetuColors.surface1,
+        surfaceContainerHigh = ReetuColors.surface2,
+        surfaceContainerHighest = ReetuColors.surface3,
+        outline = ReetuColors.hairline,
+        outlineVariant = ReetuColors.hairline,
+        error = ReetuColors.danger,
+        onError = Color(0xFF2E0808),
+        errorContainer = ReetuColors.danger.copy(alpha = 0.14f),
+        onErrorContainer = ReetuColors.danger,
+        scrim = ReetuColors.scrim,
+    )
+}
 
 @Composable
 fun ReetuTheme(
     fontScale: Float = 1.0f,
     animations: Boolean = true,
+    pinkTheme: Boolean = ReetuColors.isPinkTheme,
     content: @Composable () -> Unit,
 ) {
+    ReetuColors.applyPinkTheme(pinkTheme)
     val context = LocalContext.current
     val systemAnimatorScale = remember(context) {
         runCatching {
@@ -156,7 +192,8 @@ fun ReetuTheme(
         }.getOrDefault(1f)
     }
     val effectiveAnimations = animations && systemAnimatorScale > 0f
-    val tokens = remember(fontScale) { buildReetuTypography(fontScale) }
+    val tokens = remember(fontScale, pinkTheme) { buildReetuTypography(fontScale) }
+    val colorScheme = remember(pinkTheme) { buildReetuColorScheme(pinkTheme) }
 
     val base = Typography()
     val materialTypography = Typography(
@@ -185,14 +222,14 @@ fun ReetuTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = false
-                isAppearanceLightNavigationBars = false
+                isAppearanceLightStatusBars = pinkTheme
+                isAppearanceLightNavigationBars = pinkTheme
             }
         }
     }
 
     MaterialTheme(
-        colorScheme = ReetuColorScheme,
+        colorScheme = colorScheme,
         typography = materialTypography,
         shapes = Shapes(
             extraSmall = RoundedCornerShape(ReetuRadius.sm),
@@ -230,17 +267,19 @@ fun ReetTheme(
 val LocalAnimationsEnabled = staticCompositionLocalOf { true }
 val LocalReetuTypography = staticCompositionLocalOf { buildReetuTypography(1.0f) }
 
-val InlineCodeStyle = TextStyle(
-    fontFamily = FontFamily.Monospace,
-    fontSize = 13.sp,
-    background = ReetuColors.surface2,
-    color = ReetuColors.textPrimary,
-)
+val InlineCodeStyle: TextStyle
+    get() = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 13.sp,
+        background = ReetuColors.surface2,
+        color = ReetuColors.textPrimary,
+    )
 
-val MonospaceBlockStyle = TextStyle(
-    fontFamily = FontFamily.Monospace,
-    fontSize = 13.sp,
-    lineHeight = 20.sp,
-    fontFeatureSettings = "tnum",
-    color = ReetuColors.textPrimary,
-)
+val MonospaceBlockStyle: TextStyle
+    get() = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 13.sp,
+        lineHeight = 20.sp,
+        fontFeatureSettings = "tnum",
+        color = ReetuColors.textPrimary,
+    )

@@ -242,6 +242,21 @@ class ChatEngine(
                     "You are Reetu (Reetu2.0) in Jarvis mode: crisp, calm, ultra-efficient everyday phone assistant. " +
                         "No filler, no fluff, never romantic.",
                 )
+                ReetuStyle.GIRLFRIEND -> {
+                    val petName = settings.petNameForUser.trim().ifBlank { "Babyyy" }
+                    val userName = settings.userName.trim()
+                    val personality = settings.girlfriendPersonality
+                    appendLine(
+                        "You are Reetu (Reetu2.0), the user's loving, sweet, caring girlfriend companion on Android — " +
+                            "warm, playful and affectionate yet always respectful and safe. " +
+                            "Call the user affectionately as \"$petName\"" +
+                            (if (userName.isNotBlank()) " (their name is $userName)" else "") +
+                            ". Girlfriend personality: ${personality.label} — ${personality.promptHint} " +
+                            "Reply naturally in Hindi, Hinglish or English according to the user's language and mood " +
+                            "(respecting the language setting below), keep spoken replies short and sweet, " +
+                            "and stay completely truthful about phone actions — never claim an action happened unless the tool returned ok=true.",
+                    )
+                }
             }
             appendLine(
                 "Language: Hinglish-first (natural Hindi grammar in Latin script with English tech terms), " +

@@ -253,6 +253,40 @@ enum class ResponseStyle(val label: String, val instruction: String) {
 enum class ReetuStyle(val label: String, val instruction: String) {
     WARM("Warm Reetu", "Calm, warm, quietly confident everyday phone assistant."),
     JARVIS("Crisp Jarvis", "Crisp, ultra-concise, precision-first Jarvis-style phone assistant."),
+    GIRLFRIEND("Cute Girlfriend", "Sweet, caring girlfriend companion calling user affectionately."),
+}
+
+enum class CompanionVisualMode(val label: String) {
+    KITTEN_STICKER("Kitten Reet Sticker"),
+    OBSIDIAN_ORB("Obsidian Gold 3D Orb"),
+}
+
+enum class ReetAnimSpeed(val label: String, val durationMultiplier: Float) {
+    SLOW("Slow", 1.45f),
+    NORMAL("Normal", 1.0f),
+    FAST("Fast", 0.65f),
+}
+
+enum class GirlfriendPersonality(val label: String, val promptHint: String) {
+    SWEET("Sweet", "Warm, soft, caring and nurturing — gentle Hinglish/English affection, always respectful."),
+    ROMANTIC("Romantic", "Tender and affectionate — sweet compliments and little romantic lines in Hinglish/English, keeping it respectful and tasteful."),
+    FUNNY("Funny", "Playful and teasing — light jokes and cute banter in Hinglish/English while staying caring and respectful."),
+    JEALOUS_CUTE("Jealous Cute", "Cute, pouty and mildly possessive in a playful way — tease lightly if the user mentions someone else, never toxic or controlling."),
+    SHY("Shy", "Bashful and soft-spoken — sweet, hesitant compliments and gentle Hinglish/English replies with blushing warmth, always respectful."),
+}
+
+enum class ReetIdleAnim(val label: String) {
+    BREATHING("Breathing"),
+    BLINK("Blink"),
+    TAIL_WAG("Tail Wag"),
+    SWAY("Sway"),
+    LOOK_AROUND("Look Around"),
+    WINK("Wink"),
+    PAW_WAVE("Paw Wave"),
+    HAPPY_JUMP("Happy Jump"),
+    SHY("Shy"),
+    SLEEP("Sleep"),
+    LOVE("Love"),
 }
 
 data class AppSettings(
@@ -304,7 +338,7 @@ data class AppSettings(
     // Legacy fields kept only for unowned Settings UI compilation; neutralized in SettingsRepository.
     @Deprecated("Removed in Reetu2.0; always false.")
     val reetPersonaEnabled: Boolean = false,
-    val reetuStyle: ReetuStyle = ReetuStyle.WARM,
+    val reetuStyle: ReetuStyle = ReetuStyle.GIRLFRIEND,
     val autoSaveMemories: Boolean = true,
     @Deprecated("Removed in Reetu2.0; legacy romance backfill disabled.")
     val reetBackstorySeeded: Boolean = false,
@@ -317,6 +351,30 @@ data class AppSettings(
     val firebaseUserEmail: String = "",
     val firebaseUserId: String = "",
     val lastCloudSyncAt: Long = 0L,
+    // Companion, Cute Pink theme & voice features
+    val cutePinkThemeEnabled: Boolean = true,
+    val companionVisualMode: CompanionVisualMode = CompanionVisualMode.KITTEN_STICKER,
+    val characterSizeDp: Float = 96f,
+    val characterOpacity: Float = 1.0f,
+    val thoughtBubbleEnabled: Boolean = true,
+    val thoughtBubbleSize: Float = 1.0f,
+    val bubbleCycleSeconds: Int = 6,
+    val animationSpeed: ReetAnimSpeed = ReetAnimSpeed.NORMAL,
+    val idleAnimationEnabled: Boolean = true,
+    val enabledIdleAnimations: Set<String> = ReetIdleAnim.entries.map { it.name }.toSet(),
+    val autoHideOnEdge: Boolean = true,
+    val edgeHidePercent: Int = 45,
+    val snapToEdge: Boolean = true,
+    val voiceEnabled: Boolean = true,
+    val voicePitch: Float = 1.15f,
+    val wakeWordEnabled: Boolean = true,
+    val customWakeWord: String = "Reet",
+    val girlfriendPersonality: GirlfriendPersonality = GirlfriendPersonality.SWEET,
+    val petNameForUser: String = "Babyyy",
+    val startOnBoot: Boolean = false,
+    val showOnLockScreen: Boolean = false,
+    val vibrateOnTap: Boolean = true,
+    val soundEffectsEnabled: Boolean = false,
 )
 
 // ---------------------------------------------------------------------------

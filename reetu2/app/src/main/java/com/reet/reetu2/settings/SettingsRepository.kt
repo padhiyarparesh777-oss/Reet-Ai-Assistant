@@ -12,7 +12,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AccentColor
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.CompanionVisualMode
+import com.reet.reetu2.core.GirlfriendPersonality
 import com.reet.reetu2.core.ImageProviderType
+import com.reet.reetu2.core.ReetAnimSpeed
+import com.reet.reetu2.core.ReetIdleAnim
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
@@ -40,6 +44,17 @@ class SettingsRepository(context: Context) {
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { prefs -> prefs.write(transform(prefs.toSettings())) }
+    }
+
+    /**
+     * Resets all companion/app settings to defaults while leaving Keystore API keys
+     * untouched. Onboarding completion is preserved by default.
+     */
+    suspend fun resetCompanionSettings(preserveOnboarding: Boolean = true) {
+        dataStore.edit { prefs ->
+            val onboardingDone = if (preserveOnboarding) prefs.toSettings().onboardingDone else false
+            prefs.write(AppSettings(onboardingDone = onboardingDone))
+        }
     }
 
     /** Atomically persists the floating-orb toggle without rewriting unrelated settings. */
@@ -130,7 +145,7 @@ class SettingsRepository(context: Context) {
         screenVisionContextEnabled = this[Keys.SCREEN_VISION_CONTEXT] ?: true,
         voiceBargeInEnabled = this[Keys.VOICE_BARGE_IN] ?: true,
         reetPersonaEnabled = false,
-        reetuStyle = this[Keys.REETU_STYLE].toEnum(ReetuStyle.WARM),
+        reetuStyle = this[Keys.REETU_STYLE].toEnum(ReetuStyle.GIRLFRIEND),
         autoSaveMemories = this[Keys.AUTO_SAVE_MEMORIES] ?: true,
         reetBackstorySeeded = this[Keys.REET_BACKSTORY_SEEDED] ?: false,
         romanceMemoriesCleaned = this[Keys.ROMANCE_MEMORIES_CLEANED] ?: false,
@@ -146,6 +161,36 @@ class SettingsRepository(context: Context) {
         firebaseUserEmail = this[Keys.FIREBASE_USER_EMAIL].orEmpty(),
         firebaseUserId = this[Keys.FIREBASE_USER_ID].orEmpty(),
         lastCloudSyncAt = this[Keys.LAST_CLOUD_SYNC_AT] ?: 0L,
+        cutePinkThemeEnabled = this[Keys.CUTE_PINK_THEME] ?: true,
+        companionVisualMode = this[Keys.COMPANION_VISUAL_MODE].toEnum(CompanionVisualMode.KITTEN_STICKER),
+        characterSizeDp = (this[Keys.CHARACTER_SIZE_DP] ?: 96f).coerceIn(50f, 250f),
+        characterOpacity = (this[Keys.CHARACTER_OPACITY] ?: 1.0f).coerceIn(0.30f, 1.0f),
+        thoughtBubbleEnabled = this[Keys.THOUGHT_BUBBLE_ENABLED] ?: true,
+        thoughtBubbleSize = (this[Keys.THOUGHT_BUBBLE_SIZE] ?: 1.0f).coerceIn(0.75f, 1.5f),
+        bubbleCycleSeconds = (this[Keys.BUBBLE_CYCLE_SECONDS] ?: 6).coerceIn(3, 30),
+        animationSpeed = this[Keys.ANIMATION_SPEED].toEnum(ReetAnimSpeed.NORMAL),
+        idleAnimationEnabled = this[Keys.IDLE_ANIMATION_ENABLED] ?: true,
+        enabledIdleAnimations = when (val stored = this[Keys.ENABLED_IDLE_ANIMATIONS]) {
+            null -> ReetIdleAnim.entries.map { it.name }.toSet()
+            else -> if (stored.isBlank()) {
+                emptySet()
+            } else {
+                stored.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            }
+        },
+        autoHideOnEdge = this[Keys.AUTO_HIDE_ON_EDGE] ?: true,
+        edgeHidePercent = (this[Keys.EDGE_HIDE_PERCENT] ?: 45).coerceIn(15, 65),
+        snapToEdge = this[Keys.SNAP_TO_EDGE] ?: true,
+        voiceEnabled = this[Keys.VOICE_ENABLED] ?: true,
+        voicePitch = (this[Keys.VOICE_PITCH] ?: 1.15f).coerceIn(0.6f, 1.6f),
+        wakeWordEnabled = this[Keys.WAKE_WORD_ENABLED] ?: true,
+        customWakeWord = this[Keys.CUSTOM_WAKE_WORD] ?: "Reet",
+        girlfriendPersonality = this[Keys.GIRLFRIEND_PERSONALITY].toEnum(GirlfriendPersonality.SWEET),
+        petNameForUser = this[Keys.PET_NAME_FOR_USER] ?: "Babyyy",
+        startOnBoot = this[Keys.START_ON_BOOT] ?: false,
+        showOnLockScreen = this[Keys.SHOW_ON_LOCK_SCREEN] ?: false,
+        vibrateOnTap = this[Keys.VIBRATE_ON_TAP] ?: true,
+        soundEffectsEnabled = this[Keys.SOUND_EFFECTS_ENABLED] ?: false,
     )
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
@@ -209,6 +254,29 @@ class SettingsRepository(context: Context) {
         this[Keys.FIREBASE_USER_EMAIL] = settings.firebaseUserEmail
         this[Keys.FIREBASE_USER_ID] = settings.firebaseUserId
         this[Keys.LAST_CLOUD_SYNC_AT] = settings.lastCloudSyncAt
+        this[Keys.CUTE_PINK_THEME] = settings.cutePinkThemeEnabled
+        this[Keys.COMPANION_VISUAL_MODE] = settings.companionVisualMode.name
+        this[Keys.CHARACTER_SIZE_DP] = settings.characterSizeDp.coerceIn(50f, 250f)
+        this[Keys.CHARACTER_OPACITY] = settings.characterOpacity.coerceIn(0.30f, 1.0f)
+        this[Keys.THOUGHT_BUBBLE_ENABLED] = settings.thoughtBubbleEnabled
+        this[Keys.THOUGHT_BUBBLE_SIZE] = settings.thoughtBubbleSize.coerceIn(0.75f, 1.5f)
+        this[Keys.BUBBLE_CYCLE_SECONDS] = settings.bubbleCycleSeconds.coerceIn(3, 30)
+        this[Keys.ANIMATION_SPEED] = settings.animationSpeed.name
+        this[Keys.IDLE_ANIMATION_ENABLED] = settings.idleAnimationEnabled
+        this[Keys.ENABLED_IDLE_ANIMATIONS] = settings.enabledIdleAnimations.joinToString(",")
+        this[Keys.AUTO_HIDE_ON_EDGE] = settings.autoHideOnEdge
+        this[Keys.EDGE_HIDE_PERCENT] = settings.edgeHidePercent.coerceIn(15, 65)
+        this[Keys.SNAP_TO_EDGE] = settings.snapToEdge
+        this[Keys.VOICE_ENABLED] = settings.voiceEnabled
+        this[Keys.VOICE_PITCH] = settings.voicePitch.coerceIn(0.6f, 1.6f)
+        this[Keys.WAKE_WORD_ENABLED] = settings.wakeWordEnabled
+        this[Keys.CUSTOM_WAKE_WORD] = settings.customWakeWord
+        this[Keys.GIRLFRIEND_PERSONALITY] = settings.girlfriendPersonality.name
+        this[Keys.PET_NAME_FOR_USER] = settings.petNameForUser
+        this[Keys.START_ON_BOOT] = settings.startOnBoot
+        this[Keys.SHOW_ON_LOCK_SCREEN] = settings.showOnLockScreen
+        this[Keys.VIBRATE_ON_TAP] = settings.vibrateOnTap
+        this[Keys.SOUND_EFFECTS_ENABLED] = settings.soundEffectsEnabled
     }
 
     private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
@@ -276,5 +344,28 @@ class SettingsRepository(context: Context) {
         val FIREBASE_USER_EMAIL = stringPreferencesKey("firebase_user_email")
         val FIREBASE_USER_ID = stringPreferencesKey("firebase_user_id")
         val LAST_CLOUD_SYNC_AT = longPreferencesKey("last_cloud_sync_at")
+        val CUTE_PINK_THEME = booleanPreferencesKey("cute_pink_theme_enabled")
+        val COMPANION_VISUAL_MODE = stringPreferencesKey("companion_visual_mode")
+        val CHARACTER_SIZE_DP = floatPreferencesKey("character_size_dp")
+        val CHARACTER_OPACITY = floatPreferencesKey("character_opacity")
+        val THOUGHT_BUBBLE_ENABLED = booleanPreferencesKey("thought_bubble_enabled")
+        val THOUGHT_BUBBLE_SIZE = floatPreferencesKey("thought_bubble_size")
+        val BUBBLE_CYCLE_SECONDS = intPreferencesKey("bubble_cycle_seconds")
+        val ANIMATION_SPEED = stringPreferencesKey("animation_speed")
+        val IDLE_ANIMATION_ENABLED = booleanPreferencesKey("idle_animation_enabled")
+        val ENABLED_IDLE_ANIMATIONS = stringPreferencesKey("enabled_idle_animations")
+        val AUTO_HIDE_ON_EDGE = booleanPreferencesKey("auto_hide_on_edge")
+        val EDGE_HIDE_PERCENT = intPreferencesKey("edge_hide_percent")
+        val SNAP_TO_EDGE = booleanPreferencesKey("snap_to_edge")
+        val VOICE_ENABLED = booleanPreferencesKey("voice_enabled")
+        val VOICE_PITCH = floatPreferencesKey("voice_pitch")
+        val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
+        val CUSTOM_WAKE_WORD = stringPreferencesKey("custom_wake_word")
+        val GIRLFRIEND_PERSONALITY = stringPreferencesKey("girlfriend_personality")
+        val PET_NAME_FOR_USER = stringPreferencesKey("pet_name_for_user")
+        val START_ON_BOOT = booleanPreferencesKey("start_on_boot")
+        val SHOW_ON_LOCK_SCREEN = booleanPreferencesKey("show_on_lock_screen")
+        val VIBRATE_ON_TAP = booleanPreferencesKey("vibrate_on_tap")
+        val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
     }
 }

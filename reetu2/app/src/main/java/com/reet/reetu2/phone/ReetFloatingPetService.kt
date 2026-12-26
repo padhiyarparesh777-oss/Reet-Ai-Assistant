@@ -1,6 +1,8 @@
 package com.reet.reetu2.phone
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
@@ -21,17 +23,24 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.provider.Settings
 import android.speech.SpeechRecognizer
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -44,14 +53,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import com.reet.reetu2.vision.ScreenVisionBus
-import com.reet.reetu2.vision.ScreenVisionState
-import com.reet.reetu2.vision.ScreenVisionStatus
-import com.reet.reetu2.voice.ContinuousListeningPolicy
-import com.reet.reetu2.voice.SpeechInput
-import com.reet.reetu2.voice.VoiceSessionBus
-import com.reet.reetu2.voice.VoiceSessionState
-import kotlin.math.min
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
@@ -61,14 +62,25 @@ import com.reet.reetu2.MainActivity
 import com.reet.reetu2.R
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.CompanionVisualMode
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.ui.hud.OrbCaptionPolicy
 import com.reet.reetu2.ui.hud.OrbCaptionState
 import com.reet.reetu2.ui.hud.OrbState
+import com.reet.reetu2.ui.hud.ReetPose
+import com.reet.reetu2.ui.hud.ReetThoughtBubbleEngine
 import com.reet.reetu2.ui.hud.ReetuOrbStateBus
 import com.reet.reetu2.ui.hud.reduceOrbState
+import com.reet.reetu2.vision.ScreenVisionBus
+import com.reet.reetu2.vision.ScreenVisionState
+import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.vm.ChatUiState
 import com.reet.reetu2.vm.ChatViewModel
+import com.reet.reetu2.voice.ContinuousListeningPolicy
+import com.reet.reetu2.voice.SpeechInput
+import com.reet.reetu2.voice.VoiceSessionBus
+import com.reet.reetu2.voice.VoiceSessionState
+import com.reet.reetu2.voice.WakeWordMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,7 +92,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * Floating Reetu orb overlay running inside a foreground service over other apps.
@@ -96,10 +111,19 @@ class ReetFloatingPetService : Service() {
 
     private var windowManager: WindowManager? = null
     private var rootLayout: LinearLayout? = null
+    private var characterContainer: FrameLayout? = null
     private var menuCard: LinearLayout? = null
     private var orbView: ReetuOrbOverlayView? = null
+    private var stickerView: ReetStickerOverlayView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var snapAnimator: ValueAnimator? = null
+    private var edgePeekAnimator: ValueAnimator? = null
+    private var isEdgePeeking = false
+    private var isDraggingCharacter = false
+    private var activeCharacterMode: CompanionVisualMode? = null
+    private var activeCharacterSizeDp: Float = -1f
+    private var lastAppliedPinkTheme: Boolean? = null
+    private var lastAppliedBubbleSize: Float = -1f
     private var foregroundStarted = false
     private var micForegroundTypeEnabled = false
     private var preMenuX: Int? = null
@@ -136,6 +160,11 @@ class ReetFloatingPetService : Service() {
     private var headlessAwaitingReplySinceElapsed = 0L
     private var consecutiveSpeechErrors = 0
     private var listenNotBeforeElapsed = 0L
+    private var lastWakeActiveElapsedMs = 0L
+    private var lastTapUpElapsedMs = 0L
+    private var doubleTapFromPeeking = false
+    private var preSingleTapVoicePaused = false
+    private var bubbleHiddenByDoubleTap = false
     private var watchdogToken = 0
     private var startWatchdogRunnable: Runnable? = null
     private var lastOrbPublished: OrbState? = null
@@ -143,12 +172,18 @@ class ReetFloatingPetService : Service() {
     private var captionRoot: LinearLayout? = null
     private var captionScrollView: ScrollView? = null
     private var captionHistoryContainer: LinearLayout? = null
+    private var captionTitleView: TextView? = null
     private var captionUtteranceView: TextView? = null
     private var captionReplyView: TextView? = null
     private var captionStatusView: TextView? = null
     private var captionVisionBadge: TextView? = null
     private var captionStopVisionBtn: TextView? = null
+    private var captionStopAgentBtn: TextView? = null
+    private var captionOpenBtn: TextView? = null
+    private var captionHideBtn: TextView? = null
     private var captionExpandBtn: TextView? = null
+    private var captionMinBtn: TextView? = null
+    private var captionCloseBtn: TextView? = null
     private var captionAttachBtn: TextView? = null
     private var captionLayoutParams: WindowManager.LayoutParams? = null
     private var captionVisible = false
@@ -167,9 +202,33 @@ class ReetFloatingPetService : Service() {
     private var lastHistoryReply = ""
     private var lastCaptionHistoryRenderKey: CaptionHistoryRenderKey? = null
     private val sessionHistory = mutableListOf<Pair<Boolean, String>>()
+
+    private var thoughtBubbleRoot: LinearLayout? = null
+    private var thoughtBubblePill: TextView? = null
+    private var thoughtBubbleDotMedium: View? = null
+    private var thoughtBubbleDotSmall: View? = null
+    private var thoughtBubbleLayoutParams: WindowManager.LayoutParams? = null
+    private var thoughtBubbleVisible = false
+    private var thoughtBubblePlacedAbove = true
+    private var bubbleCycleStep = 0
+    private var lastBubbleCycleElapsedMs = 0L
+    private var lastBubbleTextShown = ""
+    private var bubbleTemporaryOverrideText: String? = null
+    private var bubbleTemporaryOverrideUntilMs = 0L
+
     private val resumeListeningRunnable = Runnable {
         if (!stopping && !ReetForegroundBus.isForeground.value) {
             maybeEvaluateBackgroundListening(SystemClock.elapsedRealtime(), ignoreCooldown = true)
+        }
+    }
+    private val pendingSingleTapRunnable = Runnable {
+        if (!stopping) {
+            onOrbTapped()
+        }
+    }
+    private val edgePeekRunnable = Runnable {
+        if (canAutoEdgePeek()) {
+            setEdgePeeking(peeking = true, animate = true)
         }
     }
 
@@ -178,10 +237,14 @@ class ReetFloatingPetService : Service() {
         val size: Int,
         val lastUser: String,
         val lastReply: String,
+        val pinkTheme: Boolean,
     )
+    private var menuTalkRow: TextView? = null
     private var menuVisionRow: TextView? = null
     private var menuStopVisionRow: TextView? = null
     private var menuStopRow: TextView? = null
+    private var menuOpenRow: TextView? = null
+    private var menuHideRow: TextView? = null
 
     private var serviceStartedAtMs = 0L
     private var screenInteractive = true
@@ -195,7 +258,14 @@ class ReetFloatingPetService : Service() {
     private var longPressTriggered = false
     private val longPressRunnable = Runnable {
         longPressTriggered = true
-        setMenuExpanded(true)
+        lastTapUpElapsedMs = 0L
+        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+        setMenuExpanded(false)
+        if (isEdgePeeking) {
+            setEdgePeeking(peeking = false, animate = true)
+        }
+        performTapVibration()
+        openMain(openVoice = false, openSettings = true)
     }
     private val autoCollapseMenu = Runnable {
         setMenuExpanded(false)
@@ -212,6 +282,7 @@ class ReetFloatingPetService : Service() {
             updateOrbAnimations()
             publishHeadlessOrbState()
             refreshCaptionOverlay()
+            refreshThoughtBubbleOverlay()
         }
     }
 
@@ -226,6 +297,7 @@ class ReetFloatingPetService : Service() {
                 systemAnimationsEnabled = next
                 updateOrbAnimations()
                 orbView?.refreshAnimationGate()
+                stickerView?.refreshAnimationGate()
             }
         }
         systemAnimationsObserver = observer
@@ -263,7 +335,7 @@ class ReetFloatingPetService : Service() {
             }
             ACTION_STOP_ACTIVE -> {
                 if (!foregroundStarted) {
-                    ensureForegroundNotification(ReetuOrbStateBus.state.value)
+                    ensureForegroundNotification(ReetuOrbStateBus.state.value, fromBoot = false)
                 }
                 cancelHideForRestart()
                 stopActiveTurn()
@@ -271,19 +343,20 @@ class ReetFloatingPetService : Service() {
                     stopForegroundAndSelf(startId)
                     return START_NOT_STICKY
                 }
-                return startOverlayOrStop(startId)
+                return startOverlayOrStop(startId, fromBoot = false)
             }
             else -> {
+                val fromBoot = intent?.action == ACTION_BOOT_START
                 cancelHideForRestart()
                 if (!Settings.canDrawOverlays(this)) {
                     // Still honour the startForegroundService() contract before stopping.
                     if (!foregroundStarted) {
-                        ensureForegroundNotification(ReetuOrbStateBus.state.value)
+                        ensureForegroundNotification(ReetuOrbStateBus.state.value, fromBoot = fromBoot)
                     }
                     stopForegroundAndSelf(startId)
                     return START_NOT_STICKY
                 }
-                return startOverlayOrStop(startId)
+                return startOverlayOrStop(startId, fromBoot = fromBoot)
             }
         }
     }
@@ -301,13 +374,19 @@ class ReetFloatingPetService : Service() {
         stopping = false
         if (FloatingOrbLifecyclePolicy.shouldRestoreOverlayOnRestart(wasStopping, rootLayout != null)) {
             rootLayout?.visibility = View.VISIBLE
+            setEdgePeeking(peeking = false, animate = false)
+            refreshCaptionOverlay()
+            refreshThoughtBubbleOverlay(forceTextRefresh = true)
         }
     }
 
-    private fun startOverlayOrStop(startId: Int = latestStartId): Int {
-        if (!ensureForegroundNotification(ReetuOrbStateBus.state.value)) {
+    private fun startOverlayOrStop(startId: Int = latestStartId, fromBoot: Boolean = false): Int {
+        if (!ensureForegroundNotification(ReetuOrbStateBus.state.value, fromBoot = fromBoot)) {
             stopForegroundAndSelf(startId)
             return START_NOT_STICKY
+        }
+        if (!fromBoot && ReetForegroundBus.isForeground.value) {
+            maybeUpgradeForegroundMic()
         }
         if (rootLayout == null) {
             val attached = runCatching { attachOrbOverlay() }.isSuccess && rootLayout != null
@@ -319,8 +398,11 @@ class ReetFloatingPetService : Service() {
             stopForegroundAndSelf(startId)
             return START_NOT_STICKY
         }
+        syncCharacterVisualAndSize()
+        applyOverlayTheme(lastSettings.cutePinkThemeEnabled)
         updateOrbAnimations()
         startBackgroundEngine()
+        scheduleEdgePeekIfEligible()
         return START_STICKY
     }
 
@@ -330,15 +412,20 @@ class ReetFloatingPetService : Service() {
         val lp = layoutParams ?: return
         val wm = windowManager ?: return
         setMenuExpanded(false)
+        setEdgePeeking(peeking = false, animate = false)
         val bounds = currentScreenBounds(wm)
-        val orbSizePx = (72f * resources.displayMetrics.density).toInt()
-        val minY = (24f * resources.displayMetrics.density).toInt()
-        val maxY = (bounds.height() - (96f * resources.displayMetrics.density).toInt()).coerceAtLeast(minY)
-        lp.x = lp.x.coerceIn(0, (bounds.width() - orbSizePx).coerceAtLeast(0))
+        val sizePx = characterSizePx()
+        val (minY, maxY) = safeYBounds(bounds.height(), sizePx)
+        lp.x = lp.x.coerceIn(0, (bounds.width() - sizePx).coerceAtLeast(0))
         lp.y = lp.y.coerceIn(minY, maxY)
         runCatching { wm.updateViewLayout(container, lp) }
         positionCaptionAttachedToOrb(wm)
-        snapToNearestEdge(container, lp, bounds.width(), orbSizePx)
+        positionThoughtBubble(wm)
+        if (lastSettings.snapToEdge) {
+            snapToNearestEdge(container, lp, bounds.width(), sizePx)
+        } else {
+            scheduleEdgePeekIfEligible()
+        }
     }
 
     private fun hideAndStop(startId: Int = latestStartId, persistDisabled: Boolean = true) {
@@ -383,6 +470,12 @@ class ReetFloatingPetService : Service() {
                 stopSelfResult(startId)
             }
         }
+        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+        mainHandler.removeCallbacks(edgePeekRunnable)
+        snapAnimator?.cancel()
+        edgePeekAnimator?.cancel()
+        isEdgePeeking = false
+        layoutParams?.let { it.flags = it.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS.inv() }
         stopHeadlessListening()
         headlessAwaitingReply = false
         runCatching { headlessVm?.stopSpeaking() }
@@ -391,7 +484,10 @@ class ReetFloatingPetService : Service() {
         rootLayout?.visibility = View.GONE
         captionRoot?.visibility = View.GONE
         captionVisible = false
+        thoughtBubbleRoot?.visibility = View.GONE
+        thoughtBubbleVisible = false
         orbView?.stopAnimations()
+        stickerView?.stopAnimations()
     }
 
     private fun currentScreenBounds(wm: WindowManager): Rect {
@@ -403,8 +499,15 @@ class ReetFloatingPetService : Service() {
         serviceScope.launch {
             ReetuOrbStateBus.state.collect { state ->
                 orbView?.setOrbState(state)
+                stickerView?.setOrbState(state)
+                if (state != OrbState.IDLE) {
+                    unpeekIfNeeded()
+                } else {
+                    scheduleEdgePeekIfEligible()
+                }
                 updateOrbAnimations()
                 refreshNotification(state)
+                refreshThoughtBubbleOverlay(forceTextRefresh = true)
             }
         }
     }
@@ -421,7 +524,11 @@ class ReetFloatingPetService : Service() {
         unregisterScreenReceiver()
         snapAnimator?.cancel()
         snapAnimator = null
+        edgePeekAnimator?.cancel()
+        edgePeekAnimator = null
+        characterContainer?.animate()?.cancel()
         orbView?.animate()?.cancel()
+        stickerView?.animate()?.cancel()
         menuCard?.animate()?.cancel()
         systemAnimationsObserver?.let { observer ->
             runCatching { contentResolver.unregisterContentObserver(observer) }
@@ -438,30 +545,50 @@ class ReetFloatingPetService : Service() {
         runCatching { headlessStore.clear() }
         headlessVm = null
         orbView?.stopAnimations()
+        stickerView?.stopAnimations()
         rootLayout?.let { view ->
             runCatching { windowManager?.removeViewImmediate(view) }
         }
         captionRoot?.let { view ->
             runCatching { windowManager?.removeViewImmediate(view) }
         }
+        thoughtBubbleRoot?.let { view ->
+            runCatching { windowManager?.removeViewImmediate(view) }
+        }
         rootLayout = null
+        characterContainer = null
         menuCard = null
+        menuTalkRow = null
         menuVisionRow = null
         menuStopVisionRow = null
         menuStopRow = null
+        menuOpenRow = null
+        menuHideRow = null
         orbView = null
+        stickerView = null
         layoutParams = null
         captionRoot = null
         captionScrollView = null
         captionHistoryContainer = null
+        captionTitleView = null
         captionUtteranceView = null
         captionReplyView = null
         captionStatusView = null
         captionVisionBadge = null
         captionStopVisionBtn = null
+        captionStopAgentBtn = null
+        captionOpenBtn = null
+        captionHideBtn = null
         captionExpandBtn = null
+        captionMinBtn = null
+        captionCloseBtn = null
         captionAttachBtn = null
         captionLayoutParams = null
+        thoughtBubbleRoot = null
+        thoughtBubblePill = null
+        thoughtBubbleDotMedium = null
+        thoughtBubbleDotSmall = null
+        thoughtBubbleLayoutParams = null
         lastCaptionHistoryRenderKey = null
         preMenuX = null
         windowManager = null
@@ -495,6 +622,7 @@ class ReetFloatingPetService : Service() {
             !isDeviceLocked() &&
             !(powerSave && idle)
         orbView?.setAnimationsEnabled(enabled)
+        stickerView?.setAnimationsEnabled(enabled)
     }
 
     private fun isAudioBusy(ownSessionActive: Boolean): Boolean {
@@ -513,6 +641,7 @@ class ReetFloatingPetService : Service() {
         val foreground = ReetForegroundBus.isForeground.value
         val nowElapsed = SystemClock.elapsedRealtime()
         voiceSessionPausedByUser = true
+        lastWakeActiveElapsedMs = 0L
         mainHandler.removeCallbacks(resumeListeningRunnable)
         stopHeadlessListening()
         headlessAwaitingReply = false
@@ -532,6 +661,8 @@ class ReetFloatingPetService : Service() {
             publishHeadlessOrbState(force = true)
         }
         refreshCaptionOverlay()
+        refreshThoughtBubbleOverlay(forceTextRefresh = true)
+        scheduleEdgePeekIfEligible()
     }
 
     /**
@@ -543,6 +674,7 @@ class ReetFloatingPetService : Service() {
             openMain(openVoice = true)
             return
         }
+        unpeekIfNeeded()
         val nowElapsed = SystemClock.elapsedRealtime()
         val preTapSessionActive = headlessListening || headlessTranscribing || headlessStartPending
         val busyExecutingOrSpeaking = headlessState.speaking ||
@@ -554,6 +686,7 @@ class ReetFloatingPetService : Service() {
 
         if (headlessListening && !busyExecutingOrSpeaking) {
             voiceSessionPausedByUser = true
+            lastWakeActiveElapsedMs = 0L
             mainHandler.removeCallbacks(resumeListeningRunnable)
             stopHeadlessListening()
             VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
@@ -561,6 +694,8 @@ class ReetFloatingPetService : Service() {
             lastCaptionVisibleElapsed = nowElapsed
             publishHeadlessOrbState(force = true)
             refreshCaptionOverlay()
+            refreshThoughtBubbleOverlay(forceTextRefresh = true)
+            scheduleEdgePeekIfEligible()
             return
         }
 
@@ -592,6 +727,7 @@ class ReetFloatingPetService : Service() {
         }
         // Activate continuous listening session and immediately interrupt any ongoing turn/TTS.
         voiceSessionPausedByUser = false
+        lastWakeActiveElapsedMs = nowElapsed
         mainHandler.removeCallbacks(resumeListeningRunnable)
         ReetForegroundTurnBus.requestStop()
         stopHeadlessListening()
@@ -615,7 +751,7 @@ class ReetFloatingPetService : Service() {
         }
     }
 
-    private fun ensureForegroundNotification(state: OrbState): Boolean {
+    private fun ensureForegroundNotification(state: OrbState, fromBoot: Boolean = false): Boolean {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -632,16 +768,16 @@ class ReetFloatingPetService : Service() {
 
         if (!foregroundStarted) {
             val notification = buildNotification(state)
-            foregroundStarted = startForegroundCompat(notification)
+            foregroundStarted = startForegroundCompat(notification, fromBoot = fromBoot)
         }
         return foregroundStarted
     }
 
-    private fun startForegroundCompat(notification: Notification): Boolean {
+    private fun startForegroundCompat(notification: Notification, fromBoot: Boolean = false): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             var started = false
             var withMic = false
-            if (hasMicPermission()) {
+            if (!fromBoot && hasMicPermission()) {
                 started = runCatching {
                     startForeground(
                         NOTIFICATION_ID,
@@ -743,7 +879,7 @@ class ReetFloatingPetService : Service() {
             }
         }
         val contentText = checkinText ?: when (state) {
-            OrbState.IDLE -> "Tap orb to talk. Long-press orb for options."
+            OrbState.IDLE -> "Tap Reet to talk. Long-press for Settings."
             OrbState.LISTENING -> "Listening… bolkar command dein."
             OrbState.THINKING -> "Soch rahi hoon…"
             OrbState.ANALYZING_SCREEN -> "Screen dekh kar samajh rahi hoon…"
@@ -802,6 +938,7 @@ class ReetFloatingPetService : Service() {
 
         serviceScope.launch {
             app.settingsRepository.settings.collect { next ->
+                val prev = lastSettings
                 lastSettings = next
                 settingsLoaded = true
                 if (!next.floatingPetEnabled) {
@@ -816,8 +953,30 @@ class ReetFloatingPetService : Service() {
                 if (ReetForegroundBus.isForeground.value) {
                     maybeUpgradeForegroundMic()
                 }
+                syncCharacterVisualAndSize()
+                if (next.cutePinkThemeEnabled != prev.cutePinkThemeEnabled) {
+                    applyOverlayTheme(next.cutePinkThemeEnabled)
+                }
+                if (!next.autoHideOnEdge && isEdgePeeking) {
+                    setEdgePeeking(peeking = false, animate = true)
+                } else if (isEdgePeeking && next.edgeHidePercent != prev.edgeHidePercent) {
+                    setEdgePeeking(peeking = true, animate = true)
+                }
+                if (next.thoughtBubbleSize != prev.thoughtBubbleSize) {
+                    applyThoughtBubbleStyle()
+                }
+                if (next.bubbleCycleSeconds != prev.bubbleCycleSeconds ||
+                    next.thoughtBubbleEnabled != prev.thoughtBubbleEnabled ||
+                    next.companionVisualMode != prev.companionVisualMode ||
+                    next.petNameForUser != prev.petNameForUser ||
+                    next.girlfriendPersonality != prev.girlfriendPersonality ||
+                    next.reetuStyle != prev.reetuStyle
+                ) {
+                    refreshThoughtBubbleOverlay(forceTextRefresh = true)
+                }
                 updateOrbAnimations()
                 publishHeadlessOrbState()
+                scheduleEdgePeekIfEligible()
             }
         }
 
@@ -835,6 +994,9 @@ class ReetFloatingPetService : Service() {
                     headlessAwaitingReply = false
                 }
                 val speakingNow = state.speaking || state.speechPending
+                if (speakingNow || busyNow) {
+                    unpeekIfNeeded()
+                }
                 if (speakingNow && !(wasSpeaking || wasSpeechPending)) {
                     stopHeadlessListening()
                     VoiceSessionBus.publish(VoiceSessionState.SPEAKING)
@@ -855,6 +1017,9 @@ class ReetFloatingPetService : Service() {
                     !ReetForegroundBus.isForeground.value &&
                     !stopping
                 if ((!state.speaking && wasSpeaking) || (wasBusy && !busyNow)) {
+                    if (!voiceSessionPausedByUser) {
+                        lastWakeActiveElapsedMs = SystemClock.elapsedRealtime()
+                    }
                     listenNotBeforeElapsed = if (!state.speaking && wasSpeaking) {
                         SystemClock.elapsedRealtime() + SPEECH_END_GRACE_MS
                     } else {
@@ -871,6 +1036,10 @@ class ReetFloatingPetService : Service() {
                 }
                 publishHeadlessOrbState()
                 refreshCaptionOverlay()
+                refreshThoughtBubbleOverlay()
+                if (!busyNow && !speakingNow) {
+                    scheduleEdgePeekIfEligible()
+                }
             }
         }
 
@@ -930,10 +1099,13 @@ class ReetFloatingPetService : Service() {
 
         serviceScope.launch {
             ScreenVisionBus.state.collect { vision ->
-                orbView?.setScreenVisionActive(vision.status == ScreenVisionStatus.CAPTURING)
+                val active = vision.status == ScreenVisionStatus.CAPTURING
+                orbView?.setScreenVisionActive(active)
+                stickerView?.setScreenVisionActive(active)
                 refreshVisionControls(vision)
                 publishHeadlessOrbState()
                 refreshCaptionOverlay()
+                refreshThoughtBubbleOverlay()
             }
         }
 
@@ -1004,6 +1176,8 @@ class ReetFloatingPetService : Service() {
                     }
                 }
                 refreshCaptionOverlay()
+                refreshThoughtBubbleOverlay()
+                evaluateEdgePeekOnTick()
                 delay(SERVICE_TICK_MS)
             }
         }
@@ -1076,12 +1250,24 @@ class ReetFloatingPetService : Service() {
         ReetuOrbStateBus.publish(next)
     }
 
+    private fun inWakeGraceWindow(nowElapsed: Long): Boolean =
+        lastWakeActiveElapsedMs > 0L && (nowElapsed - lastWakeActiveElapsedMs) < WAKE_GRACE_WINDOW_MS
+
     private fun ensureHeadlessSpeech(): SpeechInput = headlessSpeech ?: SpeechInput(this).apply {
         silentActivation = true
     }.also { speech ->
         speech.onPartial = { partial ->
             if (backgroundLoopsStarted) {
-                OrbCaptionBus.publishUtterance(partial, final = false)
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val shouldPublishPartial = !lastSettings.wakeWordEnabled ||
+                    inWakeGraceWindow(nowElapsed) ||
+                    WakeWordMatcher.extractCommandAfterWakeWord(
+                        partial,
+                        lastSettings.customWakeWord,
+                    ).matched
+                if (shouldPublishPartial) {
+                    OrbCaptionBus.publishUtterance(partial, final = false)
+                }
             }
         }
         speech.onListeningChanged = { active ->
@@ -1090,12 +1276,16 @@ class ReetFloatingPetService : Service() {
                 headlessTranscribing = false
                 headlessStartPending = false
                 cancelStartWatchdog()
+                unpeekIfNeeded()
                 VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = !voiceSessionPausedByUser)
+            } else {
+                scheduleEdgePeekIfEligible()
             }
             // On end-of-speech SpeechInput emits onTranscribing(true) *before*
             // onListeningChanged(false), so never clear transcribing here.
             publishHeadlessOrbState()
             refreshCaptionOverlay()
+            refreshThoughtBubbleOverlay(forceTextRefresh = true)
         }
         speech.onTranscribing = { active ->
             headlessTranscribing = active
@@ -1103,6 +1293,7 @@ class ReetFloatingPetService : Service() {
                 headlessListening = false
                 headlessStartPending = false
                 cancelStartWatchdog()
+                unpeekIfNeeded()
                 VoiceSessionBus.publish(VoiceSessionState.COMMAND_DETECTED)
             }
             publishHeadlessOrbState()
@@ -1113,7 +1304,65 @@ class ReetFloatingPetService : Service() {
             headlessTranscribing = false
             headlessStartPending = false
             cancelStartWatchdog()
-            dispatchHeadlessCommand(finalText)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val wakeResult = WakeWordMatcher.processTranscript(
+                transcript = finalText,
+                wakeWordEnabled = lastSettings.wakeWordEnabled,
+                customWakeWord = lastSettings.customWakeWord,
+                inActiveGraceWindow = inWakeGraceWindow(nowElapsed),
+            )
+            when {
+                !wakeResult.matched -> {
+                    OrbCaptionBus.finalizeUtterance()
+                    consecutiveSpeechErrors = 0
+                    listenNotBeforeElapsed = 0L
+                    publishHeadlessOrbState()
+                    if (!voiceSessionPausedByUser &&
+                        lastSettings.backgroundListeningEnabled &&
+                        !ReetForegroundBus.isForeground.value &&
+                        !stopping
+                    ) {
+                        VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
+                        mainHandler.removeCallbacks(resumeListeningRunnable)
+                        mainHandler.postDelayed(
+                            resumeListeningRunnable,
+                            ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS,
+                        )
+                    }
+                    scheduleEdgePeekIfEligible()
+                }
+                wakeResult.strippedCommand.isBlank() -> {
+                    lastWakeActiveElapsedMs = nowElapsed
+                    val petName = lastSettings.petNameForUser.trim().ifBlank { "Babyyy" }
+                    val prompt = "Haan $petName, bolo!"
+                    stickerView?.setPoseOverride(ReetPose.LISTENING, durationMs = 2_000L)
+                    bubbleTemporaryOverrideText = prompt
+                    bubbleTemporaryOverrideUntilMs = nowElapsed + 3_200L
+                    OrbCaptionBus.publishStatus(prompt)
+                    lastCaptionVisibleElapsed = nowElapsed
+                    refreshCaptionOverlay()
+                    refreshThoughtBubbleOverlay(forceTextRefresh = true)
+                    consecutiveSpeechErrors = 0
+                    listenNotBeforeElapsed = 0L
+                    publishHeadlessOrbState()
+                    if (!voiceSessionPausedByUser &&
+                        lastSettings.backgroundListeningEnabled &&
+                        !ReetForegroundBus.isForeground.value &&
+                        !stopping
+                    ) {
+                        VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
+                        mainHandler.removeCallbacks(resumeListeningRunnable)
+                        mainHandler.postDelayed(
+                            resumeListeningRunnable,
+                            ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS,
+                        )
+                    }
+                }
+                else -> {
+                    lastWakeActiveElapsedMs = nowElapsed
+                    dispatchHeadlessCommand(wakeResult.strippedCommand)
+                }
+            }
         }
         speech.onErrorCode = { code, message ->
             headlessListening = false
@@ -1337,6 +1586,7 @@ class ReetFloatingPetService : Service() {
 
     // -- interactive floating live text & conversation overlay -------------
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun attachCaptionOverlay(wm: WindowManager) {
         if (captionRoot != null) return
         val density = resources.displayMetrics.density
@@ -1440,6 +1690,20 @@ class ReetFloatingPetService : Service() {
         ) {
             stopActiveTurn()
         }
+        val openBtn = makeActionChip(
+            label = "Open",
+            textColor = Color.parseColor("#FFFFFFFF"),
+            fillColor = Color.parseColor("#FF181818"),
+        ) {
+            openMain(openVoice = false)
+        }
+        val hideBtn = makeActionChip(
+            label = "Hide",
+            textColor = Color.parseColor("#FFFF5A52"),
+            fillColor = Color.parseColor("#FF241414"),
+        ) {
+            hideAndStop()
+        }
         val expandBtn = makeActionChip(
             label = "Expand",
             textColor = Color.parseColor("#FFEBEBEB"),
@@ -1481,6 +1745,8 @@ class ReetFloatingPetService : Service() {
         headerActions.addView(visionBadge)
         headerActions.addView(stopVisionBtn)
         headerActions.addView(stopAgentBtn)
+        headerActions.addView(openBtn)
+        headerActions.addView(hideBtn)
         headerActions.addView(expandBtn)
         headerActions.addView(minBtn)
         headerActions.addView(closeBtn)
@@ -1508,6 +1774,8 @@ class ReetFloatingPetService : Service() {
         titleView.setOnTouchListener { _, event ->
             val clp = captionLayoutParams ?: return@setOnTouchListener false
             val bounds = currentScreenBounds(wm)
+            val sizePx = characterSizePx()
+            val (minY, maxY) = safeYBounds(bounds.height(), sizePx)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     capDownRawX = event.rawX
@@ -1528,15 +1796,21 @@ class ReetFloatingPetService : Service() {
                     val dy = event.rawY - capDownRawY
                     if (!capMoved && (abs(dx) > capSlop || abs(dy) > capSlop)) {
                         capMoved = true
+                        if (!detachedCaptionMode && isEdgePeeking) {
+                            setEdgePeeking(peeking = false, animate = false)
+                            val olp = layoutParams
+                            if (olp != null) capStartX = olp.x
+                        }
                     }
                     if (capMoved) {
                         if (!detachedCaptionMode) {
                             val olp = layoutParams ?: return@setOnTouchListener false
                             val orbContainer = rootLayout ?: return@setOnTouchListener false
-                            olp.x = (capStartX + dx).toInt().coerceIn(0, (bounds.width() - dp(72f)).coerceAtLeast(0))
-                            olp.y = (capStartY + dy).toInt().coerceIn(dp(24f), (bounds.height() - dp(96f)).coerceAtLeast(dp(24f)))
+                            olp.x = (capStartX + dx).toInt().coerceIn(0, (bounds.width() - sizePx).coerceAtLeast(0))
+                            olp.y = (capStartY + dy).toInt().coerceIn(minY, maxY)
                             runCatching { wm.updateViewLayout(orbContainer, olp) }
                             positionCaptionAttachedToOrb(wm)
+                            positionThoughtBubble(wm)
                         } else {
                             val w = root.width.takeIf { it > 0 } ?: maxPanelWidth
                             val h = root.height.takeIf { it > 0 } ?: dp(140f)
@@ -1552,7 +1826,11 @@ class ReetFloatingPetService : Service() {
                         val olp = layoutParams
                         val orbContainer = rootLayout
                         if (olp != null && orbContainer != null) {
-                            snapToNearestEdge(orbContainer, olp, bounds.width(), dp(72f))
+                            if (lastSettings.snapToEdge) {
+                                snapToNearestEdge(orbContainer, olp, bounds.width(), sizePx)
+                            } else {
+                                scheduleEdgePeekIfEligible()
+                            }
                         }
                     }
                     true
@@ -1664,15 +1942,23 @@ class ReetFloatingPetService : Service() {
         captionScrollView = scrollView
         captionHistoryContainer = historyContainer
         lastCaptionHistoryRenderKey = null
+        captionTitleView = titleView
         captionUtteranceView = utteranceView
         captionReplyView = replyView
         captionStatusView = statusView
         captionVisionBadge = visionBadge
         captionStopVisionBtn = stopVisionBtn
+        captionStopAgentBtn = stopAgentBtn
+        captionOpenBtn = openBtn
+        captionHideBtn = hideBtn
         captionExpandBtn = expandBtn
+        captionMinBtn = minBtn
+        captionCloseBtn = closeBtn
         captionAttachBtn = attachBtn
         captionLayoutParams = lp
         captionVisible = false
+        lastAppliedPinkTheme = null
+        applyOverlayTheme(lastSettings.cutePinkThemeEnabled)
         positionCaptionAttachedToOrb(wm)
         refreshVisionControls(ScreenVisionBus.state.value)
         bindCaptionViews(OrbCaptionBus.state.value)
@@ -1715,10 +2001,16 @@ class ReetFloatingPetService : Service() {
         }
 
         val olp = layoutParams ?: return
+        val sizePx = characterSizePx()
+        val visibleOrbX = EdgePeekPolicy.attachedVisibleOrbX(
+            rawOrbX = olp.x,
+            screenWidthPx = bounds.width(),
+            orbSizePx = sizePx,
+        )
         val coords = OrbAttachedPanelLayoutPolicy.compute(
-            orbX = olp.x,
+            orbX = visibleOrbX,
             orbY = olp.y,
-            orbSizePx = dp(72f),
+            orbSizePx = sizePx,
             panelWidthPx = panelWidth,
             panelHeightPx = measuredH,
             screenWidthPx = bounds.width(),
@@ -1770,27 +2062,32 @@ class ReetFloatingPetService : Service() {
     }
 
     private fun refreshVisionControls(vision: ScreenVisionState) {
+        val pink = lastSettings.cutePinkThemeEnabled
+        val activeColor = Color.parseColor(if (pink) "#FFE91E63" else "#FFFFC83D")
+        val pausedColor = Color.parseColor(if (pink) "#FFE68A00" else "#FFFFB74D")
+        val protectedColor = Color.parseColor(if (pink) "#FFD93025" else "#FFFF8A65")
+        val idleColor = Color.parseColor(if (pink) "#FF7A4560" else "#FFA8A8A8")
         captionVisionBadge?.apply {
             when (vision.status) {
                 ScreenVisionStatus.CAPTURING -> {
                     text = "Vision LIVE"
-                    setTextColor(Color.parseColor("#FFFFC83D"))
+                    setTextColor(activeColor)
                 }
                 ScreenVisionStatus.PAUSED -> {
                     text = "Vision PAUSED"
-                    setTextColor(Color.parseColor("#FFFFB74D"))
+                    setTextColor(pausedColor)
                 }
                 ScreenVisionStatus.PROTECTED_SCREEN -> {
                     text = "Protected"
-                    setTextColor(Color.parseColor("#FFFF8A65"))
+                    setTextColor(protectedColor)
                 }
                 ScreenVisionStatus.REQUESTING_PERMISSION -> {
                     text = "Allowing…"
-                    setTextColor(Color.parseColor("#FFBDBDBD"))
+                    setTextColor(idleColor)
                 }
                 else -> {
                     text = "See Screen"
-                    setTextColor(Color.parseColor("#FFA8A8A8"))
+                    setTextColor(idleColor)
                 }
             }
         }
@@ -1822,6 +2119,7 @@ class ReetFloatingPetService : Service() {
         val density = resources.displayMetrics.density
         fun dp(v: Float): Int = (v * density).toInt()
         captionExpandBtn?.text = if (captionExpanded) "Compact" else "Expand"
+        val pink = lastSettings.cutePinkThemeEnabled
 
         val historyBox = captionHistoryContainer
         if (historyBox != null) {
@@ -1830,19 +2128,20 @@ class ReetFloatingPetService : Service() {
                 size = sessionHistory.size,
                 lastUser = lastHistoryUser,
                 lastReply = lastHistoryReply,
+                pinkTheme = pink,
             )
             if (renderKey != lastCaptionHistoryRenderKey) {
                 lastCaptionHistoryRenderKey = renderKey
                 if (captionExpanded && sessionHistory.isNotEmpty()) {
                     historyBox.removeAllViews()
                     val prior = if (sessionHistory.size > 1) sessionHistory.dropLast(1) else emptyList()
+                    val userHistColor = Color.parseColor(if (pink) "#FFE91E63" else "#BFFFCA58")
+                    val reetHistColor = Color.parseColor(if (pink) "#FF331122" else "#FFD4D4D4")
                     prior.takeLast(12).forEach { (isUser, line) ->
                         historyBox.addView(
                             TextView(this).apply {
                                 text = (if (isUser) "You: " else "Reet: ") + line
-                                setTextColor(
-                                    if (isUser) Color.parseColor("#BFFFCA58") else Color.parseColor("#FFD4D4D4"),
-                                )
+                                setTextColor(if (isUser) userHistColor else reetHistColor)
                                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                                 setPadding(0, dp(2f), 0, dp(4f))
                             },
@@ -1925,8 +2224,653 @@ class ReetFloatingPetService : Service() {
         if (captionVisible != show || root.visibility != desired) {
             captionVisible = show
             root.visibility = desired
+            refreshThoughtBubbleOverlay()
         }
         windowManager?.let { updateCaptionWindowOffset(it) }
+    }
+
+    private fun applyOverlayTheme(pink: Boolean) {
+        if (lastAppliedPinkTheme == pink) return
+        lastAppliedPinkTheme = pink
+        val density = resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density).toInt()
+
+        val cardFill = if (pink) Color.argb(244, 255, 248, 251) else Color.argb(236, 10, 10, 10)
+        val cardStroke = if (pink) Color.parseColor("#FFF2B8D0") else Color.argb(105, 255, 200, 61)
+        val accentHex = if (pink) "#FFE91E63" else "#FFFFC83D"
+        val primaryHex = if (pink) "#FF331122" else "#FFFFFFFF"
+        val secondaryHex = if (pink) "#FF7A4560" else "#FFA8A8A8"
+        val dangerHex = if (pink) "#FFD93025" else "#FFFF5A52"
+        val chipFill = Color.parseColor(if (pink) "#FFFFE5F0" else "#FF181818")
+        val chipDangerFill = Color.parseColor(if (pink) "#FFFFE8EA" else "#FF241414")
+        val chipStroke = if (pink) Color.parseColor("#FFF2B8D0") else Color.argb(56, 255, 255, 255)
+
+        captionRoot?.background = RoundedCornerShapeDrawable(
+            radiusPx = dp(18f).toFloat(),
+            fillColor = cardFill,
+            strokeWidthPx = dp(1f),
+            strokeColor = cardStroke,
+        )
+        captionTitleView?.setTextColor(Color.parseColor(accentHex))
+        captionUtteranceView?.setTextColor(Color.parseColor(accentHex))
+        captionReplyView?.setTextColor(Color.parseColor(primaryHex))
+        captionStatusView?.setTextColor(Color.parseColor(secondaryHex))
+
+        fun styleChip(view: TextView?, textHex: String, fill: Int) {
+            view ?: return
+            view.setTextColor(Color.parseColor(textHex))
+            view.background = GradientDrawable().apply {
+                setColor(fill)
+                cornerRadius = dp(10f).toFloat()
+                setStroke(dp(1f), chipStroke)
+            }
+        }
+
+        styleChip(
+            captionAttachBtn,
+            if (detachedCaptionMode) secondaryHex else accentHex,
+            chipFill,
+        )
+        styleChip(captionVisionBadge, secondaryHex, chipFill)
+        styleChip(captionStopVisionBtn, dangerHex, chipDangerFill)
+        styleChip(captionStopAgentBtn, dangerHex, chipDangerFill)
+        styleChip(captionOpenBtn, primaryHex, chipFill)
+        styleChip(captionHideBtn, dangerHex, chipDangerFill)
+        styleChip(captionExpandBtn, primaryHex, chipFill)
+        styleChip(captionMinBtn, secondaryHex, chipFill)
+        styleChip(
+            captionCloseBtn,
+            primaryHex,
+            Color.parseColor(if (pink) "#FFFFD8E7" else "#FF212121"),
+        )
+        refreshVisionControls(ScreenVisionBus.state.value)
+        bindCaptionViews(OrbCaptionBus.state.value)
+
+        menuCard?.background = GradientDrawable().apply {
+            setColor(if (pink) Color.parseColor("#FFFFF4F8") else Color.parseColor("#FF0A0A0A"))
+            cornerRadius = dp(14f).toFloat()
+            setStroke(dp(1f), Color.parseColor(if (pink) "#FFF2B8D0" else "#FF2A2A2A"))
+        }
+        fun styleMenuRow(row: TextView?, textHex: String, fillHex: String) {
+            row ?: return
+            row.setTextColor(Color.parseColor(textHex))
+            row.background = GradientDrawable().apply {
+                setColor(Color.parseColor(fillHex))
+                cornerRadius = dp(10f).toFloat()
+                setStroke(dp(1f), Color.parseColor(if (pink) "#FFF2B8D0" else "#FF2A2A2A"))
+            }
+        }
+        styleMenuRow(menuTalkRow, accentHex, if (pink) "#FFFFE5F0" else "#FF2A2110")
+        styleMenuRow(menuVisionRow, accentHex, if (pink) "#FFFFE5F0" else "#FF191610")
+        styleMenuRow(menuStopVisionRow, dangerHex, if (pink) "#FFFFE8EA" else "#FF1F1212")
+        styleMenuRow(menuStopRow, if (pink) "#FFE68A00" else "#FFFFB74D", if (pink) "#FFFFF0E0" else "#FF191410")
+        styleMenuRow(menuOpenRow, primaryHex, if (pink) "#FFFFFFFF" else "#FF121212")
+        styleMenuRow(menuHideRow, dangerHex, if (pink) "#FFFFE8EA" else "#FF121212")
+    }
+
+    private fun attachThoughtBubbleOverlay(wm: WindowManager) {
+        if (thoughtBubbleRoot != null) return
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+        }
+        val pill = TextView(this).apply {
+            setTextColor(Color.parseColor("#FF331122"))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+        }
+        val dotMedium = View(this)
+        val dotSmall = View(this)
+
+        root.addView(pill)
+        root.addView(dotMedium)
+        root.addView(dotSmall)
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+        }
+
+        val added = runCatching {
+            wm.addView(root, lp)
+            true
+        }.getOrDefault(false)
+        if (!added) return
+
+        thoughtBubbleRoot = root
+        thoughtBubblePill = pill
+        thoughtBubbleDotMedium = dotMedium
+        thoughtBubbleDotSmall = dotSmall
+        thoughtBubbleLayoutParams = lp
+        thoughtBubblePlacedAbove = true
+        thoughtBubbleVisible = false
+        lastAppliedBubbleSize = -1f
+        applyThoughtBubbleStyle()
+        refreshThoughtBubbleOverlay(forceTextRefresh = true)
+    }
+
+    private fun applyThoughtBubbleStyle() {
+        val pill = thoughtBubblePill ?: return
+        val dotMed = thoughtBubbleDotMedium ?: return
+        val dotSmall = thoughtBubbleDotSmall ?: return
+        val scale = lastSettings.thoughtBubbleSize.coerceIn(0.75f, 1.5f)
+        if (scale == lastAppliedBubbleSize) return
+        lastAppliedBubbleSize = scale
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density * scale).toInt().coerceAtLeast(1)
+        val strokePx = maxOf(1, (1.5f * density).toInt())
+        val borderColor = Color.parseColor("#FFF2B8D0")
+
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * scale)
+        pill.maxWidth = (180f * density * scale).toInt()
+        pill.setPadding(dp(11f), dp(6f), dp(11f), dp(6f))
+        pill.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 16f * density * scale
+            setColor(Color.WHITE)
+            setStroke(strokePx, borderColor)
+        }
+
+        fun styleDot(dot: View, sizeDp: Float, marginDp: Float) {
+            dot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+                setStroke(strokePx, borderColor)
+            }
+            val size = dp(sizeDp)
+            dot.layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                topMargin = dp(marginDp)
+            }
+        }
+        styleDot(dotMed, 7f, 2f)
+        styleDot(dotSmall, 4.5f, 2f)
+        thoughtBubbleRoot?.let { windowManager?.let { wm -> positionThoughtBubble(wm) } }
+    }
+
+    private fun refreshThoughtBubbleOverlay(forceTextRefresh: Boolean = false) {
+        val wm = windowManager ?: return
+        if (thoughtBubbleRoot == null) {
+            if (!stopping) attachThoughtBubbleOverlay(wm)
+            return
+        }
+        val root = thoughtBubbleRoot ?: return
+        val pill = thoughtBubblePill ?: return
+
+        val inStickerMode = lastSettings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER
+        val show = !stopping &&
+            inStickerMode &&
+            lastSettings.thoughtBubbleEnabled &&
+            !captionVisible &&
+            !bubbleHiddenByDoubleTap &&
+            screenInteractive &&
+            !isDeviceLocked() &&
+            rootLayout?.visibility == View.VISIBLE
+
+        if (!show) {
+            if (thoughtBubbleVisible || root.visibility != View.GONE) {
+                thoughtBubbleVisible = false
+                root.visibility = View.GONE
+            }
+            return
+        }
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val cycleMs = lastSettings.bubbleCycleSeconds.coerceIn(3, 30) * 1_000L
+        if (lastBubbleCycleElapsedMs == 0L) {
+            lastBubbleCycleElapsedMs = nowElapsed
+        } else if (nowElapsed - lastBubbleCycleElapsedMs >= cycleMs) {
+            lastBubbleCycleElapsedMs = nowElapsed
+            bubbleCycleStep++
+        }
+
+        val tempText = bubbleTemporaryOverrideText?.takeIf { nowElapsed < bubbleTemporaryOverrideUntilMs }
+        val resolvedText = tempText ?: run {
+            if (nowElapsed >= bubbleTemporaryOverrideUntilMs) {
+                bubbleTemporaryOverrideText = null
+            }
+            val orbState = ReetuOrbStateBus.state.value
+            val pose = stickerView?.currentPose() ?: ReetThoughtBubbleEngine.poseFor(
+                orbState = orbState,
+                tapReactPose = null,
+                idleStep = bubbleCycleStep,
+                settings = lastSettings,
+            )
+            val cap = OrbCaptionBus.state.value
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            ReetThoughtBubbleEngine.resolveBubbleText(
+                pose = pose,
+                orbState = orbState,
+                hourOfDay = hour,
+                cycleStep = bubbleCycleStep,
+                settings = lastSettings,
+                liveUtterance = cap.utterance,
+                liveReply = cap.reply,
+                liveStatus = cap.status,
+            )
+        }
+
+        if (forceTextRefresh || resolvedText != lastBubbleTextShown) {
+            lastBubbleTextShown = resolvedText
+            pill.text = resolvedText
+        }
+        if (!thoughtBubbleVisible || root.visibility != View.VISIBLE) {
+            thoughtBubbleVisible = true
+            root.visibility = View.VISIBLE
+        }
+        positionThoughtBubble(wm)
+    }
+
+    private fun positionThoughtBubble(wm: WindowManager) {
+        val root = thoughtBubbleRoot ?: return
+        val blp = thoughtBubbleLayoutParams ?: return
+        val olp = layoutParams ?: return
+        val pill = thoughtBubblePill ?: return
+        val dotMed = thoughtBubbleDotMedium ?: return
+        val dotSmall = thoughtBubbleDotSmall ?: return
+
+        val bounds = currentScreenBounds(wm)
+        val density = resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density).toInt()
+
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec((bounds.width() - dp(16f)).coerceAtLeast(dp(80f)), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(bounds.height().coerceAtLeast(dp(80f)), View.MeasureSpec.AT_MOST),
+        )
+        val bubbleW = root.measuredWidth.coerceAtLeast(dp(64f))
+        val bubbleH = root.measuredHeight.coerceAtLeast(dp(34f))
+        val sizePx = characterSizePx()
+
+        val visibleOrbX = EdgePeekPolicy.attachedVisibleOrbX(
+            rawOrbX = olp.x,
+            screenWidthPx = bounds.width(),
+            orbSizePx = sizePx,
+        )
+        val rawX = visibleOrbX + (sizePx - bubbleW) / 2
+        val maxX = (bounds.width() - bubbleW - dp(8f)).coerceAtLeast(dp(8f))
+        val targetX = rawX.coerceIn(dp(8f), maxX)
+
+        val topSafe = maxOf(dp(24f), statusInsetPx + dp(4f))
+        val idealAboveY = olp.y - bubbleH - dp(6f)
+        val placeAbove = idealAboveY >= topSafe
+        if (placeAbove != thoughtBubblePlacedAbove) {
+            thoughtBubblePlacedAbove = placeAbove
+            root.removeAllViews()
+            if (placeAbove) {
+                root.addView(pill)
+                root.addView(dotMed)
+                root.addView(dotSmall)
+            } else {
+                root.addView(dotSmall)
+                root.addView(dotMed)
+                root.addView(pill)
+            }
+        }
+        val targetY = if (placeAbove) {
+            idealAboveY
+        } else {
+            val bottomSafe = maxOf(dp(24f), navInsetPx + imeInsetPx + dp(8f))
+            val maxBelowY = (bounds.height() - bottomSafe - bubbleH).coerceAtLeast(topSafe)
+            (olp.y + sizePx + dp(6f)).coerceIn(topSafe, maxBelowY)
+        }
+
+        if (blp.x != targetX || blp.y != targetY) {
+            blp.x = targetX
+            blp.y = targetY
+            runCatching { wm.updateViewLayout(root, blp) }
+        }
+        val dotShiftX = ((visibleOrbX + sizePx * 0.5f) - (targetX + bubbleW * 0.5f))
+            .coerceIn(-bubbleW * 0.28f, bubbleW * 0.28f)
+        dotMed.translationX = dotShiftX * 0.7f
+        dotSmall.translationX = dotShiftX
+    }
+
+    private fun characterSizePx(): Int =
+        (lastSettings.characterSizeDp.coerceIn(50f, 250f) * resources.displayMetrics.density)
+            .toInt()
+            .coerceAtLeast(1)
+
+    private fun safeYBounds(screenHeight: Int, sizePx: Int): Pair<Int, Int> {
+        val density = resources.displayMetrics.density
+        val minY = maxOf((24f * density).toInt(), statusInsetPx + (4f * density).toInt())
+        val maxY = (screenHeight - navInsetPx - sizePx - (12f * density).toInt()).coerceAtLeast(minY)
+        return minY to maxY
+    }
+
+    private fun syncCharacterVisualAndSize() {
+        val holder = characterContainer ?: return
+        val desiredMode = lastSettings.companionVisualMode
+        val sizePx = characterSizePx()
+
+        if (activeCharacterMode != desiredMode ||
+            (desiredMode == CompanionVisualMode.KITTEN_STICKER && stickerView == null) ||
+            (desiredMode == CompanionVisualMode.OBSIDIAN_ORB && orbView == null)
+        ) {
+            orbView?.stopAnimations()
+            stickerView?.stopAnimations()
+            holder.removeAllViews()
+            val visionActive = ScreenVisionBus.state.value.status == ScreenVisionStatus.CAPTURING
+            val currentState = ReetuOrbStateBus.state.value
+            if (desiredMode == CompanionVisualMode.KITTEN_STICKER) {
+                orbView = null
+                val sticker = ReetStickerOverlayView(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    )
+                    setOrbState(currentState)
+                    setScreenVisionActive(visionActive)
+                    applySettings(lastSettings)
+                }
+                stickerView = sticker
+                holder.addView(sticker)
+            } else {
+                stickerView = null
+                val orb = ReetuOrbOverlayView(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    )
+                    setOrbState(currentState)
+                    setScreenVisionActive(visionActive)
+                }
+                orbView = orb
+                holder.addView(orb)
+            }
+            activeCharacterMode = desiredMode
+        } else {
+            stickerView?.applySettings(lastSettings)
+        }
+
+        if (activeCharacterSizeDp != lastSettings.characterSizeDp) {
+            val prevSizePx = if (activeCharacterSizeDp > 0f) {
+                (activeCharacterSizeDp.coerceIn(50f, 250f) * resources.displayMetrics.density)
+                    .toInt()
+                    .coerceAtLeast(1)
+            } else {
+                sizePx
+            }
+            activeCharacterSizeDp = lastSettings.characterSizeDp
+            holder.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            val wm = windowManager
+            val container = rootLayout
+            val lp = layoutParams
+            if (wm != null && container != null && lp != null) {
+                val bounds = currentScreenBounds(wm)
+                val (minY, maxY) = safeYBounds(bounds.height(), sizePx)
+                lp.y = lp.y.coerceIn(minY, maxY)
+                if (isEdgePeeking) {
+                    val onLeft = (lp.x + prevSizePx / 2) < (bounds.width() / 2)
+                    lp.x = EdgePeekPolicy.computeEdgeX(
+                        onLeftEdge = onLeft,
+                        screenWidthPx = bounds.width(),
+                        characterSizePx = sizePx,
+                        peeking = true,
+                        hidePercent = lastSettings.edgeHidePercent,
+                    )
+                } else {
+                    val tol = (6f * resources.displayMetrics.density).toInt()
+                    val wasOnRightEdge = abs(lp.x - (bounds.width() - prevSizePx)) <= tol
+                    lp.x = if (wasOnRightEdge) {
+                        (bounds.width() - sizePx).coerceAtLeast(0)
+                    } else {
+                        lp.x.coerceIn(0, (bounds.width() - sizePx).coerceAtLeast(0))
+                    }
+                }
+                runCatching { wm.updateViewLayout(container, lp) }
+                positionCaptionAttachedToOrb(wm)
+                positionThoughtBubble(wm)
+            }
+        }
+    }
+
+    private fun isBusyOrActiveForPeek(): Boolean {
+        val state = ReetuOrbStateBus.state.value
+        return state != OrbState.IDLE ||
+            headlessListening ||
+            headlessTranscribing ||
+            headlessStartPending ||
+            headlessAwaitingReply ||
+            headlessState.speaking ||
+            headlessState.speechPending ||
+            headlessState.isStreaming ||
+            headlessState.requestInFlight ||
+            ReetForegroundTurnBus.state.value.busy
+    }
+
+    private fun isOnLeftOrRightEdge(): Boolean {
+        val wm = windowManager ?: return false
+        val lp = layoutParams ?: return false
+        val bounds = currentScreenBounds(wm)
+        val sizePx = characterSizePx()
+        val tol = (6f * resources.displayMetrics.density).toInt()
+        val leftX = EdgePeekPolicy.computeEdgeX(true, bounds.width(), sizePx, peeking = false, lastSettings.edgeHidePercent)
+        val rightX = EdgePeekPolicy.computeEdgeX(false, bounds.width(), sizePx, peeking = false, lastSettings.edgeHidePercent)
+        return abs(lp.x - leftX) <= tol || abs(lp.x - rightX) <= tol
+    }
+
+    private fun canAutoEdgePeek(): Boolean {
+        if (stopping || !lastSettings.autoHideOnEdge || isDraggingCharacter) return false
+        if (rootLayout?.visibility != View.VISIBLE) return false
+        if (menuCard?.visibility == View.VISIBLE) return false
+        if (isBusyOrActiveForPeek()) return false
+        return isOnLeftOrRightEdge()
+    }
+
+    private fun scheduleEdgePeekIfEligible() {
+        mainHandler.removeCallbacks(edgePeekRunnable)
+        if (!isEdgePeeking && canAutoEdgePeek()) {
+            mainHandler.postDelayed(edgePeekRunnable, EDGE_PEEK_IDLE_MS)
+        }
+    }
+
+    private fun unpeekIfNeeded() {
+        mainHandler.removeCallbacks(edgePeekRunnable)
+        if (isEdgePeeking) {
+            setEdgePeeking(peeking = false, animate = true)
+        }
+    }
+
+    private fun evaluateEdgePeekOnTick() {
+        if (isBusyOrActiveForPeek() || isDraggingCharacter || menuCard?.visibility == View.VISIBLE) {
+            unpeekIfNeeded()
+        } else if (!isEdgePeeking && canAutoEdgePeek() && !mainHandler.hasCallbacks(edgePeekRunnable)) {
+            mainHandler.postDelayed(edgePeekRunnable, EDGE_PEEK_IDLE_MS)
+        }
+    }
+
+    private fun setEdgePeeking(peeking: Boolean, animate: Boolean = true) {
+        val wm = windowManager ?: return
+        val container = rootLayout ?: return
+        val lp = layoutParams ?: return
+        mainHandler.removeCallbacks(edgePeekRunnable)
+        edgePeekAnimator?.cancel()
+
+        val bounds = currentScreenBounds(wm)
+        val sizePx = characterSizePx()
+        val (minY, maxY) = safeYBounds(bounds.height(), sizePx)
+        lp.y = lp.y.coerceIn(minY, maxY)
+
+        val onLeft = (lp.x + sizePx / 2) < (bounds.width() / 2)
+        val targetX = EdgePeekPolicy.computeEdgeX(
+            onLeftEdge = onLeft,
+            screenWidthPx = bounds.width(),
+            characterSizePx = sizePx,
+            peeking = peeking,
+            hidePercent = lastSettings.edgeHidePercent,
+        )
+        isEdgePeeking = peeking
+        if (!peeking) {
+            bubbleHiddenByDoubleTap = false
+        }
+
+        if (peeking) {
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            runCatching { wm.updateViewLayout(container, lp) }
+        }
+
+        if (!animate || lp.x == targetX) {
+            lp.x = targetX
+            if (!peeking) {
+                lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS.inv()
+            }
+            runCatching { wm.updateViewLayout(container, lp) }
+            positionCaptionAttachedToOrb(wm)
+            positionThoughtBubble(wm)
+            return
+        }
+
+        edgePeekAnimator = ValueAnimator.ofInt(lp.x, targetX).apply {
+            duration = 220L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                lp.x = anim.animatedValue as Int
+                lp.y = lp.y.coerceIn(minY, maxY)
+                runCatching { wm.updateViewLayout(container, lp) }
+                positionCaptionAttachedToOrb(wm)
+                positionThoughtBubble(wm)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!isEdgePeeking) {
+                        lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS.inv()
+                        runCatching { wm.updateViewLayout(container, lp) }
+                    }
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    if (!isEdgePeeking) {
+                        lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS.inv()
+                        runCatching { wm.updateViewLayout(container, lp) }
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    private fun performTapVibration() {
+        if (!lastSettings.vibrateOnTap) return
+        val vibrated = runCatching {
+            val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            val vibrator = vm?.defaultVibrator
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!vibrated) {
+            characterContainer?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+    }
+
+    private fun playTapChimeIfEnabled() {
+        if (!lastSettings.soundEffectsEnabled || stopping) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        serviceScope.launch(Dispatchers.Default) {
+            runCatching {
+                val sampleRate = 22_050
+                val durationSamples = (sampleRate * 0.085f).toInt()
+                val buffer = ShortArray(durationSamples)
+                val freq1 = 880.0
+                val freq2 = 1318.5
+                for (i in 0 until durationSamples) {
+                    val progress = i.toFloat() / durationSamples
+                    val freq = if (progress < 0.45f) freq1 else freq2
+                    val env = sin(PI * progress).toFloat()
+                    val sample = sin(2.0 * PI * freq * i / sampleRate) * env * 0.14
+                    buffer[i] = (sample * Short.MAX_VALUE)
+                        .toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        .toShort()
+                }
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(buffer.size * 2)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                try {
+                    track.write(buffer, 0, buffer.size)
+                    track.play()
+                    delay(110L)
+                } finally {
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
+                }
+            }
+        }
+    }
+
+    private fun handleCharacterDoubleTap() {
+        performTapVibration()
+
+        if (doubleTapFromPeeking) {
+            // Un-hide Reet from edge peek on double-tap and restore background listening if enabled.
+            captionMinimized = false
+            bubbleHiddenByDoubleTap = false
+            voiceSessionPausedByUser = !lastSettings.backgroundListeningEnabled
+            if (!voiceSessionPausedByUser) {
+                VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
+            }
+            stickerView?.setPoseOverride(ReetPose.HAPPY_JUMP, durationMs = 1_400L)
+            refreshCaptionOverlay()
+            refreshThoughtBubbleOverlay(forceTextRefresh = true)
+            scheduleEdgePeekIfEligible()
+        } else if (captionVisible || !bubbleHiddenByDoubleTap || !isEdgePeeking) {
+            // Double-tap hide: pause background listening so 350ms tick does not immediately pop her out.
+            mainHandler.removeCallbacks(resumeListeningRunnable)
+            stopHeadlessListening()
+            voiceSessionPausedByUser = true
+            VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
+            captionMinimized = true
+            captionExpanded = false
+            bubbleHiddenByDoubleTap = true
+            refreshCaptionOverlay()
+            refreshThoughtBubbleOverlay()
+            setEdgePeeking(peeking = true, animate = true)
+        } else {
+            setEdgePeeking(peeking = false, animate = true)
+            captionMinimized = false
+            bubbleHiddenByDoubleTap = false
+            voiceSessionPausedByUser = !lastSettings.backgroundListeningEnabled
+            if (!voiceSessionPausedByUser) {
+                VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
+            }
+            stickerView?.setPoseOverride(ReetPose.HAPPY_JUMP, durationMs = 1_400L)
+            refreshCaptionOverlay()
+            refreshThoughtBubbleOverlay(forceTextRefresh = true)
+            scheduleEdgePeekIfEligible()
+        }
     }
 
     private class RoundedCornerShapeDrawable(
@@ -1952,6 +2896,8 @@ class ReetFloatingPetService : Service() {
         val initialBounds = currentScreenBounds(wm)
         val screenWidth = initialBounds.width()
         val screenHeight = initialBounds.height()
+        val sizePx = characterSizePx()
+        val (minInitY, maxInitY) = safeYBounds(screenHeight, sizePx)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -1963,8 +2909,8 @@ class ReetFloatingPetService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth - dp(72f)).coerceAtLeast(0)
-            y = (screenHeight * 0.34f).toInt()
+            x = (screenWidth - sizePx).coerceAtLeast(0)
+            y = (screenHeight * 0.34f).toInt().coerceIn(minInitY, maxInitY)
         }
 
         val container = LinearLayout(this).apply {
@@ -1972,12 +2918,12 @@ class ReetFloatingPetService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // 56dp orb inside 72dp touch window
-        val orb = ReetuOrbOverlayView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(72f), dp(72f))
-            setOrbState(ReetuOrbStateBus.state.value)
+        val charContainer = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
         }
-        orbView = orb
+        characterContainer = charContainer
+        activeCharacterSizeDp = lastSettings.characterSizeDp
+        syncCharacterVisualAndSize()
 
         val cardBg = GradientDrawable().apply {
             setColor(Color.parseColor("#FF0A0A0A"))
@@ -1999,12 +2945,13 @@ class ReetFloatingPetService : Service() {
         }
         menuCard = menu
 
-        menu.addView(
-            makeMenuRow(label = "Talk", textColorHex = "#FFFFC83D", fillHex = "#FF2A2110") {
-                setMenuExpanded(false)
-                onOrbTapped()
-            },
-        )
+        val talkRow = makeMenuRow(label = "Talk", textColorHex = "#FFFFC83D", fillHex = "#FF2A2110") {
+            setMenuExpanded(false)
+            onOrbTapped()
+        }
+        menuTalkRow = talkRow
+        menu.addView(talkRow)
+
         val visionRow = makeMenuRow(label = "Start Screen Vision", textColorHex = "#FFFFC83D", fillHex = "#FF191610") {
             setMenuExpanded(false)
             when (ScreenVisionBus.state.value.status) {
@@ -2030,18 +2977,19 @@ class ReetFloatingPetService : Service() {
         menuStopRow = stopRow
         menu.addView(stopRow)
 
-        menu.addView(
-            makeMenuRow(label = "Open Reetu", textColorHex = "#FFFFFFFF", fillHex = "#FF121212") {
-                setMenuExpanded(false)
-                openMain(openVoice = false)
-            },
-        )
-        menu.addView(
-            makeMenuRow(label = "Hide", textColorHex = "#FFFF5A52", fillHex = "#FF121212") {
-                setMenuExpanded(false)
-                hideAndStop()
-            },
-        )
+        val openRow = makeMenuRow(label = "Open Reetu", textColorHex = "#FFFFFFFF", fillHex = "#FF121212") {
+            setMenuExpanded(false)
+            openMain(openVoice = false)
+        }
+        menuOpenRow = openRow
+        menu.addView(openRow)
+
+        val hideRow = makeMenuRow(label = "Hide", textColorHex = "#FFFF5A52", fillHex = "#FF121212") {
+            setMenuExpanded(false)
+            hideAndStop()
+        }
+        menuHideRow = hideRow
+        menu.addView(hideRow)
         refreshVisionControls(ScreenVisionBus.state.value)
 
         var downRawX = 0f
@@ -2052,11 +3000,14 @@ class ReetFloatingPetService : Service() {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
 
-        orb.setOnTouchListener { _, event ->
+        charContainer.setOnTouchListener { _, event ->
             val lp = layoutParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     snapAnimator?.cancel()
+                    edgePeekAnimator?.cancel()
+                    mainHandler.removeCallbacks(edgePeekRunnable)
+                    isDraggingCharacter = false
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startX = lp.x
@@ -2065,7 +3016,7 @@ class ReetFloatingPetService : Service() {
                     longPressTriggered = false
                     mainHandler.removeCallbacks(longPressRunnable)
                     mainHandler.postDelayed(longPressRunnable, longPressTimeout)
-                    orb.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                    charContainer.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -2073,30 +3024,100 @@ class ReetFloatingPetService : Service() {
                     val dy = event.rawY - downRawY
                     if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         moved = true
+                        isDraggingCharacter = true
+                        lastTapUpElapsedMs = 0L
                         mainHandler.removeCallbacks(longPressRunnable)
+                        mainHandler.removeCallbacks(pendingSingleTapRunnable)
                         setMenuExpanded(false)
                         preMenuX = null
+                        if (isEdgePeeking) {
+                            setEdgePeeking(peeking = false, animate = false)
+                        }
                         startX = lp.x
                     }
                     if (moved) {
                         val bounds = currentScreenBounds(wm)
-                        lp.x = (startX + dx).toInt().coerceIn(0, (bounds.width() - dp(72f)).coerceAtLeast(0))
-                        lp.y = (startY + dy).toInt().coerceIn(dp(24f), (bounds.height() - dp(96f)).coerceAtLeast(dp(24f)))
+                        val curSize = characterSizePx()
+                        val (minY, maxY) = safeYBounds(bounds.height(), curSize)
+                        lp.x = (startX + dx).toInt().coerceIn(0, (bounds.width() - curSize).coerceAtLeast(0))
+                        lp.y = (startY + dy).toInt().coerceIn(minY, maxY)
                         runCatching { wm.updateViewLayout(container, lp) }
                         positionCaptionAttachedToOrb(wm)
+                        positionThoughtBubble(wm)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPressRunnable)
-                    orb.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    isDraggingCharacter = false
+                    charContainer.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    val bounds = currentScreenBounds(wm)
+                    val curSize = characterSizePx()
+                    val (minY, maxY) = safeYBounds(bounds.height(), curSize)
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        lp.y = lp.y.coerceIn(minY, maxY)
+                        if (moved && lastSettings.snapToEdge) {
+                            snapToNearestEdge(container, lp, bounds.width(), curSize)
+                        } else {
+                            runCatching { wm.updateViewLayout(container, lp) }
+                            scheduleEdgePeekIfEligible()
+                        }
+                        return@setOnTouchListener true
+                    }
                     if (moved) {
-                        snapToNearestEdge(container, lp, currentScreenBounds(wm).width(), dp(72f))
+                        lp.y = lp.y.coerceIn(minY, maxY)
+                        if (lastSettings.snapToEdge) {
+                            snapToNearestEdge(container, lp, bounds.width(), curSize)
+                        } else {
+                            runCatching { wm.updateViewLayout(container, lp) }
+                            positionCaptionAttachedToOrb(wm)
+                            positionThoughtBubble(wm)
+                            scheduleEdgePeekIfEligible()
+                        }
                     } else if (!longPressTriggered) {
                         if (menu.visibility == View.VISIBLE) {
                             setMenuExpanded(false)
+                            scheduleEdgePeekIfEligible()
                         } else {
-                            onOrbTapped()
+                            val nowElapsed = SystemClock.elapsedRealtime()
+                            val isDoubleTap = lastTapUpElapsedMs > 0L &&
+                                (nowElapsed - lastTapUpElapsedMs) <= DOUBLE_TAP_WINDOW_MS
+                            if (isDoubleTap) {
+                                lastTapUpElapsedMs = 0L
+                                mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                                handleCharacterDoubleTap()
+                            } else {
+                                lastTapUpElapsedMs = nowElapsed
+                                doubleTapFromPeeking = isEdgePeeking
+                                if (isEdgePeeking) {
+                                    val wasHiddenByDoubleTap = bubbleHiddenByDoubleTap
+                                    setEdgePeeking(peeking = false, animate = true)
+                                    performTapVibration()
+                                    playTapChimeIfEnabled()
+                                    stickerView?.setPoseOverride(ReetPose.WINK_WAVE, durationMs = 1_400L)
+                                    if (!wasHiddenByDoubleTap) {
+                                        preSingleTapVoicePaused = voiceSessionPausedByUser
+                                        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                                        mainHandler.postDelayed(pendingSingleTapRunnable, DOUBLE_TAP_WINDOW_MS)
+                                    } else {
+                                        voiceSessionPausedByUser = !lastSettings.backgroundListeningEnabled
+                                        refreshThoughtBubbleOverlay(forceTextRefresh = true)
+                                        scheduleEdgePeekIfEligible()
+                                    }
+                                } else {
+                                    preSingleTapVoicePaused = voiceSessionPausedByUser
+                                    performTapVibration()
+                                    playTapChimeIfEnabled()
+                                    val reactPose = if ((nowElapsed / 100L) % 2L == 0L) {
+                                        ReetPose.HAPPY_JUMP
+                                    } else {
+                                        ReetPose.WINK_WAVE
+                                    }
+                                    stickerView?.setPoseOverride(reactPose, durationMs = 1_400L)
+                                    mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                                    mainHandler.postDelayed(pendingSingleTapRunnable, DOUBLE_TAP_WINDOW_MS)
+                                }
+                            }
                         }
                     }
                     true
@@ -2105,22 +3126,31 @@ class ReetFloatingPetService : Service() {
             }
         }
 
-        container.addView(orb)
+        container.addView(charContainer)
         container.addView(menu)
         val added = runCatching { wm.addView(container, params) }
         if (added.isFailure) {
+            characterContainer = null
             orbView = null
+            stickerView = null
             menuCard = null
+            menuTalkRow = null
             menuVisionRow = null
             menuStopVisionRow = null
             menuStopRow = null
+            menuOpenRow = null
+            menuHideRow = null
             layoutParams = null
             throw added.exceptionOrNull() ?: IllegalStateException("Could not attach orb overlay")
         }
         windowManager = wm
         rootLayout = container
         layoutParams = params
+        lastAppliedPinkTheme = null
         attachCaptionOverlay(wm)
+        attachThoughtBubbleOverlay(wm)
+        applyOverlayTheme(lastSettings.cutePinkThemeEnabled)
+        scheduleEdgePeekIfEligible()
     }
 
     private fun makeMenuRow(
@@ -2161,19 +3191,20 @@ class ReetFloatingPetService : Service() {
         val lp = layoutParams ?: return
         val wm = windowManager ?: return
         val density = resources.displayMetrics.density
-        val orbWidth = (72f * density).toInt()
+        val charWidth = characterSizePx()
         val bounds = currentScreenBounds(wm)
         mainHandler.removeCallbacks(autoCollapseMenu)
         if (expanded) {
-            val onRightHalf = lp.x + orbWidth / 2 > bounds.width() / 2
-            val orb = orbView
-            if (orb != null) {
+            if (isEdgePeeking) setEdgePeeking(peeking = false, animate = false)
+            val onRightHalf = lp.x + charWidth / 2 > bounds.width() / 2
+            val charView = characterContainer
+            if (charView != null) {
                 container.removeAllViews()
                 if (onRightHalf) {
                     container.addView(menu)
-                    container.addView(orb)
+                    container.addView(charView)
                 } else {
-                    container.addView(orb)
+                    container.addView(charView)
                     container.addView(menu)
                 }
             }
@@ -2196,10 +3227,11 @@ class ReetFloatingPetService : Service() {
         } else if (menu.visibility == View.VISIBLE) {
             menu.visibility = View.GONE
             preMenuX?.let { savedX ->
-                lp.x = savedX.coerceIn(0, (bounds.width() - orbWidth).coerceAtLeast(0))
+                lp.x = savedX.coerceIn(0, (bounds.width() - charWidth).coerceAtLeast(0))
                 preMenuX = null
             }
             runCatching { wm.updateViewLayout(container, lp) }
+            scheduleEdgePeekIfEligible()
         }
     }
 
@@ -2210,6 +3242,9 @@ class ReetFloatingPetService : Service() {
         orbWidth: Int,
     ) {
         val wm = windowManager ?: return
+        val bounds = currentScreenBounds(wm)
+        val (minY, maxY) = safeYBounds(bounds.height(), orbWidth)
+        lp.y = lp.y.coerceIn(minY, maxY)
         val targetX = if (lp.x + orbWidth / 2 < screenWidth / 2) 0 else (screenWidth - orbWidth).coerceAtLeast(0)
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(lp.x, targetX).apply {
@@ -2219,20 +3254,27 @@ class ReetFloatingPetService : Service() {
                 lp.x = anim.animatedValue as Int
                 runCatching { wm.updateViewLayout(container, lp) }
                 positionCaptionAttachedToOrb(wm)
+                positionThoughtBubble(wm)
             }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    scheduleEdgePeekIfEligible()
+                }
+            })
             start()
         }
     }
 
-    private fun openMain(openVoice: Boolean) {
+    private fun openMain(openVoice: Boolean, openSettings: Boolean = false) {
         val intent = Intent(this, MainActivity::class.java).apply {
             if (openVoice) putExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, true)
+            if (openSettings) putExtra(EXTRA_OPEN_SETTINGS, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val token = ++openFallbackToken
         val launched = runCatching { startActivity(intent) }.isSuccess
         if (!launched) {
-            postOpenFallbackNotification(intent, openVoice)
+            postOpenFallbackNotification(intent, openVoice, openSettings)
             runCatching {
                 Toast.makeText(this, "Tap the Reetu notification to open.", Toast.LENGTH_SHORT).show()
             }
@@ -2248,7 +3290,7 @@ class ReetFloatingPetService : Service() {
                     foreground = ReetForegroundBus.isForeground.value,
                 )
             ) {
-                postOpenFallbackNotification(intent, openVoice)
+                postOpenFallbackNotification(intent, openVoice, openSettings)
                 runCatching {
                     Toast.makeText(
                         this,
@@ -2260,11 +3302,20 @@ class ReetFloatingPetService : Service() {
         }, OPEN_FALLBACK_CHECK_MS)
     }
 
-    private fun postOpenFallbackNotification(intent: Intent, openVoice: Boolean) {
+    private fun postOpenFallbackNotification(
+        intent: Intent,
+        openVoice: Boolean,
+        openSettings: Boolean = false,
+    ) {
         runCatching {
+            val requestCode = when {
+                openSettings -> 507
+                openVoice -> 505
+                else -> 506
+            }
             val pi = PendingIntent.getActivity(
                 this,
-                if (openVoice) 505 else 506,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -2280,9 +3331,14 @@ class ReetFloatingPetService : Service() {
                 enableVibration(false)
             }
             manager.createNotificationChannel(channel)
+            val title = when {
+                openSettings -> "Tap to open Reetu Settings"
+                openVoice -> "Tap to talk to Reetu"
+                else -> "Tap to open Reetu"
+            }
             val fallback = NotificationCompat.Builder(this, FALLBACK_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_reet)
-                .setContentTitle(if (openVoice) "Tap to talk to Reetu" else "Tap to open Reetu")
+                .setContentTitle(title)
                 .setContentText("Background open blocked. Tap here, or allow background pop-up / auto-launch in system settings.")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setSilent(true)
@@ -2295,8 +3351,10 @@ class ReetFloatingPetService : Service() {
 
     companion object {
         const val ACTION_START = "com.reet.reetu2.pet.START"
+        const val ACTION_BOOT_START = "com.reet.reetu2.pet.BOOT_START"
         const val ACTION_STOP = "com.reet.reetu2.pet.STOP"
         const val ACTION_STOP_ACTIVE = "com.reet.reetu2.pet.STOP_ACTIVE"
+        private const val EXTRA_OPEN_SETTINGS = "com.reet.reetu2.EXTRA_OPEN_SETTINGS"
         private const val CHANNEL_ID = "reet_floating_pet"
         private const val FALLBACK_CHANNEL_ID = "reet_floating_pet_fallback"
         private const val NOTIFICATION_ID = 4108
@@ -2310,10 +3368,21 @@ class ReetFloatingPetService : Service() {
         private const val SPEECH_END_GRACE_MS = 40L
         private const val STOP_COOLDOWN_MS = 1_000L
         private const val BACKGROUND_START_GRACE_MS = 60L
+        private const val EDGE_PEEK_IDLE_MS = 2_600L
+        private const val DOUBLE_TAP_WINDOW_MS = 260L
+        private const val WAKE_GRACE_WINDOW_MS = 20_000L
 
         fun start(context: Context): Boolean {
             if (!Settings.canDrawOverlays(context)) return false
             val intent = Intent(context, ReetFloatingPetService::class.java).setAction(ACTION_START)
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.isSuccess
+        }
+
+        fun startFromBoot(context: Context): Boolean {
+            if (!Settings.canDrawOverlays(context)) return false
+            val intent = Intent(context, ReetFloatingPetService::class.java).setAction(ACTION_BOOT_START)
             return runCatching {
                 ContextCompat.startForegroundService(context, intent)
             }.isSuccess

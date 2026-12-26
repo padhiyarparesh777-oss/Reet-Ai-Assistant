@@ -85,40 +85,134 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            app.settingsRepository.settings.collect { latest ->
+                _state.update { it.copy(settings = latest) }
+            }
+        }
         load()
     }
 
     fun load() {
         viewModelScope.launch {
-            app.ensureReetMemoriesSeeded()
-            val settings = app.settingsRepository.current()
-            val providers = withContext(Dispatchers.IO) {
-                app.providerRepository.all().map { config ->
-                    ProviderUiState(
-                        config = config,
-                        hasKey = app.providerRepository.apiKey(config).isNotBlank(),
-                    )
-                }
-            }
-            val usage = withContext(Dispatchers.IO) { app.usageRepository.summary() }
-            val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
-            _state.update {
-                it.copy(
-                    settings = settings,
-                    providers = providers,
-                    usage = usage,
-                    memories = memories,
-                    loaded = true,
+            reloadState()
+        }
+    }
+
+    private suspend fun reloadState(message: String? = null) {
+        app.ensureReetMemoriesSeeded()
+        val settings = app.settingsRepository.current()
+        val providers = withContext(Dispatchers.IO) {
+            app.providerRepository.all().map { config ->
+                ProviderUiState(
+                    config = config,
+                    hasKey = app.providerRepository.apiKey(config).isNotBlank(),
                 )
             }
+        }
+        val usage = withContext(Dispatchers.IO) { app.usageRepository.summary() }
+        val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
+        _state.update {
+            it.copy(
+                settings = settings,
+                providers = providers,
+                usage = usage,
+                memories = memories,
+                loaded = true,
+                message = message ?: it.message,
+            )
         }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val next = transform(_state.value.settings)
-        _state.update { it.copy(settings = next) }
+        _state.update { it.copy(settings = transform(it.settings)) }
         viewModelScope.launch {
-            app.settingsRepository.save(next)
+            app.settingsRepository.update(transform)
+        }
+    }
+
+    /** Resets companion/app settings to defaults while leaving saved Keystore API keys intact. */
+    fun resetAllSettings() {
+        viewModelScope.launch {
+            app.settingsRepository.resetCompanionSettings()
+            reloadState(message = "Settings reset to default (saved API keys kept safe).")
+        }
+    }
+
+    fun findGeminiProvider(): ProviderUiState? =
+        _state.value.providers.firstOrNull { it.config.type == ProviderType.GEMINI }
+
+    /** Alias for [saveAndTestGeminiKey] used by the Pink Settings Gemini card. */
+    fun saveGeminiKeyAndTest(apiKey: String) {
+        saveAndTestGeminiKey(apiKey)
+    }
+
+    /**
+     * Saves the typed Gemini API key (if non-blank), enables Gemini, switches
+     * active model to Gemini if it is not already Gemini, and runs [testProvider].
+     */
+    fun saveAndTestGeminiKey(apiKey: String) {
+        val cleanKey = apiKey.trim()
+        viewModelScope.launch {
+            val baseConfig = findGeminiProvider()?.config
+                ?: withContext(Dispatchers.IO) {
+                    app.providerRepository.all().firstOrNull { it.type == ProviderType.GEMINI }
+                }
+                ?: ProviderConfig(
+                    id = "gemini",
+                    type = ProviderType.GEMINI,
+                    label = "Google Gemini",
+                    baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+                    model = "gemini-2.5-flash",
+                )
+            val enabledConfig = baseConfig.copy(enabled = true)
+            val hasKey = withContext(Dispatchers.IO) {
+                app.providerRepository.save(enabledConfig)
+                if (cleanKey.isNotBlank()) {
+                    app.providerRepository.setApiKey(enabledConfig, cleanKey)
+                }
+                app.providerRepository.apiKey(enabledConfig).isNotBlank()
+            }
+            val currentSettings = app.settingsRepository.current()
+            val activeProviderId = ModelCatalog.splitKey(currentSettings.activeModelKey)?.first
+            val updatedSettings = if (activeProviderId != enabledConfig.id) {
+                val geminiModelKey = ModelCatalog.modelsFor(enabledConfig)
+                    .firstOrNull { it.id == enabledConfig.model }?.key
+                    ?: ModelCatalog.modelsFor(enabledConfig).firstOrNull()?.key
+                    ?: "${enabledConfig.id}::gemini-2.5-flash"
+                currentSettings.copy(activeModelKey = geminiModelKey).also {
+                    app.settingsRepository.save(it)
+                }
+            } else {
+                currentSettings
+            }
+            _state.update { current ->
+                val updatedProviders = if (current.providers.any { it.config.id == enabledConfig.id }) {
+                    current.providers.map { provider ->
+                        if (provider.config.id == enabledConfig.id) {
+                            provider.copy(
+                                config = enabledConfig,
+                                hasKey = hasKey,
+                                testResult = null,
+                                testOk = false,
+                            )
+                        } else {
+                            provider
+                        }
+                    }
+                } else {
+                    current.providers + ProviderUiState(
+                        config = enabledConfig,
+                        hasKey = hasKey,
+                    )
+                }
+                current.copy(
+                    settings = updatedSettings,
+                    providers = updatedProviders,
+                    secretsVersion = current.secretsVersion + 1,
+                )
+            }
+            testProvider(enabledConfig, cleanKey)
         }
     }
 

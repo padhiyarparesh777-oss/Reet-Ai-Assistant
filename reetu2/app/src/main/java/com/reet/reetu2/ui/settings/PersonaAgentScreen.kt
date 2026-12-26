@@ -116,12 +116,14 @@ fun PersonaAgentScreen(
                     ReetuStyle.entries.forEachIndexed { idx, style ->
                         if (idx > 0) HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                         val title = when (style) {
-                            ReetuStyle.WARM -> "Warm Reetu (Default)"
+                            ReetuStyle.WARM -> "Warm Reetu"
                             ReetuStyle.JARVIS -> "Crisp Jarvis"
+                            ReetuStyle.GIRLFRIEND -> "Cute Girlfriend (Default)"
                         }
                         val subtitle = when (style) {
                             ReetuStyle.WARM -> "Calm, warm, efficient everyday assistant."
                             ReetuStyle.JARVIS -> "Terse, technical, precision-first assistant."
+                            ReetuStyle.GIRLFRIEND -> "Sweet, caring girlfriend companion."
                         }
                         SettingRow(
                             title = title,

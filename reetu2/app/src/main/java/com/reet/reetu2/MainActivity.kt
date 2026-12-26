@@ -95,18 +95,26 @@ import kotlinx.coroutines.flow.collect
 
 class MainActivity : FragmentActivity() {
     private var voiceTriggerSeq by mutableIntStateOf(0)
+    private var settingsTriggerSeq by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (savedInstanceState != null) {
             voiceTriggerSeq = savedInstanceState.getInt(KEY_VOICE_TRIGGER_SEQ, 0)
-            // A restored activity must not replay a previously consumed quick-tile trigger.
+            settingsTriggerSeq = savedInstanceState.getInt(KEY_SETTINGS_TRIGGER_SEQ, 0)
+            // A restored activity must not replay a previously consumed trigger.
             intent?.removeExtra(ReetQuickTileService.EXTRA_OPEN_VOICE)
+            intent?.removeExtra(EXTRA_OPEN_SETTINGS)
         } else {
-            consumeVoiceIntent(intent)
+            consumeLaunchIntent(intent)
         }
-        setContent { ReetuAppShell(voiceTriggerSeq = voiceTriggerSeq) }
+        setContent {
+            ReetuAppShell(
+                voiceTriggerSeq = voiceTriggerSeq,
+                settingsTriggerSeq = settingsTriggerSeq,
+            )
+        }
     }
 
     override fun onStart() {
@@ -124,23 +132,37 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        consumeVoiceIntent(intent)
+        consumeLaunchIntent(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(KEY_VOICE_TRIGGER_SEQ, voiceTriggerSeq)
+        outState.putInt(KEY_SETTINGS_TRIGGER_SEQ, settingsTriggerSeq)
     }
 
-    private fun consumeVoiceIntent(target: Intent?) {
-        if (target?.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false) != true) return
-        target.removeExtra(ReetQuickTileService.EXTRA_OPEN_VOICE)
-        setIntent(target)
-        voiceTriggerSeq++
+    private fun consumeLaunchIntent(target: Intent?) {
+        if (target == null) return
+        var mutated = false
+        if (target.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false)) {
+            target.removeExtra(ReetQuickTileService.EXTRA_OPEN_VOICE)
+            voiceTriggerSeq++
+            mutated = true
+        }
+        if (target.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+            target.removeExtra(EXTRA_OPEN_SETTINGS)
+            settingsTriggerSeq++
+            mutated = true
+        }
+        if (mutated) {
+            setIntent(target)
+        }
     }
 
     companion object {
+        const val EXTRA_OPEN_SETTINGS = "com.reet.reetu2.EXTRA_OPEN_SETTINGS"
         private const val KEY_VOICE_TRIGGER_SEQ = "voice_trigger_seq"
+        private const val KEY_SETTINGS_TRIGGER_SEQ = "settings_trigger_seq"
     }
 }
 
@@ -160,7 +182,10 @@ private enum class Screen {
 }
 
 @Composable
-private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
+private fun ReetuAppShell(
+    voiceTriggerSeq: Int = 0,
+    settingsTriggerSeq: Int = 0,
+) {
     val context = LocalContext.current
     val app = context.applicationContext as ReetApp
     val settingsState by produceState<AppSettings?>(initialValue = null, app) {
@@ -198,6 +223,7 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     var lastBiometricLock by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var consumedVoiceSeq by rememberSaveable { mutableIntStateOf(0) }
     var handledVoiceNavSeq by rememberSaveable { mutableIntStateOf(0) }
+    var handledSettingsNavSeq by rememberSaveable { mutableIntStateOf(0) }
     val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
     var handledStopBusSeq by rememberSaveable { mutableIntStateOf(stopBusSeq) }
     val chatState by chatViewModel.state.collectAsStateWithLifecycle()
@@ -225,6 +251,20 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
         if (voiceTriggerSeq > handledVoiceNavSeq) {
             handledVoiceNavSeq = voiceTriggerSeq
             backStackRaw = Screen.HUD.name
+        }
+    }
+
+    LaunchedEffect(settingsTriggerSeq) {
+        if (settingsTriggerSeq > handledSettingsNavSeq) {
+            handledSettingsNavSeq = settingsTriggerSeq
+            settingsStart = SettingsStartPage.ROOT
+            navigate(Screen.SETTINGS)
+        }
+    }
+
+    LaunchedEffect(settings.showOnLockScreen) {
+        runCatching {
+            (context as? Activity)?.setShowWhenLocked(settings.showOnLockScreen)
         }
     }
 
@@ -410,6 +450,7 @@ private fun ReetuAppShell(voiceTriggerSeq: Int = 0) {
     ReetuTheme(
         fontScale = settings.fontScale,
         animations = settings.animations,
+        pinkTheme = settings.cutePinkThemeEnabled,
     ) {
         val animationsEnabled = LocalAnimationsEnabled.current
         Box(

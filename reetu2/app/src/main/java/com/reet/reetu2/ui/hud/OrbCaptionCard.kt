@@ -87,11 +87,22 @@ fun OrbCaptionCard(
     if (!visible || caption.isEmpty) return
 
     val shape = RoundedCornerShape(18.dp)
+    val cardBg = ReetuColors.surface1.copy(alpha = 0.94f)
+    val borderColor = if (ReetuColors.isPinkTheme) {
+        ReetuColors.hairline
+    } else {
+        ReetuColors.energyGold.copy(alpha = 0.34f)
+    }
+    val utteranceColor = if (ReetuColors.isPinkTheme) {
+        ReetuColors.accent
+    } else {
+        ReetuColors.energyGold
+    }
     Column(
         modifier = modifier
             .widthIn(max = 460.dp)
-            .background(Color(0xD90A0A0A), shape)
-            .border(1.dp, ReetuColors.energyGold.copy(alpha = 0.34f), shape)
+            .background(cardBg, shape)
+            .border(1.dp, borderColor, shape)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -99,7 +110,7 @@ fun OrbCaptionCard(
         if (caption.utterance.isNotBlank()) {
             Text(
                 text = caption.utterance,
-                color = ReetuColors.energyGold,
+                color = utteranceColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 17.sp,

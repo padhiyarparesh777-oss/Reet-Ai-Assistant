@@ -78,3 +78,33 @@ object OrbAttachedPanelLayoutPolicy {
         )
     }
 }
+
+/**
+ * Pure-Kotlin geometry for floating character edge-peek hiding and safe
+ * attached-panel / thought-bubble alignment when Reet is partially tucked on an edge.
+ */
+object EdgePeekPolicy {
+    fun computeEdgeX(
+        onLeftEdge: Boolean,
+        screenWidthPx: Int,
+        characterSizePx: Int,
+        peeking: Boolean,
+        hidePercent: Int,
+    ): Int {
+        if (!peeking) {
+            return if (onLeftEdge) 0 else (screenWidthPx - characterSizePx).coerceAtLeast(0)
+        }
+        val offset = (characterSizePx * hidePercent.coerceIn(15, 65)) / 100
+        return if (onLeftEdge) {
+            -offset
+        } else {
+            screenWidthPx - characterSizePx + offset
+        }
+    }
+
+    fun attachedVisibleOrbX(
+        rawOrbX: Int,
+        screenWidthPx: Int,
+        orbSizePx: Int,
+    ): Int = rawOrbX.coerceIn(0, (screenWidthPx - orbSizePx).coerceAtLeast(0))
+}

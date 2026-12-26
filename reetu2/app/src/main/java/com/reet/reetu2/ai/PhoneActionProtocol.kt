@@ -32,7 +32,7 @@ object PhoneActionProtocol {
     )
 
     private val WAKE_PREFIX_REGEX = Regex(
-        """^(?:hey\s+reetu2?\.?0?|ok\s+reetu2?\.?0?|reetu2?\.?0?|hey\s+reet|हे\s+रीतू|रीतू)[,:\s]+(.+)$""",
+        """^(?:(?:hey|ok|hi|hello|सुनो|अरे)\s+)?(?:reetu2?\.?0?|reet|रीतू|रीतु|रीत)[,:\s]+(.+)$""",
         RegexOption.IGNORE_CASE,
     )
 

@@ -50,6 +50,10 @@ class TtsPlayer(context: Context) {
     /** Returns true when background synthesis actually started for [text]. */
     fun speak(text: String, settings: AppSettings, elevenLabsKey: String = ""): Boolean {
         if (released) return false
+        if (!settings.voiceEnabled) {
+            pauseOrStop()
+            return false
+        }
         val clean = NeuralTtsUtils.prepareSpeechText(text)
         if (clean.isBlank()) return false
         stopPlaybackOnly()
@@ -67,7 +71,12 @@ class TtsPlayer(context: Context) {
                         runCatching { mp3File.delete() }
                         return@launch
                     }
-                    playMp3File(file = mp3File, speed = settings.voiceSpeed)
+                    playMp3File(
+                        file = mp3File,
+                        // EDGE_FREE already encodes voiceSpeed server-side via ratePercent.
+                        speed = if (settings.ttsProvider == TtsProviderType.EDGE_FREE) 1.0f else settings.voiceSpeed,
+                        pitch = settings.voicePitch,
+                    )
                 },
                 onFailure = { error ->
                     if (token != synthesisToken) return@fold
@@ -198,7 +207,7 @@ class TtsPlayer(context: Context) {
         }
     }
 
-    private fun playMp3File(file: File, speed: Float) {
+    private fun playMp3File(file: File, speed: Float, pitch: Float) {
         if (released) {
             runCatching { file.delete() }
             return
@@ -218,7 +227,9 @@ class TtsPlayer(context: Context) {
                 setOnPreparedListener { mp ->
                     if (token != playbackToken) return@setOnPreparedListener
                     runCatching {
-                        mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.6f, 1.6f))
+                        mp.playbackParams = mp.playbackParams
+                            .setSpeed(speed.coerceIn(0.6f, 1.6f))
+                            .setPitch(pitch.coerceIn(0.6f, 1.6f))
                     }
                     val started = runCatching { mp.start() }.isSuccess
                     if (!started) {

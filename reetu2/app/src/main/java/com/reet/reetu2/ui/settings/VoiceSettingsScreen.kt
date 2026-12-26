@@ -23,11 +23,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +81,12 @@ fun VoiceSettingsScreen(
     var speaking by remember { mutableStateOf(false) }
     var transcriptionKey by remember { mutableStateOf("") }
     var elevenLabsKey by remember { mutableStateOf("") }
+    var wakeWordInput by remember { mutableStateOf(settings.customWakeWord) }
+    LaunchedEffect(settings.customWakeWord) {
+        if (wakeWordInput != settings.customWakeWord) {
+            wakeWordInput = settings.customWakeWord
+        }
+    }
     // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
     val transcriptionMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
         value = viewModel.transcriptionKeyMasked()
@@ -124,6 +132,13 @@ fun VoiceSettingsScreen(
 
                 SectionHeader("Voice output")
                 SettingsGroup {
+                    SettingToggleRow(
+                        title = "Voice replies",
+                        subtitle = "Enable Reetu's spoken female neural voice",
+                        checked = settings.voiceEnabled,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(voiceEnabled = enabled) } },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                         ReetuSelectionRow(
                             label = "TTS engine",
@@ -233,7 +248,7 @@ fun VoiceSettingsScreen(
                         ) {
                             Text("Speaking speed", style = type.body, color = ReetuColors.textPrimary)
                             Text(
-                                "${String.format("%.2f", settings.voiceSpeed)}×",
+                                "${String.format(Locale.US, "%.2f", settings.voiceSpeed)}×",
                                 style = type.mono,
                                 color = ReetuColors.accent,
                             )
@@ -252,16 +267,46 @@ fun VoiceSettingsScreen(
 
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
 
+                    Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Voice pitch", style = type.body, color = ReetuColors.textPrimary)
+                            Text(
+                                "${String.format(Locale.US, "%.2f", settings.voicePitch)}×",
+                                style = type.mono,
+                                color = ReetuColors.accent,
+                            )
+                        }
+                        Slider(
+                            value = settings.voicePitch,
+                            onValueChange = { value -> onUpdate { it.copy(voicePitch = value) } },
+                            valueRange = 0.6f..1.6f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ReetuColors.accent,
+                                activeTrackColor = ReetuColors.accent,
+                                inactiveTrackColor = ReetuColors.surface3,
+                            ),
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TextButton(
                             onClick = {
-                                viewModel.testVoice(
-                                    tts,
-                                    "Namaste, main Reetu hoon. Aaj main aapki kya madad kar sakti hoon?",
-                                )
+                                if (!settings.voiceEnabled) {
+                                    viewModel.notify("Turn Voice replies ON above to test voice.")
+                                } else {
+                                    viewModel.testVoice(
+                                        tts,
+                                        "Namaste, main Reetu hoon. Aaj main aapki kya madad kar sakti hoon?",
+                                    )
+                                }
                             },
                         ) {
                             Text("Test voice", color = ReetuColors.accent)
@@ -302,12 +347,37 @@ fun VoiceSettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
-                        title = "Wake word ('Hey Reetu') · Beta",
-                        subtitle = "Off in P0: requires an offline keyword spotter not bundled yet. Use the Floating orb or Quick Settings tile.",
-                        checked = false,
-                        enabled = false,
-                        onCheckedChange = {},
+                        title = "Wake word",
+                        subtitle = "Listen for \"${settings.customWakeWord.trim().ifBlank { "Reet" }}\" after the 20s hands-free grace window",
+                        checked = settings.wakeWordEnabled,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(wakeWordEnabled = enabled) } },
                     )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    Column(
+                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = wakeWordInput,
+                            onValueChange = { value ->
+                                wakeWordInput = value
+                                onUpdate { it.copy(customWakeWord = value) }
+                            },
+                            label = { Text("Custom wake word") },
+                            placeholder = { Text("Reet") },
+                            enabled = settings.wakeWordEnabled,
+                            singleLine = true,
+                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = reetuTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Default: Reet (also matches Reetu / रीत when set to Reet).",
+                            style = type.meta,
+                            color = ReetuColors.textMuted,
+                        )
+                    }
                 }
 
                 SectionHeader("Audio transcription (attachments)")
