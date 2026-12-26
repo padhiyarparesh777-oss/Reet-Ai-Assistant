@@ -56,6 +56,10 @@ import com.reet.reetu2.vision.ScreenVisionBus
 import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.vision.SensitiveScreenDetector
 import com.reet.reetu2.voice.SpeechRequestGate
+import com.reet.reetu2.voice.VoiceCommandDisposition
+import com.reet.reetu2.voice.VoiceCommandQueue
+import com.reet.reetu2.voice.VoiceInterruptPolicy
+import com.reet.reetu2.voice.VoiceQueueBus
 import com.reet.reetu2.voice.VoiceSessionBus
 import com.reet.reetu2.voice.VoiceSessionState
 import com.reet.reetu2.util.Notifier
@@ -127,6 +131,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var speechJob: Job? = null
     private var outcomeResetJob: Job? = null
     private var chatSyncJob: Job? = null
+    private var queuedVoiceDrainJob: Job? = null
+    private val voiceQueue = VoiceCommandQueue(maxPending = 5)
     private val speechGate = SpeechRequestGate()
     private var settings: AppSettings = AppSettings()
 
@@ -751,8 +757,75 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun sendVoiceCommand(transcript: String, interrupt: Boolean = true) {
         val clean = transcript.trim()
         if (clean.isEmpty()) return
-        // Voice turns prioritize the latest user instruction and must not overwrite an unsent Chat draft.
-        sendInternal(speakOverride = true, voiceText = clean, interrupt = interrupt)
+        val snapshot = _state.value
+        val turnBusy = isRequestActive() || snapshot.isStreaming
+        val activityActive = turnBusy || snapshot.speaking || snapshot.speechPending
+        if (interrupt && activityActive && VoiceInterruptPolicy.isExplicitStopCommand(clean)) {
+            // Only an explicit stop/cancel interrupts active work; queued follow-ups are dropped too.
+            clearQueuedVoiceCommands()
+            stopSpeaking()
+            if (turnBusy) {
+                stop()
+            } else {
+                publishCaptionStatus("Ruk gayi.")
+            }
+            return
+        }
+        when (VoiceInterruptPolicy.decide(clean, turnBusy)) {
+            VoiceCommandDisposition.INTERRUPT_STOP -> {
+                if (interrupt) {
+                    clearQueuedVoiceCommands()
+                    publishCaptionStatus("Ruk gayi.")
+                    stop()
+                }
+            }
+            VoiceCommandDisposition.QUEUE_FOR_TURN -> enqueueQueuedVoiceCommand(clean)
+            VoiceCommandDisposition.SEND_NOW -> {
+                // Voice turns prioritize the latest user instruction and must not overwrite an unsent Chat draft.
+                sendInternal(speakOverride = true, voiceText = clean, interrupt = interrupt)
+            }
+        }
+    }
+
+    /** Mid-task voice instruction: keep the active turn running and replay this after it ends. */
+    private fun enqueueQueuedVoiceCommand(text: String) {
+        if (!voiceQueue.enqueue(text)) return
+        publishVoiceQueue()
+        publishCaptionStatus("Note kar liya, baad me: $text")
+    }
+
+    fun clearQueuedVoiceCommands() {
+        if (clearVoiceQueue()) {
+            publishCaptionStatus("Queued instructions hata diye.")
+        }
+    }
+
+    private fun clearVoiceQueue(): Boolean {
+        val removed = voiceQueue.clear()
+        queuedVoiceDrainJob?.cancel()
+        queuedVoiceDrainJob = null
+        VoiceQueueBus.publish(emptyList())
+        return removed.isNotEmpty()
+    }
+
+    private fun publishVoiceQueue() {
+        VoiceQueueBus.publish(voiceQueue.snapshot())
+    }
+
+    private fun hasQueuedVoiceCommands(): Boolean = !voiceQueue.isEmpty()
+
+    private fun scheduleQueuedVoiceDrain() {
+        if (voiceQueue.isEmpty()) return
+        queuedVoiceDrainJob?.cancel()
+        queuedVoiceDrainJob = viewModelScope.launch {
+            // Let the finished turn publish its outcome state before replaying the queued command.
+            delay(40)
+            if (isRequestActive() || _state.value.isStreaming) return@launch
+            val next = voiceQueue.poll() ?: return@launch
+            publishVoiceQueue()
+            publishCaptionStatus("Ab: $next")
+            sendInternal(speakOverride = true, voiceText = next, interrupt = false)
+        }
     }
 
     private fun sendInternal(
@@ -1247,6 +1320,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         analyzingScreen = false,
                     )
                 }
+                scheduleQueuedVoiceDrain()
             },
             onError = { t ->
                 val message = t.message?.takeIf { m -> m.isNotBlank() } ?: "Request failed"
@@ -1583,6 +1657,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stop() {
+        clearVoiceQueue()
         stopSpeaking()
         outcomeResetJob?.cancel()
         AgentActionCoordinator.nextCommandToken()
@@ -1740,6 +1815,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun speakText(text: String, current: AppSettings) {
         if (text.isBlank() || !ttsPlaybackAllowed) return
+        // A queued follow-up instruction already arrived mid-task: skip the old summary
+        // so the next turn can start immediately without overlapping speech.
+        if (hasQueuedVoiceCommands()) return
         val requestToken = speechGate.begin()
         _state.update { it.copy(speechPending = true) }
         fun clearPendingIfCurrent() {

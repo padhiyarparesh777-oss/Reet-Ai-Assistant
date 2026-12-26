@@ -1413,18 +1413,26 @@ class ReetFloatingPetService : Service() {
     private fun dispatchHeadlessCommand(rawText: String) {
         val clean = rawText.trim()
         if (clean.isEmpty()) return
-        OrbCaptionBus.publishUtterance(clean, final = true)
-        OrbCaptionBus.beginTurn(clean)
-        headlessAwaitingReply = true
-        headlessAwaitingReplySinceElapsed = SystemClock.elapsedRealtime()
         listenNotBeforeElapsed = 0L
         consecutiveSpeechErrors = 0
-        VoiceSessionBus.publish(VoiceSessionState.UNDERSTANDING, sessionActive = !voiceSessionPausedByUser)
+        // Mid-task follow-up: keep the current task/caption intact and let the view model queue it.
+        val midTaskBusy = headlessState.isStreaming ||
+            headlessState.requestInFlight ||
+            ReetForegroundTurnBus.state.value.busy
+        if (!midTaskBusy) {
+            OrbCaptionBus.publishUtterance(clean, final = true)
+            OrbCaptionBus.beginTurn(clean)
+            headlessAwaitingReply = true
+            headlessAwaitingReplySinceElapsed = SystemClock.elapsedRealtime()
+            VoiceSessionBus.publish(VoiceSessionState.UNDERSTANDING, sessionActive = !voiceSessionPausedByUser)
+        }
         publishHeadlessOrbState(force = true)
         runCatching { headlessViewModel().sendVoiceCommand(clean, interrupt = true) }
             .onFailure { error ->
-                headlessAwaitingReply = false
-                OrbCaptionBus.publishStatus(error.message ?: "Command nahi bhej paya.")
+                if (!midTaskBusy) {
+                    headlessAwaitingReply = false
+                    OrbCaptionBus.publishStatus(error.message ?: "Command nahi bhej paya.")
+                }
                 publishHeadlessOrbState(force = true)
             }
     }
@@ -1498,6 +1506,9 @@ class ReetFloatingPetService : Service() {
             otherBusy = ReetForegroundTurnBus.state.value.busy,
             ignoreCooldown = ignoreCooldown,
             interrupting = interrupting,
+            // Keep the background mic available while phone actions/streaming run so the user
+            // can speak the next step mid-task; TTS/speechPending still pauses listening.
+            allowMidTaskListening = true,
         )
         when (action) {
             BackgroundListeningAction.IGNORE, BackgroundListeningAction.WAIT -> return

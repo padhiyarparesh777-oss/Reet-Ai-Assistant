@@ -1006,7 +1006,11 @@ object PhoneActionProtocol {
                 lowerContent in setOf("phone", "message", "text")
             if (content.isNotBlank() && !looksMeta) return PhoneActionCall("type_text", mapOf("text" to content, "submit" to "false"))
         }
-        if (norm in setOf("press send", "press enter", "send button dabao", "click send", "send dabao")) {
+        if (norm in setOf(
+                "press send", "press enter", "send button dabao", "click send", "send dabao",
+                "send karo", "send kar do", "send kardo", "send it", "bhej do", "bhejo", "send",
+            )
+        ) {
             return PhoneActionCall("press_send")
         }
 

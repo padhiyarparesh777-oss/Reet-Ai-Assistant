@@ -46,13 +46,13 @@ object BackgroundListeningPolicy {
         otherBusy: Boolean = false,
         ignoreCooldown: Boolean = false,
         interrupting: Boolean = false,
+        allowMidTaskListening: Boolean = false,
     ): BackgroundListeningAction {
         if (stopping || !settingsLoaded) return BackgroundListeningAction.IGNORE
         val turnBusy = !interrupting && (
             speaking ||
                 speechPending ||
-                streaming ||
-                requestInFlight ||
+                (!allowMidTaskListening && (streaming || requestInFlight)) ||
                 awaitingReply ||
                 otherBusy
             )

@@ -116,6 +116,8 @@ import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.vm.ChatViewModel
 import com.reet.reetu2.voice.ContinuousListeningPolicy
 import com.reet.reetu2.voice.SpeechInput
+import com.reet.reetu2.voice.VoiceInterruptPolicy
+import com.reet.reetu2.voice.VoiceQueueBus
 import com.reet.reetu2.voice.VoiceSessionBus
 import com.reet.reetu2.voice.VoiceSessionState
 import com.reet.reetu2.voice.WakeWordMatcher
@@ -158,6 +160,7 @@ fun VoiceHudScreen(
     val visionState by ScreenVisionBus.state.collectAsStateWithLifecycle()
     val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
     val captionState by OrbCaptionBus.state.collectAsStateWithLifecycle()
+    val queuedVoice by VoiceQueueBus.queued.collectAsStateWithLifecycle()
 
     DisposableEffect(Unit) {
         ReetForegroundBus.setHudVisible(true)
@@ -263,16 +266,21 @@ fun VoiceHudScreen(
 
     fun dispatchCommand(rawText: String) {
         val clean = rawText.trim()
-        if (clean.isEmpty() || latestChatState.isStreaming) return
+        if (clean.isEmpty()) return
         showRecentReply = true
-        localActing = false
-        baselineMessageId = latestChatState.messages.lastOrNull()?.id ?: 0L
-
-        val direct = PhoneActionProtocol.matchDirectCommand(clean)
-        if (direct != null) {
-            localActing = true
-            actingTick += 1
+        val busy = latestChatState.isStreaming || latestChatState.requestInFlight
+        if (VoiceInterruptPolicy.isExplicitStopCommand(clean)) {
+            localActing = false
+        } else if (!busy) {
+            localActing = false
+            baselineMessageId = latestChatState.messages.lastOrNull()?.id ?: 0L
+            val direct = PhoneActionProtocol.matchDirectCommand(clean)
+            if (direct != null) {
+                localActing = true
+                actingTick += 1
+            }
         }
+        // Busy-state utterances are queued/steered by ChatViewModel; only explicit stop/cancel interrupts.
         chatViewModel.sendVoiceCommand(clean)
     }
 
@@ -483,7 +491,8 @@ fun VoiceHudScreen(
         }
     }
 
-    // Auto-resume continuous voice listening on foreground HUD immediately after reply/action finishes.
+    // Auto-resume continuous voice listening on foreground HUD immediately after reply/action finishes,
+    // and keep the mic available mid-task (unless TTS is speaking) so follow-up instructions queue up.
     LaunchedEffect(
         continuousVoiceMode,
         hudErrorRestartTick,
@@ -497,11 +506,21 @@ fun VoiceHudScreen(
         chatState.pendingConfirmation?.createdAtMs,
     ) {
         if (!continuousVoiceMode) return@LaunchedEffect
-        if (listening || transcribing || localActing) return@LaunchedEffect
-        if (chatState.isStreaming || chatState.requestInFlight || chatState.speaking || chatState.speechPending) return@LaunchedEffect
+        if (chatState.speaking || chatState.speechPending) {
+            if (listening || transcribing) {
+                speech.stop()
+                listening = false
+                transcribing = false
+                rmsLevel = 0f
+            }
+            return@LaunchedEffect
+        }
+        if (listening || transcribing) return@LaunchedEffect
         if (chatState.pendingConfirmation != null) return@LaunchedEffect
         delay(ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS)
-        if (continuousVoiceMode && !listening && !transcribing && !chatState.speaking) {
+        if (continuousVoiceMode && !listening && !transcribing &&
+            !chatState.speaking && !chatState.speechPending
+        ) {
             beginListeningOrRequestMic()
         }
     }
@@ -906,6 +925,8 @@ fun VoiceHudScreen(
                 HudBottomDock(
                     caption = captionState,
                     captionActive = captionActive,
+                    queuedVoice = queuedVoice,
+                    onClearQueue = chatViewModel::clearQueuedVoiceCommands,
                     orbState = orbState,
                     onPrimaryMicTap = ::handlePrimaryOrbOrMicTap,
                     onOpenChat = {
@@ -983,6 +1004,8 @@ fun VoiceHudScreen(
                 HudBottomDock(
                     caption = captionState,
                     captionActive = captionActive,
+                    queuedVoice = queuedVoice,
+                    onClearQueue = chatViewModel::clearQueuedVoiceCommands,
                     orbState = orbState,
                     onPrimaryMicTap = ::handlePrimaryOrbOrMicTap,
                     onOpenChat = {
@@ -1288,6 +1311,8 @@ private fun HudHeader(
 private fun HudBottomDock(
     caption: OrbCaptionState,
     captionActive: Boolean,
+    queuedVoice: List<String>,
+    onClearQueue: () -> Unit,
     orbState: OrbState,
     onPrimaryMicTap: () -> Unit,
     onOpenChat: () -> Unit,
@@ -1302,6 +1327,11 @@ private fun HudBottomDock(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        HudQueuedInstructions(
+            queued = queuedVoice,
+            onClear = onClearQueue,
+        )
+
         OrbCaptionCard(
             caption = caption,
             active = captionActive,
@@ -1344,6 +1374,50 @@ private fun HudBottomDock(
                     icon = Icons.Outlined.Security,
                     label = "Privacy",
                     onClick = onOpenPrivacy,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudQueuedInstructions(
+    queued: List<String>,
+    onClear: () -> Unit,
+) {
+    if (queued.isEmpty()) return
+    val type = LocalReetuTypography.current
+    Surface(
+        shape = RoundedCornerShape(ReetuRadius.lg),
+        color = ReetuColors.accentSoft,
+        border = BorderStroke(1.dp, ReetuColors.accent.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (queued.size == 1) "Queue me 1 instruction" else "Queue me ${queued.size} instructions",
+                    style = type.meta.copy(fontWeight = FontWeight.Bold),
+                    color = ReetuColors.accent,
+                )
+                Text(
+                    text = queued.joinToString("  →  "),
+                    style = type.bodySmall,
+                    color = ReetuColors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Clear queued instructions",
+                    tint = ReetuColors.textSecondary,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

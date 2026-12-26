@@ -36,6 +36,8 @@ class PhoneActionProtocolTests {
             "upar scroll karo" to ("scroll" to mapOf("direction" to "up")),
             "next page swipe karo" to ("swipe" to mapOf("direction" to "left")),
             "send dabao" to ("press_send" to emptyMap()),
+            "send karo" to ("press_send" to emptyMap()),
+            "send it" to ("press_send" to emptyMap()),
             "likho kal milte hain aur send karo" to ("type_text" to mapOf("text" to "kal milte hain", "submit" to "true")),
             "type \"hello world\"" to ("type_text" to mapOf("text" to "hello world", "submit" to "false")),
             "type \"don't worry\"" to ("type_text" to mapOf("text" to "don't worry", "submit" to "false")),
