@@ -48,5 +48,5 @@ Implemented in `ui/hud/ParticleCoreGeometry.kt`, `CoreShaders.kt`, `CoreGlRender
 
 ## Screen Integration
 - Active HUD/overlay states still map through `reduceOrbState` (`IDLE / LISTENING / THINKING / ACTING / SPEAKING`) and `ReetuOrbStateBus`.
-- Voice output (v2.0.26) no longer uses Android device `TextToSpeech`: `TtsPlayer` plays only online `Free Girl Voice` (Swara / Neerja Expressive / Neerja via Edge neural TTS) or optional ElevenLabs, with honest synthesis errors.
+- Voice output no longer uses Android device `TextToSpeech`: `TtsPlayer` plays only online **Free Pro Female Voice** (six Edge neural female voices; default professional Swara at neutral 1.0× pitch) or optional ElevenLabs/Fish Audio, with honest synthesis errors.
 - Everything else inherits tokens via `ReetuTheme` / `ReetuColors` (monochrome chrome, typography, spacing, motion unchanged), keeping all prior honesty/permission/voice/brain behavior intact.

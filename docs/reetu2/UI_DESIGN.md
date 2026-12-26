@@ -1,6 +1,6 @@
 # Reetu2.0 — Minimal UI Design System
 
-> **2026-12-25 implementation update (supersedes older details below):** The shipped theme is **Obsidian Gold** (pure AMOLED `#000000` + monochrome chrome + real-time 3D golden-orange particle core, see `OBSIDIAN_GOLD_THEME.md`), not the early cyan palette. The Home HUD is **minimal**: pure black canvas with only a top-left `Reet Ai` wordmark (tap opens Chat), a top-right Settings gear, and a large centered 3D particle core (tap to talk/stop/cancel). No quick-command chips, permission health pill, state label, transcript line, mic button, Open-chat button, cards or persistent banners — errors/banners use transient `Toast`s (pending-action `ConfirmSheet` stays). Android Device TTS is removed — voice uses **Free Girl Voice** (online female Hindi+English) or optional **ElevenLabs**, and the core reacts to live mic RMS and TTS waveform/FFT data.
+> **2026-12-25 implementation update (supersedes older details below):** The shipped theme is **Obsidian Gold** (pure AMOLED `#000000` + monochrome chrome + real-time 3D golden-orange particle core, see `OBSIDIAN_GOLD_THEME.md`), not the early cyan palette. The Home HUD is **minimal**: pure black canvas with only a top-left `Reet Ai` wordmark (tap opens Chat), a top-right Settings gear, and a large centered 3D particle core (tap to talk/stop/cancel). No quick-command chips, permission health pill, state label, transcript line, mic button, Open-chat button, cards or persistent banners — errors/banners use transient `Toast`s (pending-action `ConfirmSheet` stays). Android Device TTS is removed — voice uses **Free Pro Female Voice** (six free online Edge neural female Hindi/English voices; default professional Swara at neutral 1.0× pitch) or optional **ElevenLabs** / **Fish Audio**, and the core reacts to live mic RMS and TTS waveform/FFT data.
 
 **Status:** Design spec for builder agents · **Branch:** `reetu2-docs-spec` · Companion to `PRODUCT_SPEC.md`
 **Grounding:** Existing UI lives in `reet-ai/app/src/main/java/com/reet/ai/ui/` (`theme/Theme.kt`, `components/Components.kt`, `chat/*`, `voice/VoiceModeScreen.kt`, `settings/SettingsScreen.kt`, `settings/SpecialFeaturesPage.kt`) and `phone/ReetFloatingPetService.kt`.
@@ -250,7 +250,7 @@ Single scrollable settings root with grouped cards; sub-pages open in-place (sli
 │  AI & VOICE                                │
 │  ┌──────────────────────────────────────┐  │
 │  │ AI provider       Free AI + 2 keys   │  │  → Providers page: list with status dot,
-│  │ Active model      GPT-OSS 20B · Groq │  │    Test connection, reorder failover,
+│  │ Active model   GPT-6 Luna · Free AI   │  │    Test connection, reorder failover,
 │  │ Failover order    Free → Groq → …    │  │    masked keys (Keystore), add provider
 │  │ Voice             Swara (Hindi+EN)   │  │  → Voice page: engine, voice, speed, autoplay
 │  │ Wake word         Off (beta)         │  │    toggle + explainer + sample "Hey Reetu"
@@ -278,7 +278,7 @@ Single scrollable settings root with grouped cards; sub-pages open in-place (sli
 ```
 
 - **AI providers page:** each provider row shows label, model, status dot (`Ready` / `Needs key` / `Off`), and drag-handle or up/down order control for the failover chain (Free AI always first unless user toggles it off). Tapping opens the existing provider editor dialog (restyled: label, base URL, model id, API key, `Test connection` button with inline result line, Save). Web search and image settings remain under "More AI settings" (P1) — not on the main root.
-- **Voice page:** TTS engine selector (Free Girl Voice / ElevenLabs), female voice picker, speed slider (0.8×–1.4×, default 1.0), "Speak voice replies" and "Auto-play all replies" switches, wake word switch with explicit battery/privacy note and disabled state if mic not granted. Android device TTS is removed. (Home HUD updated 2026-12-25: no quick-command chips or permission health pill; a single Settings icon at top opens all settings.)
+- **Voice page:** TTS engine selector (Free Pro Female Voice / ElevenLabs / Fish Audio), six-voice free female picker (default Swara), speed slider (0.8×–1.4×, default 1.0) and neutral 1.0× default pitch, "Speak voice replies" and "Auto-play all replies" switches, wake word switch with explicit battery/privacy note and disabled state if mic not granted. Android device TTS is removed. (Home HUD updated 2026-12-25: no quick-command chips or permission health pill; a single Settings icon at top opens all settings.)
 - **Controls:** switches use accent track; rows 56 dp; section labels `section` style; sub-pages keep `TopBar` with back. No tab chips (removes the horizontal `FilterChip` tab row from `SpecialFeaturesPage`).
 
 ### 7.5 Memory

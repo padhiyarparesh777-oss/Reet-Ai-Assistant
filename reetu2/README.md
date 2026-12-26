@@ -7,7 +7,7 @@ A complete, original Android AI assistant built with **Kotlin + Jetpack Compose 
 - **Target / compile SDK:** 36
 - **UI:** Jetpack Compose (Material 3), single-activity navigation
 - **Storage:** SQLite (`SQLiteOpenHelper`) + DataStore Preferences + Android Keystore
-- **Built-in Free AI + BYO keys.** Includes built-in no-key models (`openai-fast` on Pollinations with automatic Hugging Face `Llama 3.2 3B` / `Gemma 2 2B` failover), plus OpenAI, Gemini, Anthropic, Groq, OpenAI-compatible and custom endpoints. Nothing is simulated.
+- **Built-in Free AI default + BYO keys.** Ships with keyless `free::openai-fast` (Pollinations, with automatic Hugging Face `Llama 3.2 3B` / `Gemma 2 2B` failover) selected by default, plus OpenAI, Gemini, Anthropic, Groq, OpenAI-compatible and custom endpoints as fallbacks or explicit choices. Nothing is simulated.
 
 > This folder is independent of the older `android-app/` project at the repository root
 > (`com.reet.assistant`). It has its own Gradle build and package id, so both can be installed side by side.
@@ -52,12 +52,12 @@ your Groq and ElevenLabs keys once inside the hardware-backed Android Keystore (
 
 ## 2. Models and providers
 
-**Free AI (No Key)** is enabled by default so you can chat immediately without entering a key.
+**Free AI (No Key)** is enabled and selected as the default model (`free::openai-fast`) so you can chat immediately without entering a key; Groq preset/user providers remain automatic fallbacks.
 To add your own keys or endpoints, open **Sidebar → Settings → AI providers**.
 
 | Provider | What to enter |
 | --- | --- |
-| Free AI (No Key) | Ready out of the box (`openai-fast` via `https://text.pollinations.ai/openai`). No API key required. |
+| Free AI (No Key) | Default out of the box (`free::openai-fast` via `https://text.pollinations.ai/openai`). No API key required. |
 | OpenAI | API key. Base URL defaults to `https://api.openai.com/v1`. |
 | Google Gemini | API key. Base URL defaults to `https://generativelanguage.googleapis.com/v1beta`. |
 | Anthropic | API key. Base URL defaults to `https://api.anthropic.com/v1`. |
@@ -155,9 +155,10 @@ Without a configured provider the Create image screen is read-only and says so.
 
 ### Voice
 - Inline **Mic button right beside Send** inside chat for instant talk-back in Hindi, Hinglish, or English (plus full-screen **Voice mode** with animated waveform).
-- Two online female read-aloud voice engines configurable in **Settings → Voice** (Android's built-in TextToSpeech engine is not used):
-  - **Free Girl Voice (default, Hindi + English, no key required)**: `hi-IN-SwaraNeural` (cute Hindi/Hinglish girl), `en-IN-NeerjaExpressiveNeural` (expressive Indian English girl), or `en-IN-NeerjaNeural` (soft Indian English girl). If the free service is busy, Reetu retries once with ElevenLabs when a key is available; otherwise it shows an honest error.
-  - **ElevenLabs (Multilingual v2)**: Hindi+English female presets (`Nehal`, `Janvi`, `Jessica`, `Sarah`) or any custom Voice ID using your encrypted free-tier or paid ElevenLabs `xi-api-key`. No offline device TTS fallback.
+- Three online female read-aloud voice engines configurable in **Settings → Voice** (Android's built-in TextToSpeech engine is not used):
+  - **Free Pro Female Voice (default, Hindi + English, no key required)**: six free Edge neural female voices — default `hi-IN-SwaraNeural` (professional Hindi/Hinglish female), `en-IN-NeerjaNeural` (professional Indian English), `en-IN-NeerjaExpressiveNeural` (warm Indian English), `en-US-AriaNeural`, `en-US-JennyNeural`, and `en-GB-HollieNeural`. Default pitch is neutral 1.0× (legacy untouched 1.15× cute pitch migrates to 1.0× once). If the free service is busy, Reetu retries with ElevenLabs when a key is available; otherwise it shows an honest error.
+  - **ElevenLabs (Multilingual v2)**: professional Hindi+English female presets (`Nehal`, `Janvi`, `Jessica`, `Sarah`) or any custom Voice ID using your encrypted free-tier or paid ElevenLabs `xi-api-key`. No offline device TTS fallback.
+  - **Fish Audio (S3 Pro Free)**: online reference-voice engine (`933563129e564b19a115bedd57b7406a`, `s3-pro-free`) with preset or user key; fails over to Free Pro Female Voice → ElevenLabs when a key is present.
 - Per-message read aloud, stop playback, and optional auto-play of replies.
 - Language chips: English (IN/US), Hindi, Marathi, Tamil, Bengali, Spanish, French (device support varies).
 - Optional Whisper / custom `/audio/transcriptions` integration for audio file attachments.
@@ -181,7 +182,7 @@ Without a configured provider the Create image screen is read-only and says so.
 - **Personalization** — display name, avatar, custom instructions, response style, reply language.
 - **Appearance** — pitch-black AMOLED dark theme (`#000000`) by default (with system/light options), six accent colours, font scale, screen & message animations.
 - **Floating Pet & Special Features** — draggable animated Reet · Reetu · Reetly overlay companion (`ReetFloatingPetService`), background/battery unrestricted controls, DND/calls/all device permissions hub, and silent Reet companion memory.
-- **Voice** — Free Girl Voice via Edge neural Hindi+English female voices (`SwaraNeural` / `NeerjaExpressiveNeural` / `NeerjaNeural`, default), optional ElevenLabs Multilingual v2, inline chat mic button, speed, auto-play, and Voice Mode. Android Device TTS is fully removed.
+- **Voice** — Free Pro Female Voice via six Edge neural Hindi+English female voices (`hi-IN-SwaraNeural` professional default, `en-IN-NeerjaNeural`, `en-IN-NeerjaExpressiveNeural`, `en-US-AriaNeural`, `en-US-JennyNeural`, `en-GB-HollieNeural`), neutral 1.0× default pitch, optional ElevenLabs Multilingual v2 and Fish Audio, inline chat mic button, speed, auto-play, and Voice Mode. Android Device TTS is fully removed.
 - **Data controls** — local usage counters, export all chats, clear local chat/library/usage data.
 - **Security** — biometric app lock, privacy notes.
 - **Notifications** — optional reply-ready notification when the app is in the background (runtime permission handled).
@@ -201,7 +202,7 @@ reetu2/
 │   ├── settings/                    # DataStore settings
 │   ├── security/SecretsStore.kt     # Keystore AES-GCM secret storage
 │   ├── ai/                          # providers, streaming, search, images, transcription, ChatEngine
-│   ├── voice/                       # SpeechRecognizer + Free Girl Voice/ElevenLabs neural TTS wrappers
+│   ├── voice/                       # SpeechRecognizer + Free Pro Female Voice/ElevenLabs/Fish neural TTS wrappers
 │   ├── util/                        # file ingest, sharing/PDF/TXT, media saving, notifications
 │   ├── vm/                          # Chat, Projects, Settings, Library, Explore, Image view models
 │   └── ui/                          # theme, chat, sidebar, projects, settings, library, explore,
@@ -233,7 +234,7 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 - **Cloud sync / Firebase Auth** is not wired. Everything is local (SQLite v2); the older project's Firebase setup is not used by this app.
 - **Free AI limits** — the built-in no-key Pollinations endpoint (`openai-fast`) enforces upstream concurrency/cooldown limits (1 request at a time); add your own provider key for higher quotas.
 - **Image models** are fixed to `gpt-image-1` for OpenAI-compatible image generation; use a custom endpoint for other models.
-- **TTS pause** is a stop, because Android's TTS engine has no true pause/resume. The UI labels it as stop.
+- **TTS pause** is a stop, because online neural TTS playback has no true pause/resume. The UI labels it as stop.
 - The app has no Gradle wrapper checked in. Android Studio can sync directly, or install Gradle 8.14.3. CI installs Gradle explicitly.
 - A debug APK is large (~79 MB) because it includes Compose, pdfbox-android and debug tooling. Release builds with R8 will be much smaller.
 
