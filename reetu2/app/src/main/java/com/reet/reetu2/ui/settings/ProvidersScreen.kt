@@ -1,0 +1,571 @@
+package com.reet.reetu2.ui.settings
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.reet.reetu2.ai.ModelCatalog
+import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.ProviderConfig
+import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.ui.components.InlineBanner
+import com.reet.reetu2.ui.components.SectionHeader
+import com.reet.reetu2.ui.components.SettingsGroup
+import com.reet.reetu2.ui.components.StatusPill
+import com.reet.reetu2.ui.components.StatusTone
+import com.reet.reetu2.ui.components.TopBar
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
+import com.reet.reetu2.vm.ProviderUiState
+import com.reet.reetu2.vm.SettingsUiState
+import com.reet.reetu2.vm.SettingsViewModel
+
+@Composable
+fun ProvidersScreen(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+    editingProviderId: String?,
+    onEditProvider: (String?) -> Unit,
+    onBack: () -> Unit,
+) {
+    val type = LocalReetuTypography.current
+    val settings = state.settings
+    val usableModels = remember(state.providers, settings) { state.usableModels() }
+    val activeModel = ModelCatalog.resolveActive(usableModels, settings.activeModelKey)
+
+    var showPresetKeys by rememberSaveable { mutableStateOf(false) }
+    // Typed secrets stay in plain remember (not saved instance state).
+    var groqInput by remember { mutableStateOf("") }
+    var elevenInput by remember { mutableStateOf("") }
+    // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
+    val groqMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.groqKeyMasked()
+    }
+    val elevenMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.elevenLabsKeyMasked()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReetuColors.bg),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = ReetuSpacing.maxContentWidth),
+        ) {
+            TopBar(title = "AI providers", onBack = onBack)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(ReetuSpacing.sm),
+            ) {
+                state.message?.let { msg ->
+                    InlineBanner(
+                        message = msg,
+                        tone = StatusTone.ACCENT,
+                        onDismiss = viewModel::dismissMessage,
+                    )
+                }
+
+                Text(
+                    text = "Keys are encrypted in Android Keystore and never included in backups. Built-in Free AI works with no key (it sends prompts to a public third-party endpoint). FreeLLMAPI (Local) talks only to a FreeLLMAPI server running on this device at http://127.0.0.1:3001/v1 and needs its unified key.",
+                    style = type.bodySmall,
+                    color = ReetuColors.textSecondary,
+                )
+
+                SectionHeader("Model & failover")
+                SettingsGroup {
+                    Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
+                        if (usableModels.isNotEmpty()) {
+                            ReetuSelectionRow(
+                                label = "Active model",
+                                value = activeModel?.let { "${it.label} · ${it.providerLabel}" } ?: "Auto",
+                                options = usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
+                                onSelect = { key -> viewModel.updateSettings { it.copy(activeModelKey = key) } },
+                            )
+                        } else {
+                            Text(
+                                text = "No usable provider yet. Enable Free AI or add a key below so models appear in this picker.",
+                                style = type.meta,
+                                color = ReetuColors.textMuted,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Only enabled providers that are actually usable (Free AI, or providers with a saved/preset key) are listed. If one fails before replying, Reetu automatically tries the next usable provider.",
+                    style = type.meta,
+                    color = ReetuColors.textMuted,
+                    modifier = Modifier.padding(horizontal = ReetuSpacing.xxs),
+                )
+
+                SectionHeader("Providers")
+                state.providers.forEach { provider ->
+                    val hasUrl = provider.config.baseUrl.isNotBlank()
+                    val usable = provider.isUsable(settings)
+                    val dotColor = when {
+                        !provider.config.enabled -> ReetuColors.textMuted
+                        usable -> ReetuColors.success
+                        else -> ReetuColors.warning
+                    }
+                    val statusText = when {
+                        !provider.config.enabled -> "Off"
+                        usable -> "Ready"
+                        !hasUrl -> "Needs URL"
+                        provider.config.type.requiresKey -> "Needs key"
+                        else -> "Not ready"
+                    }
+                    val statusTone = when {
+                        !provider.config.enabled -> StatusTone.NEUTRAL
+                        usable -> StatusTone.SUCCESS
+                        else -> StatusTone.WARNING
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(ReetuRadius.md),
+                        color = ReetuColors.surface1,
+                        border = BorderStroke(1.dp, ReetuColors.hairline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(ReetuRadius.md))
+                            .clickable { onEditProvider(provider.config.id) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ReetuSpacing.md, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = provider.config.label,
+                                        style = type.body,
+                                        color = ReetuColors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    StatusPill(text = statusText, tone = statusTone)
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "${provider.config.model.ifBlank { "No model id" }} · ${provider.config.type.label}",
+                                    style = type.bodySmall,
+                                    color = ReetuColors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = provider.config.enabled,
+                                onCheckedChange = { enabled ->
+                                    viewModel.setProviderEnabled(provider.config, enabled)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ReetuColors.accentInk,
+                                    checkedTrackColor = ReetuColors.accent,
+                                    checkedBorderColor = ReetuColors.accent,
+                                    uncheckedThumbColor = ReetuColors.textSecondary,
+                                    uncheckedTrackColor = ReetuColors.surface2,
+                                    uncheckedBorderColor = ReetuColors.hairline,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                TextButton(
+                    onClick = viewModel::addCustomProvider,
+                    modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, tint = ReetuColors.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add custom endpoint", style = type.label, color = ReetuColors.accent)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ReetuRadius.sm))
+                        .clickable { showPresetKeys = !showPresetKeys }
+                        .padding(vertical = ReetuSpacing.xs, horizontal = ReetuSpacing.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "QUICK KEY SETUP",
+                        style = type.section,
+                        color = ReetuColors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (showPresetKeys) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = ReetuColors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                AnimatedVisibility(visible = showPresetKeys) {
+                    SettingsGroup {
+                        Column(
+                            modifier = Modifier.padding(ReetuSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Save Groq (chat + Whisper) and ElevenLabs (neural voice) keys in one step.",
+                                style = type.bodySmall,
+                                color = ReetuColors.textSecondary,
+                            )
+                            OutlinedTextField(
+                                value = groqInput,
+                                onValueChange = { groqInput = it },
+                                label = { Text("Groq API key") },
+                                placeholder = { Text(savedKeyPlaceholder(groqMasked, "gsk_...")) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = elevenInput,
+                                onValueChange = { elevenInput = it },
+                                label = { Text("ElevenLabs API key (optional)") },
+                                placeholder = { Text(savedKeyPlaceholder(elevenMasked, "Paste xi-api-key")) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.savePresetKeys(
+                                            groqKey = groqInput,
+                                            elevenLabsKey = elevenInput,
+                                            activateElevenLabsVoice = true,
+                                        )
+                                        groqInput = ""
+                                        elevenInput = ""
+                                    },
+                                    enabled = groqInput.isNotBlank() || elevenInput.isNotBlank(),
+                                    shape = RoundedCornerShape(ReetuRadius.sm),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ReetuColors.accent,
+                                        contentColor = ReetuColors.accentInk,
+                                    ),
+                                ) {
+                                    Text("Save keys", style = type.label, color = ReetuColors.accentInk)
+                                }
+                                if (groqMasked?.isNotBlank() == true) StatusPill("Groq saved", tone = StatusTone.SUCCESS)
+                                if (elevenMasked?.isNotBlank() == true) StatusPill("Voice saved", tone = StatusTone.SUCCESS)
+                            }
+                            if (groqMasked?.isNotBlank() == true || elevenMasked?.isNotBlank() == true) {
+                                Text(
+                                    text = "To remove a saved key, open the Groq/OpenAI/Gemini/etc. provider below and tap Clear saved key (or clear the ElevenLabs key in Voice settings). A built-in preset Groq key may still work if present.",
+                                    style = type.meta,
+                                    color = ReetuColors.textMuted,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(ReetuSpacing.lg))
+            }
+        }
+    }
+
+    val editing = state.providers.firstOrNull { it.config.id == editingProviderId }
+    if (editing != null) {
+        ProviderEditorDialog(
+            provider = editing,
+            onDismiss = { onEditProvider(null) },
+            onSave = { config, key -> viewModel.saveProvider(config, key) },
+            onTest = { config, key -> viewModel.testProvider(config, key) },
+            onDelete = {
+                viewModel.deleteProvider(editing.config)
+                onEditProvider(null)
+            },
+            onClearKey = { viewModel.clearProviderKey(editing.config) },
+        )
+    }
+}
+
+@Composable
+fun ProviderEditorDialog(
+    provider: ProviderUiState,
+    onDismiss: () -> Unit,
+    onSave: (ProviderConfig, String?) -> Unit,
+    onTest: (ProviderConfig, String) -> Unit,
+    onDelete: () -> Unit,
+    onClearKey: (() -> Unit)? = null,
+) {
+    val type = LocalReetuTypography.current
+    var label by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.label) }
+    var baseUrl by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.baseUrl) }
+    var model by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.model) }
+    // Pending API key input is a secret: keep it in plain remember, not saved instance state.
+    var apiKey by remember(provider.config.id) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ReetuColors.surface1,
+        titleContentColor = ReetuColors.textPrimary,
+        title = { Text(provider.config.label, style = type.title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Label") },
+                    singleLine = true,
+                    textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = reetuTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("Base URL") },
+                    placeholder = {
+                        Text(
+                            when (provider.config.type) {
+                                ProviderType.GEMINI -> "https://generativelanguage.googleapis.com/v1beta"
+                                ProviderType.ANTHROPIC -> "https://api.anthropic.com/v1"
+                                ProviderType.GROQ -> "https://api.groq.com/openai/v1"
+                                ProviderType.FREE -> "https://text.pollinations.ai/openai"
+                                ProviderType.FREELLMAPI -> "http://127.0.0.1:3001/v1"
+                                else -> "https://api.openai.com/v1"
+                            },
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = reetuTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = { Text("Model id") },
+                    placeholder = {
+                        Text(
+                            when (provider.config.type) {
+                                ProviderType.GROQ -> "e.g. openai/gpt-oss-20b"
+                                ProviderType.FREE -> "e.g. openai-fast"
+                                ProviderType.FREELLMAPI -> "auto (or auto:fast, auto:smart, auto:cheap, auto:reliable, auto:balanced)"
+                                ProviderType.GEMINI -> "e.g. gemini-2.5-flash"
+                                ProviderType.ANTHROPIC -> "e.g. claude-sonnet-4-5"
+                                else -> "e.g. gpt-4o-mini"
+                            },
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = reetuTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = {
+                        Text(
+                            when {
+                                provider.hasKey -> "Replace API key (optional)"
+                                !provider.config.type.requiresKey -> "API key (optional)"
+                                else -> "API key"
+                            },
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            when {
+                                provider.hasKey -> "Key saved in Keystore"
+                                provider.config.type == ProviderType.FREE -> "Not required"
+                                provider.config.type == ProviderType.FREELLMAPI -> "Paste unified key from FreeLLMAPI dashboard"
+                                else -> "Paste API key"
+                            },
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = reetuTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (provider.config.type == ProviderType.FREELLMAPI) {
+                    Text(
+                        text = "Start the FreeLLMAPI server locally (see docs/reetu2/FREELLMAPI.md), open http://127.0.0.1:3001 to finish first-run setup, and paste its Unified API Key here. Keep the global Backend proxy OFF for local FreeLLMAPI.",
+                        style = type.meta,
+                        color = ReetuColors.textSecondary,
+                    )
+                }
+                if (provider.hasKey) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "A key is saved in Android Keystore. Leave the field blank to keep it, or paste a new key to replace it.",
+                            style = type.meta,
+                            color = ReetuColors.textSecondary,
+                        )
+                        if (onClearKey != null) {
+                            TextButton(
+                                onClick = {
+                                    apiKey = ""
+                                    onClearKey()
+                                },
+                                modifier = Modifier.align(Alignment.Start),
+                            ) {
+                                Text("Clear saved key", color = ReetuColors.danger)
+                            }
+                        }
+                        if (provider.config.type == ProviderType.GROQ) {
+                            Text(
+                                text = "A built-in preset Groq key may still work after clearing your saved key.",
+                                style = type.meta,
+                                color = ReetuColors.textSecondary,
+                            )
+                        }
+                    }
+                }
+                if (provider.testResult != null) {
+                    Text(
+                        text = provider.testResult,
+                        style = type.bodySmall,
+                        color = if (provider.testOk) ReetuColors.success else ReetuColors.danger,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            onTest(
+                                provider.config.copy(label = label, baseUrl = baseUrl, model = model),
+                                apiKey,
+                            )
+                        },
+                        enabled = !provider.testing,
+                    ) {
+                        Text(
+                            text = if (provider.testing) "Testing…" else "Test connection",
+                            color = ReetuColors.accent,
+                        )
+                    }
+                    if (provider.config.type == ProviderType.CUSTOM) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onDelete) {
+                            Text("Remove", color = ReetuColors.danger)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val config = provider.config.copy(
+                        label = label.trim(),
+                        baseUrl = baseUrl.trim(),
+                        model = model.trim(),
+                    )
+                    val key = when {
+                        apiKey.isNotBlank() -> apiKey.trim()
+                        provider.hasKey -> null
+                        else -> ""
+                    }
+                    onSave(config, key)
+                    onDismiss()
+                },
+            ) { Text("Save", color = ReetuColors.accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = ReetuColors.textSecondary)
+            }
+        },
+    )
+}

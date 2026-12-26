@@ -1,0 +1,204 @@
+package com.reet.reetu2.data
+
+import com.reet.reetu2.BuildConfig
+import com.reet.reetu2.ai.ModelCatalog
+import com.reet.reetu2.core.ProviderConfig
+import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.security.SecretsStore
+import java.security.MessageDigest
+
+/**
+ * Provider configuration + encrypted credential storage.
+ *
+ * Keys live only in the Android Keystore (see [SecretsStore]); the SQLite table
+ * stores labels, base URLs and model ids, never secrets.
+ */
+class ProviderRepository(
+    private val db: ReetDatabase,
+    private val secrets: SecretsStore,
+) {
+
+    fun ensureDefaults() {
+        val existingIds = db.listProviders().mapTo(mutableSetOf()) { it.id }
+        defaults().filterNot { it.id in existingIds }.forEach { db.upsertProvider(it) }
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_GROQ,
+            hashName = SecretsStore.KEY_PRESET_GROQ_HASH,
+            presetValue = BuildConfig.PRESET_GROQ_KEY,
+        ) {
+            val groq = db.listProviders().firstOrNull { it.id == ModelCatalog.DEFAULT_GROQ_PROVIDER_ID }
+            if (groq != null && (!groq.enabled || groq.model.isBlank())) {
+                db.upsertProvider(
+                    groq.copy(
+                        enabled = true,
+                        model = groq.model.ifBlank { ModelCatalog.DEFAULT_GROQ_MODEL_ID },
+                    ),
+                )
+            }
+        }
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_ELEVENLABS,
+            hashName = SecretsStore.KEY_PRESET_ELEVENLABS_HASH,
+            presetValue = BuildConfig.PRESET_ELEVENLABS_KEY,
+        )
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_FISH_AUDIO,
+            hashName = SecretsStore.KEY_PRESET_FISH_AUDIO_HASH,
+            presetValue = BuildConfig.PRESET_FISH_AUDIO_KEY,
+        )
+    }
+
+    private fun applyPresetSecret(
+        secretName: String,
+        hashName: String,
+        presetValue: String,
+        onApplied: () -> Unit = {},
+    ) {
+        applyPresetSecretWithStore(
+            getSecret = secrets::get,
+            putSecret = secrets::put,
+            secretName = secretName,
+            hashName = hashName,
+            presetValue = presetValue,
+            onApplied = onApplied,
+        )
+    }
+
+    fun list(): List<ProviderConfig> {
+        ensureDefaults()
+        return db.listProviders().filter { it.enabled }
+    }
+
+    fun all(): List<ProviderConfig> {
+        ensureDefaults()
+        return db.listProviders()
+    }
+
+    fun save(config: ProviderConfig) = db.upsertProvider(config)
+
+    fun delete(id: String) {
+        db.deleteProvider(id)
+        secrets.remove(secretNameFor(id))
+    }
+
+    fun apiKey(provider: ProviderConfig): String = secrets.get(secretNameFor(provider.id))
+
+    fun setApiKey(provider: ProviderConfig, key: String) =
+        secrets.put(secretNameFor(provider.id), key)
+
+    fun searchKey(): String = secrets.get(SecretsStore.KEY_SEARCH)
+
+    fun setSearchKey(key: String) = secrets.put(SecretsStore.KEY_SEARCH, key)
+
+    fun imageKey(): String = secrets.get(SecretsStore.KEY_IMAGE)
+
+    fun setImageKey(key: String) = secrets.put(SecretsStore.KEY_IMAGE, key)
+
+    fun transcriptionKey(): String = secrets.get(SecretsStore.KEY_TRANSCRIPTION)
+
+    fun setTranscriptionKey(key: String) = secrets.put(SecretsStore.KEY_TRANSCRIPTION, key)
+
+    fun elevenLabsKey(): String = secrets.get(SecretsStore.KEY_ELEVENLABS)
+
+    fun setElevenLabsKey(key: String) = secrets.put(SecretsStore.KEY_ELEVENLABS, key)
+
+    fun fishAudioKey(): String = secrets.get(SecretsStore.KEY_FISH_AUDIO)
+
+    fun setFishAudioKey(key: String) = secrets.put(SecretsStore.KEY_FISH_AUDIO, key)
+
+    fun groqKey(): String = secrets.get(SecretsStore.KEY_GROQ)
+
+    fun proxyToken(): String = secrets.get(SecretsStore.KEY_PROXY)
+
+    fun setProxyToken(token: String) = secrets.put(SecretsStore.KEY_PROXY, token)
+
+    fun isConfigured(provider: ProviderConfig): Boolean =
+        provider.baseUrl.isNotBlank() && (!provider.type.requiresKey || apiKey(provider).isNotBlank())
+
+    private fun secretNameFor(providerId: String): String = when (providerId) {
+        "openai" -> SecretsStore.KEY_OPENAI
+        "gemini" -> SecretsStore.KEY_GEMINI
+        "anthropic" -> SecretsStore.KEY_ANTHROPIC
+        "groq" -> SecretsStore.KEY_GROQ
+        // Each custom or free endpoint gets its own key slot.
+        else -> "provider_key_$providerId"
+    }
+
+    companion object {
+        internal fun applyPresetSecretWithStore(
+            getSecret: (String) -> String,
+            putSecret: (String, String) -> Unit,
+            secretName: String,
+            hashName: String,
+            presetValue: String,
+            onApplied: () -> Unit = {},
+        ) {
+            if (presetValue.isBlank()) return
+            val newDigest = sha256(presetValue)
+            val existingValue = getSecret(secretName)
+            val prevHash = getSecret(hashName)
+            if (existingValue.isBlank()) {
+                putSecret(secretName, presetValue)
+                putSecret(hashName, newDigest)
+                onApplied()
+                return
+            }
+            // Never overwrite a non-empty user-entered key; only rotate if stored value matches the prior preset hash.
+            if (prevHash.isNotBlank() && sha256(existingValue) == prevHash && prevHash != newDigest) {
+                putSecret(secretName, presetValue)
+                putSecret(hashName, newDigest)
+                onApplied()
+            }
+        }
+
+        private fun sha256(value: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
+        fun defaults(): List<ProviderConfig> = listOf(
+            ProviderConfig(
+                id = "free",
+                type = ProviderType.FREE,
+                label = "Free AI (No Key)",
+                baseUrl = "https://text.pollinations.ai/openai",
+                model = "openai-fast",
+            ),
+            ProviderConfig(
+                id = "openai",
+                type = ProviderType.OPENAI,
+                label = "OpenAI",
+                baseUrl = "https://api.openai.com/v1",
+                model = "gpt-4o-mini",
+            ),
+            ProviderConfig(
+                id = "gemini",
+                type = ProviderType.GEMINI,
+                label = "Google Gemini",
+                baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+                model = "gemini-2.5-flash",
+            ),
+            ProviderConfig(
+                id = "anthropic",
+                type = ProviderType.ANTHROPIC,
+                label = "Anthropic",
+                baseUrl = "https://api.anthropic.com/v1",
+                model = "claude-sonnet-4-5",
+            ),
+            ProviderConfig(
+                id = ModelCatalog.DEFAULT_GROQ_PROVIDER_ID,
+                type = ProviderType.GROQ,
+                label = "Groq",
+                baseUrl = "https://api.groq.com/openai/v1",
+                model = ModelCatalog.DEFAULT_GROQ_MODEL_ID,
+            ),
+            ProviderConfig(
+                id = ModelCatalog.DEFAULT_FREELLMAPI_PROVIDER_ID,
+                type = ProviderType.FREELLMAPI,
+                label = "FreeLLMAPI (Local)",
+                baseUrl = ModelCatalog.FREELLMAPI_LOCAL_BASE_URL,
+                model = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_ID,
+            ),
+        )
+    }
+}
