@@ -73,12 +73,12 @@ object ModelCatalog {
     )
 
     private val freeLlmApi = listOf(
-        Entry("auto", "FreeLLMAPI Auto", "Local FreeLLMAPI router · auto-picks a free model", supportsImages = false, supportsToolCalling = true),
-        Entry("auto:fast", "FreeLLMAPI Fast", "Fastest available free model via local router", supportsImages = false, supportsToolCalling = true),
-        Entry("auto:smart", "FreeLLMAPI Smart", "Smartest available free model via local router", supportsImages = false, supportsToolCalling = true),
-        Entry("auto:cheap", "FreeLLMAPI Cheap", "Budget-balanced free routing", supportsImages = false, supportsToolCalling = true),
-        Entry("auto:reliable", "FreeLLMAPI Reliable", "Reliability-first free routing", supportsImages = false, supportsToolCalling = true),
-        Entry("auto:balanced", "FreeLLMAPI Balanced", "Balanced speed and quality routing", supportsImages = false, supportsToolCalling = true),
+        Entry("auto", "FreeLLMAPI Auto", "FreeLLMAPI router · auto-picks a free model", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:fast", "FreeLLMAPI Fast", "Fastest available free model via FreeLLMAPI router", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:smart", "FreeLLMAPI Smart", "Smartest available free model via FreeLLMAPI router", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:cheap", "FreeLLMAPI Cheap", "Budget-balanced free routing via FreeLLMAPI router", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:reliable", "FreeLLMAPI Reliable", "Reliability-first free routing via FreeLLMAPI router", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:balanced", "FreeLLMAPI Balanced", "Balanced speed and quality routing via FreeLLMAPI router", supportsImages = false, supportsToolCalling = true),
     )
 
     private val compatible = listOf(

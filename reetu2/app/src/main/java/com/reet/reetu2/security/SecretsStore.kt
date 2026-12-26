@@ -101,6 +101,8 @@ class SecretsStore(context: Context) {
         const val KEY_FISH_AUDIO = "fish_audio_api_key"
         const val KEY_PRESET_FISH_AUDIO_HASH = "preset_fish_audio_key_hash"
         const val KEY_PROXY = "proxy_token"
+        const val KEY_FREELLMAPI = "provider_key_freellmapi"
+        const val KEY_PRESET_FREELLMAPI_HASH = "preset_freellmapi_key_hash"
         const val KEY_FIREBASE_API_KEY = "firebase_api_key"
         const val KEY_FIREBASE_ID_TOKEN = "firebase_id_token"
         const val KEY_FIREBASE_REFRESH_TOKEN = "firebase_refresh_token"

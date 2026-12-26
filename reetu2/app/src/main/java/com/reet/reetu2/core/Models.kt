@@ -128,7 +128,7 @@ enum class ProviderType(val label: String) {
     ANTHROPIC("Anthropic"),
     GROQ("Groq"),
     FREE("Free (No Key)"),
-    FREELLMAPI("FreeLLMAPI (Local)"),
+    FREELLMAPI("FreeLLMAPI"),
     OPENAI_COMPATIBLE("OpenAI-compatible"),
     CUSTOM("Custom endpoint"),
     ;

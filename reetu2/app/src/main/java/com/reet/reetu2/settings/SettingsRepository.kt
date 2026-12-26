@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AccentColor
 import com.reet.reetu2.core.AppSettings
@@ -30,6 +31,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.reetSettingsDataStore by preferencesDataStore(name = "reet_ai_settings")
+
+private val LEGACY_ACTIVE_MODEL_DEFAULT_KEYS = setOf(
+    ModelCatalog.DEFAULT_FREE_MODEL_KEY,
+    ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
+    "groq::openai/gpt-oss-120b",
+)
 
 /** Persistent app settings backed by Jetpack DataStore. */
 class SettingsRepository(context: Context) {
@@ -55,7 +62,15 @@ class SettingsRepository(context: Context) {
     suspend fun resetCompanionSettings(preserveOnboarding: Boolean = true) {
         dataStore.edit { prefs ->
             val onboardingDone = if (preserveOnboarding) prefs.toSettings().onboardingDone else false
-            prefs.write(AppSettings(onboardingDone = onboardingDone))
+            val fresh = AppSettings(
+                onboardingDone = onboardingDone,
+                activeModelKey = if (HostedFreeLlmApi.current() != null) {
+                    ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY
+                } else {
+                    AppSettings().activeModelKey
+                },
+            )
+            prefs.write(fresh)
         }
     }
 
@@ -126,12 +141,25 @@ class SettingsRepository(context: Context) {
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
-        activeModelKey = SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
-            stored = this[Keys.ACTIVE_MODEL],
-            migrated = this[Keys.FREE_DEFAULT_MIGRATED],
-            legacyDefaultKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
-            defaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
-        ),
+        activeModelKey = run {
+            val hosted = HostedFreeLlmApi.current()
+            if (hosted != null) {
+                SettingsMigrationPolicy.activeModelKeyWithHostedDefault(
+                    stored = this[Keys.ACTIVE_MODEL],
+                    migrated = this[Keys.HOSTED_FREELLMAPI_DEFAULT_MIGRATED],
+                    legacyDefaultKeys = LEGACY_ACTIVE_MODEL_DEFAULT_KEYS,
+                    hostedDefaultKey = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY,
+                    keylessDefaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
+                )
+            } else {
+                SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
+                    stored = this[Keys.ACTIVE_MODEL],
+                    migrated = this[Keys.FREE_DEFAULT_MIGRATED],
+                    legacyDefaultKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
+                    defaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
+                )
+            }
+        },
         fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
         phoneControlEnabled = this[Keys.PHONE_CONTROL] ?: true,
@@ -237,6 +265,9 @@ class SettingsRepository(context: Context) {
         this[Keys.ACTIVE_MODEL] = settings.activeModelKey
         this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] = true
         this[Keys.FREE_DEFAULT_MIGRATED] = true
+        if (HostedFreeLlmApi.current() != null) {
+            this[Keys.HOSTED_FREELLMAPI_DEFAULT_MIGRATED] = true
+        }
         this[Keys.FALLBACK_MODEL] = settings.fallbackModelKey
         this[Keys.ONBOARDING_DONE] = settings.onboardingDone
         this[Keys.PHONE_CONTROL] = settings.phoneControlEnabled
@@ -330,6 +361,7 @@ class SettingsRepository(context: Context) {
         val ACTIVE_MODEL = stringPreferencesKey("active_model")
         val GROQ_OSS_20B_DEFAULT_MIGRATED = booleanPreferencesKey("groq_oss_20b_default_migrated")
         val FREE_DEFAULT_MIGRATED = booleanPreferencesKey("free_default_migrated")
+        val HOSTED_FREELLMAPI_DEFAULT_MIGRATED = booleanPreferencesKey("hosted_freellmapi_default_migrated")
         val FALLBACK_MODEL = stringPreferencesKey("fallback_model")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val PHONE_CONTROL = booleanPreferencesKey("phone_control_enabled")

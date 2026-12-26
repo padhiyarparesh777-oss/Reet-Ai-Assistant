@@ -56,6 +56,8 @@ jobs:
           REET_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY }}
           REET_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY }}
           REET_PRESET_FISH_AUDIO_KEY: ${{ secrets.REET_PRESET_FISH_AUDIO_KEY }}
+          REET_FREELLMAPI_BASE_URL: ${{ secrets.REET_FREELLMAPI_BASE_URL }}
+          REET_FREELLMAPI_API_KEY: ${{ secrets.REET_FREELLMAPI_API_KEY }}
         run: |
           cd reetu2
           if [ -d backend ] && ls backend/test_*.py >/dev/null 2>&1; then
@@ -78,9 +80,10 @@ jobs:
           HAS_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY != '' }}
           HAS_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY != '' }}
           HAS_PRESET_FISH_AUDIO_KEY: ${{ secrets.REET_PRESET_FISH_AUDIO_KEY != '' }}
+          HAS_HOSTED_FREELLMAPI_KEY: ${{ secrets.REET_FREELLMAPI_API_KEY != '' }}
         run: |
-          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_PRESET_ELEVENLABS_KEY" = "true" ] || [ "$HAS_PRESET_FISH_AUDIO_KEY" = "true" ]; then
-            echo "Skipping public GitHub Release upload because private preset API key(s) are baked into the APK. Use the private Workflow Artifact (Reetu2-APK) instead."
+          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_PRESET_ELEVENLABS_KEY" = "true" ] || [ "$HAS_PRESET_FISH_AUDIO_KEY" = "true" ] || [ "$HAS_HOSTED_FREELLMAPI_KEY" = "true" ]; then
+            echo "Skipping public GitHub Release upload because private API key(s) are baked into the APK. Use the private Workflow Artifact (Reetu2-APK) instead."
             exit 0
           fi
           cd reetu2

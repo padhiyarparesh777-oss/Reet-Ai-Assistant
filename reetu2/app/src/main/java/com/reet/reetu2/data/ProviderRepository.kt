@@ -1,6 +1,7 @@
 package com.reet.reetu2.data
 
 import com.reet.reetu2.BuildConfig
+import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
@@ -46,6 +47,30 @@ class ProviderRepository(
             hashName = SecretsStore.KEY_PRESET_FISH_AUDIO_HASH,
             presetValue = BuildConfig.PRESET_FISH_AUDIO_KEY,
         )
+        applyHostedFreeLlmApi()
+    }
+
+    /**
+     * In private hosted builds, transparently connects the FreeLLMAPI provider to the
+     * deployed server and build-managed Unified API Key (zero manual setup). Hosted
+     * key rotation updates only keys that came from a previous build; an explicitly
+     * changed key on the same hosted URL is preserved.
+     */
+    private fun applyHostedFreeLlmApi() {
+        val hosted = HostedFreeLlmApi.current() ?: return
+        val providerId = ModelCatalog.DEFAULT_FREELLMAPI_PROVIDER_ID
+        val existing = db.listProviders().firstOrNull { it.id == providerId }
+        val alreadyHostedUrl = existing != null && HostedFreeLlmApi.isSameHostedUrl(existing.baseUrl, hosted)
+        applyHostedSecretWithStore(
+            getSecret = secrets::get,
+            putSecret = secrets::put,
+            secretName = secretNameFor(providerId),
+            hashName = SecretsStore.KEY_PRESET_FREELLMAPI_HASH,
+            hostedKey = hosted.apiKey,
+            switchingToHosted = !alreadyHostedUrl,
+        )
+        val updated = HostedFreeLlmApi.applyToProvider(existing, hosted)
+        if (updated != existing) db.upsertProvider(updated)
     }
 
     private fun applyPresetSecret(
@@ -120,6 +145,7 @@ class ProviderRepository(
         "gemini" -> SecretsStore.KEY_GEMINI
         "anthropic" -> SecretsStore.KEY_ANTHROPIC
         "groq" -> SecretsStore.KEY_GROQ
+        "freellmapi" -> SecretsStore.KEY_FREELLMAPI
         // Each custom or free endpoint gets its own key slot.
         else -> "provider_key_$providerId"
     }
@@ -148,6 +174,30 @@ class ProviderRepository(
                 putSecret(secretName, presetValue)
                 putSecret(hashName, newDigest)
                 onApplied()
+            }
+        }
+
+        internal fun applyHostedSecretWithStore(
+            getSecret: (String) -> String,
+            putSecret: (String, String) -> Unit,
+            secretName: String,
+            hashName: String,
+            hostedKey: String,
+            switchingToHosted: Boolean,
+        ) {
+            if (hostedKey.isBlank()) return
+            val newHash = sha256(hostedKey)
+            val storedKey = getSecret(secretName)
+            val prevHash = getSecret(hashName)
+            val shouldWrite = when {
+                storedKey.isBlank() -> true
+                switchingToHosted -> true
+                prevHash.isNotBlank() && sha256(storedKey) == prevHash && prevHash != newHash -> true
+                else -> false
+            }
+            if (shouldWrite) {
+                putSecret(secretName, hostedKey)
+                putSecret(hashName, newHash)
             }
         }
 

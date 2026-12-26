@@ -4,8 +4,10 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Pure-Kotlin ordered failover chain across AI providers:
@@ -173,6 +175,16 @@ object ProviderChain {
         }
     }
 
+    /** Cold-start failures are retried after waking the hosted instance; auth/validation/rate errors are not. */
+    internal fun isHostedColdStartFailure(failure: ProviderReply.Failure): Boolean {
+        if (!failure.retryable) return false
+        val message = failure.message
+        val nonColdStartCodes = listOf("(400)", "(401)", "(402)", "(403)", "(404)", "(413)", "(429)")
+        if (nonColdStartCodes.any { message.contains(it) }) return false
+        if (message.contains("malformed tool call", ignoreCase = true)) return false
+        return true
+    }
+
     /**
      * Executes candidates in order. Advances ONLY if the failing attempt emitted 0 chars.
      * Serializes `ProviderType.FREE` requests via [freeProviderMutex].
@@ -182,6 +194,12 @@ object ProviderChain {
         requestFor: (Candidate) -> ChatRequest,
         providerFor: (Candidate) -> AiProvider?,
         onDelta: suspend (String) -> Unit,
+        hostedFor: (Candidate) -> HostedFreeLlmApi.Hosted? = { candidate ->
+            HostedFreeLlmApi.current()?.takeIf { HostedFreeLlmApi.isSameHostedUrl(candidate.config.baseUrl, it) }
+        },
+        warmUpHosted: suspend (HostedFreeLlmApi.Hosted) -> Unit = { hosted ->
+            withContext(Dispatchers.IO) { HostedFreeLlmApi.warmUp(hosted) }
+        },
     ): ExecutionResult {
         if (candidates.isEmpty()) {
             return ExecutionResult(
@@ -202,33 +220,48 @@ object ProviderChain {
             }
 
             attempted.add(candidate.label)
+            val hosted = hostedFor(candidate)
+            val maxColdStartRetries = if (hosted != null) HostedFreeLlmApi.HOSTED_COLD_START_RETRIES else 0
             var emitted = 0
-            val runAttempt: suspend () -> ProviderReply = {
-                provider.stream(requestFor(candidate)) { chunk ->
-                    if (chunk.isNotEmpty()) {
-                        emitted += chunk.length
-                        onDelta(chunk)
+            var reply: ProviderReply
+            var coldStartAttempt = 0
+            while (true) {
+                emitted = 0
+                val runAttempt: suspend () -> ProviderReply = {
+                    provider.stream(requestFor(candidate)) { chunk ->
+                        if (chunk.isNotEmpty()) {
+                            emitted += chunk.length
+                            onDelta(chunk)
+                        }
                     }
                 }
+                reply = if (candidate.config.type == ProviderType.FREE && !candidate.useProxy) {
+                    freeProviderMutex.withLock { runAttempt() }
+                } else {
+                    runAttempt()
+                }
+                val failure = reply as? ProviderReply.Failure
+                val retryColdStart = failure != null &&
+                    emitted == 0 &&
+                    hosted != null &&
+                    coldStartAttempt < maxColdStartRetries &&
+                    isHostedColdStartFailure(failure)
+                if (!retryColdStart) break
+                coldStartAttempt += 1
+                warmUpHosted(hosted!!)
             }
 
-            val reply = if (candidate.config.type == ProviderType.FREE && !candidate.useProxy) {
-                freeProviderMutex.withLock { runAttempt() }
-            } else {
-                runAttempt()
-            }
-
-            when (reply) {
+            when (val finalReply = reply) {
                 is ProviderReply.Success -> {
                     return ExecutionResult(
                         ok = true,
-                        text = reply.text,
+                        text = finalReply.text,
                         modelLabel = candidate.label,
                         modelKey = candidate.model.key,
-                        usage = reply.usage,
+                        usage = finalReply.usage,
                         attemptedLabels = attempted,
                         switchedAfterZeroChars = index > 0,
-                        toolCalls = reply.toolCalls,
+                        toolCalls = finalReply.toolCalls,
                     )
                 }
                 is ProviderReply.Failure -> {
@@ -239,11 +272,11 @@ object ProviderChain {
                             text = "",
                             modelLabel = candidate.label,
                             modelKey = candidate.model.key,
-                            error = "${reply.message} (Stream mid-way interrupted — switched nahi kiya.)",
+                            error = "${finalReply.message} (Stream mid-way interrupted — switched nahi kiya.)",
                             attemptedLabels = attempted,
                         )
                     }
-                    lastError = reply.message
+                    lastError = finalReply.message
                 }
             }
         }

@@ -33,6 +33,28 @@ object SettingsMigrationPolicy {
     }
 
     /**
+     * Hosted FreeLLMAPI builds auto-select the hosted router on first run and migrate
+     * untouched legacy defaults (keyless Free AI / old Groq default) while preserving
+     * any model the user explicitly chose afterwards.
+     */
+    fun activeModelKeyWithHostedDefault(
+        stored: String?,
+        migrated: Boolean?,
+        legacyDefaultKeys: Set<String>,
+        hostedDefaultKey: String,
+        keylessDefaultKey: String,
+    ): String {
+        val clean = stored?.trim().orEmpty()
+        if (migrated == true) return clean.ifBlank { hostedDefaultKey }
+        return when {
+            clean.isBlank() -> hostedDefaultKey
+            clean in legacyDefaultKeys -> hostedDefaultKey
+            clean == keylessDefaultKey -> hostedDefaultKey
+            else -> clean
+        }
+    }
+
+    /**
      * The old 1.15 default made every online voice sound artificially high/pitched.
      * Drop that untouched legacy default to neutral 1.0 while preserving explicit choices.
      */

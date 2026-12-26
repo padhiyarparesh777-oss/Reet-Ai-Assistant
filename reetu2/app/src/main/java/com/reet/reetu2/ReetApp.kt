@@ -3,6 +3,7 @@ package com.reet.reetu2
 import android.app.Application
 import com.reet.reetu2.ai.AudioTranscriber
 import com.reet.reetu2.ai.ChatEngine
+import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ImageGenerator
 import com.reet.reetu2.ai.WebSearchClient
 import com.reet.reetu2.cloud.CloudMemorySync
@@ -84,6 +85,11 @@ class ReetApp : Application() {
         chatEngine = ChatEngine(providerRepository, usageRepository, searchClient)
         imageGenerator = ImageGenerator(providerRepository)
         runCatching { PDFBoxResourceLoader.init(this) }
+        HostedFreeLlmApi.current()?.let { hosted ->
+            Thread({ runCatching { HostedFreeLlmApi.warmUp(hosted) } }, "reet-hosted-warmup")
+                .apply { isDaemon = true }
+                .start()
+        }
     }
 
     suspend fun ensureReetMemoriesSeeded() {

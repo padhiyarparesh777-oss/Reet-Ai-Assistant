@@ -35,6 +35,8 @@ android {
         buildConfigField("String", "PRESET_GROQ_KEY", gradleEscape(System.getenv("REET_PRESET_GROQ_KEY").orEmpty()))
         buildConfigField("String", "PRESET_ELEVENLABS_KEY", gradleEscape(System.getenv("REET_PRESET_ELEVENLABS_KEY").orEmpty()))
         buildConfigField("String", "PRESET_FISH_AUDIO_KEY", gradleEscape(System.getenv("REET_PRESET_FISH_AUDIO_KEY").orEmpty()))
+        buildConfigField("String", "FREELLMAPI_BASE_URL", gradleEscape(System.getenv("REET_FREELLMAPI_BASE_URL").orEmpty()))
+        buildConfigField("String", "FREELLMAPI_API_KEY", gradleEscape(System.getenv("REET_FREELLMAPI_API_KEY").orEmpty()))
     }
 
     signingConfigs {
