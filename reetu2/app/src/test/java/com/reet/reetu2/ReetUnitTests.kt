@@ -385,7 +385,7 @@ data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=
         )
         assertEquals(20, NeuralTtsUtils.ratePercentFromSpeed(1.2f))
         assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("SwaraNeural") })
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-US-AriaNeural") && it.second.contains("Professional") })
+        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-US-AriaNeural") && it.second.contains("Female") })
         assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-US-JennyNeural") && it.second.contains("Professional") })
         assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-GB-HollieNeural") })
         assertTrue(NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES.any { it.first == "cjdvj1xfq4kI74qe4wz1" })
