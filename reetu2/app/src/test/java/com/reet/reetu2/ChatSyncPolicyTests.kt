@@ -18,6 +18,35 @@ class ChatSyncPolicyTests {
     }
 
     @Test
+    fun synchronousRequestGuardBlocksStoreRefreshBeforeUiFlagsUpdate() {
+        assertFalse(
+            ChatSyncPolicy.canAutoRefresh(
+                isStreaming = false,
+                requestInFlight = false,
+                localRequestInFlight = true,
+            ),
+        )
+        assertFalse(
+            ChatSyncPolicy.shouldApplyActiveConversation(
+                targetConversationId = 7L,
+                currentConversationId = 7L,
+                isStreaming = false,
+                requestInFlight = false,
+                localRequestInFlight = true,
+            ),
+        )
+        assertTrue(
+            ChatSyncPolicy.shouldApplyActiveConversation(
+                targetConversationId = 7L,
+                currentConversationId = 7L,
+                isStreaming = false,
+                requestInFlight = false,
+                localRequestInFlight = false,
+            ),
+        )
+    }
+
+    @Test
     fun activeMessagesApplyOnlyToSameOpenIdleConversation() {
         assertTrue(
             ChatSyncPolicy.shouldApplyActiveConversation(

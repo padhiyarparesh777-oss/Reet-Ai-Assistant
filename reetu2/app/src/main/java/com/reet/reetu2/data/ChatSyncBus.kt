@@ -24,9 +24,16 @@ object ChatSyncBus {
 
 /** Pure guards deciding whether a store refresh may touch live Chat UI state. */
 object ChatSyncPolicy {
-    /** List refresh is safe only while this ViewModel is not running a turn. */
-    fun canAutoRefresh(isStreaming: Boolean, requestInFlight: Boolean): Boolean =
-        !isStreaming && !requestInFlight
+    /**
+     * List refresh is safe only while this ViewModel is not running a turn.
+     * [localRequestInFlight] also covers the synchronous request-guard window
+     * before the coroutine body updates `requestInFlight` in UI state.
+     */
+    fun canAutoRefresh(
+        isStreaming: Boolean,
+        requestInFlight: Boolean,
+        localRequestInFlight: Boolean = false,
+    ): Boolean = !isStreaming && !requestInFlight && !localRequestInFlight
 
     /**
      * Messages loaded from storage are applied only if the same conversation is
@@ -38,6 +45,7 @@ object ChatSyncPolicy {
         currentConversationId: Long?,
         isStreaming: Boolean,
         requestInFlight: Boolean,
-    ): Boolean = canAutoRefresh(isStreaming, requestInFlight) &&
+        localRequestInFlight: Boolean = false,
+    ): Boolean = canAutoRefresh(isStreaming, requestInFlight, localRequestInFlight) &&
         currentConversationId == targetConversationId
 }

@@ -26,7 +26,12 @@ object Notifier {
     private const val CHANNEL_ID = "reet_replies"
     private const val NOTIFICATION_ID = 1001
 
-    fun replyReady(context: Context, conversationTitle: String, reply: String) {
+    fun replyReady(
+        context: Context,
+        conversationTitle: String,
+        reply: String,
+        conversationId: Long = -1L,
+    ) {
         if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             return
         }
@@ -42,6 +47,9 @@ object Notifier {
 
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (conversationId > 0L) {
+                putExtra(MainActivity.EXTRA_OPEN_CONVERSATION_ID, conversationId)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

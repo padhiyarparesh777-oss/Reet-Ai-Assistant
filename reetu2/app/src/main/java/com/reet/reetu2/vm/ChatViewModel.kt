@@ -229,9 +229,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isRequestActive(): Boolean =
+        requestGuard.requestInFlight || streamingJob?.isActive == true
+
     private suspend fun syncFromStoreIfIdle() {
         val snapshot = _state.value
-        if (!ChatSyncPolicy.canAutoRefresh(snapshot.isStreaming, snapshot.requestInFlight)) return
+        if (!ChatSyncPolicy.canAutoRefresh(
+                isStreaming = snapshot.isStreaming,
+                requestInFlight = snapshot.requestInFlight,
+                localRequestInFlight = isRequestActive(),
+            )
+        ) {
+            return
+        }
         refreshConversations()
         val activeId = snapshot.activeConversationId ?: return
         val conversation = withContext(Dispatchers.IO) {
@@ -250,6 +260,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     currentConversationId = current.activeConversationId,
                     isStreaming = current.isStreaming,
                     requestInFlight = current.requestInFlight,
+                    localRequestInFlight = isRequestActive(),
                 )
             ) {
                 current
@@ -428,8 +439,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         stopSpeaking()
         viewModelScope.launch {
             val conversation = withContext(Dispatchers.IO) { app.chatRepository.conversation(id) }
+            if (conversation == null) {
+                refreshConversations()
+                _state.update {
+                    it.copy(banner = "Yeh chat ab available nahi hai — deleted ho sakti hai.")
+                }
+                return@launch
+            }
             val messages = withContext(Dispatchers.IO) { app.chatRepository.messages(id) }
-            val project = conversation?.projectId?.let { pid ->
+            val project = conversation.projectId?.let { pid ->
                 withContext(Dispatchers.IO) { app.projectRepository.get(pid) }
             }
             val stepsMap = messages
@@ -438,8 +456,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     activeConversationId = id,
-                    activeTitle = conversation?.title.orEmpty(),
-                    activeAssistantId = conversation?.assistantId,
+                    activeTitle = conversation.title,
+                    activeAssistantId = conversation.assistantId,
                     activeProjectId = project?.id,
                     activeProjectName = project?.name.orEmpty(),
                     messages = messages,
@@ -1505,6 +1523,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     app,
                     _state.value.activeTitle.ifBlank { "Reetu2.0" },
                     runOutcome.spokenSummary,
+                    _state.value.activeConversationId ?: conversationId,
                 )
             }
 
