@@ -20,6 +20,11 @@ object ModelCatalog {
     const val DEFAULT_FREE_MODEL_ID = "openai-fast"
     const val DEFAULT_FREE_MODEL_KEY = "$DEFAULT_FREE_PROVIDER_ID::$DEFAULT_FREE_MODEL_ID"
 
+    const val DEFAULT_FREELLMAPI_PROVIDER_ID = "freellmapi"
+    const val DEFAULT_FREELLMAPI_MODEL_ID = "auto"
+    const val DEFAULT_FREELLMAPI_MODEL_KEY = "$DEFAULT_FREELLMAPI_PROVIDER_ID::$DEFAULT_FREELLMAPI_MODEL_ID"
+    const val FREELLMAPI_LOCAL_BASE_URL = "http://127.0.0.1:3001/v1"
+
     data class Entry(
         val id: String,
         val label: String,
@@ -67,6 +72,15 @@ object ModelCatalog {
         Entry("gemma-2-2b-free", "Gemma 2 2B (HF Free)", "No API key · Fast everyday chat", false),
     )
 
+    private val freeLlmApi = listOf(
+        Entry("auto", "FreeLLMAPI Auto", "Local FreeLLMAPI router · auto-picks a free model", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:fast", "FreeLLMAPI Fast", "Fastest available free model via local router", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:smart", "FreeLLMAPI Smart", "Smartest available free model via local router", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:cheap", "FreeLLMAPI Cheap", "Budget-balanced free routing", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:reliable", "FreeLLMAPI Reliable", "Reliability-first free routing", supportsImages = false, supportsToolCalling = true),
+        Entry("auto:balanced", "FreeLLMAPI Balanced", "Balanced speed and quality routing", supportsImages = false, supportsToolCalling = true),
+    )
+
     private val compatible = listOf(
         Entry("qwen/qwen3-32b", "Qwen3 32B", "Open-weights, strong multilingual", supportsImages = false, supportsToolCalling = true),
         Entry("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B", "Open-weights generalist", supportsImages = false, supportsToolCalling = true),
@@ -80,6 +94,7 @@ object ModelCatalog {
         ProviderType.ANTHROPIC -> anthropic
         ProviderType.GROQ -> groq
         ProviderType.FREE -> free
+        ProviderType.FREELLMAPI -> freeLlmApi
         ProviderType.OPENAI_COMPATIBLE -> compatible
         ProviderType.CUSTOM -> emptyList()
     }

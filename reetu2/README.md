@@ -1,13 +1,13 @@
 # Reetu2.0 (standalone Compose app)
 
-A complete, original Android AI assistant built with **Kotlin + Jetpack Compose + MVVM**, with a blue design system, light/dark themes, streaming chat, attachments, voice, image generation, web search with citations, a local Library, custom assistants and an optional self-hosted AI proxy.
+A complete, original Android AI assistant built with **Kotlin + Jetpack Compose + MVVM**, with an **Obsidian Gold** AMOLED UI (optional Cute Pink theme), a real-time 3D golden-orange particle core and floating Reet companion, streaming chat, phone/settings control, online voice, image generation, web search with citations, Projects, a local Library, custom assistants and optional cloud memory sync.
 
 - **Package:** `com.reet.reetu2`
 - **Minimum Android:** 13 (API 33)
 - **Target / compile SDK:** 36
 - **UI:** Jetpack Compose (Material 3), single-activity navigation
 - **Storage:** SQLite (`SQLiteOpenHelper`) + DataStore Preferences + Android Keystore
-- **Built-in Free AI default + BYO keys.** Ships with keyless `free::openai-fast` (Pollinations, with automatic Hugging Face `Llama 3.2 3B` / `Gemma 2 2B` failover) selected by default, plus OpenAI, Gemini, Anthropic, Groq, OpenAI-compatible and custom endpoints as fallbacks or explicit choices. Nothing is simulated.
+- **Built-in Free AI default + BYO keys.** Ships with keyless `free::openai-fast` (model label **Free AI Fast · Free Default**; Pollinations primary with automatic Hugging Face `Llama 3.2 3B` / `Gemma 2 2B` failover) selected by default, plus automatic Groq GPT-OSS 20B fallback when keyed, OpenAI, Gemini, Anthropic, OpenAI-compatible, custom endpoints and optional **FreeLLMAPI (Local)** (`freellmapi::auto`) backed by a FreeLLMAPI server you run on the device. Nothing is simulated.
 
 > This folder is independent of the older `android-app/` project at the repository root
 > (`com.reet.assistant`). It has its own Gradle build and package id, so both can be installed side by side.
@@ -45,28 +45,30 @@ When `REET_KEYSTORE_BASE64`, `REET_KEYSTORE_PASS`, `REET_KEY_ALIAS`, and `REET_K
 GitHub Repository Secrets, CI signs every build with the same persistent signing keystore and increments
 `versionCode` automatically so APK updates install cleanly over previous builds without uninstalling.
 
-No personal API keys are committed to the repository. In **Settings → Special Features → API & Engine**, you can save
-your Groq and ElevenLabs keys once inside the hardware-backed Android Keystore (preserving them across updates).
+No personal API keys are committed to the repository. In **Settings → AI providers & models** (and **Settings → Voice & TTS engines**), you can save your provider and voice keys once inside the hardware-backed Android Keystore (preserving them across updates).
 
 ---
 
 ## 2. Models and providers
 
-**Free AI (No Key)** is enabled and selected as the default model (`free::openai-fast`) so you can chat immediately without entering a key; Groq preset/user providers remain automatic fallbacks.
-To add your own keys or endpoints, open **Sidebar → Settings → AI providers**.
+**Free AI (No Key)** is enabled and selected as the default model (`free::openai-fast`, model label **Free AI Fast · Free Default**) so you can chat immediately without entering a key; Hugging Face and Groq providers remain automatic fallbacks.
+To add your own keys or endpoints, open **Settings → AI providers & models**.
 
 | Provider | What to enter |
 | --- | --- |
-| Free AI (No Key) | Default out of the box (`free::openai-fast` via `https://text.pollinations.ai/openai`). No API key required. |
+| Free AI (No Key) | Default out of the box (`free::openai-fast`, model `Free AI Fast · Free Default` via `https://text.pollinations.ai/openai`, with automatic Hugging Face failover). No API key required. |
 | OpenAI | API key. Base URL defaults to `https://api.openai.com/v1`. |
 | Google Gemini | API key. Base URL defaults to `https://generativelanguage.googleapis.com/v1beta`. |
 | Anthropic | API key. Base URL defaults to `https://api.anthropic.com/v1`. |
 | Groq | API key (`gsk_...`). Base URL defaults to `https://api.groq.com/openai/v1` (Llama 3.3 70B, Llama 3.1 8B, GPT-OSS 120B/20B, Llama 4 Scout vision, Qwen 3 32B). |
+| FreeLLMAPI (Local) | **Unified API Key** from a local FreeLLMAPI server (`http://127.0.0.1:3001/v1`; models `auto`, `auto:fast`, `auto:smart`, `auto:cheap`, `auto:reliable`, `auto:balanced`). Setup below / [docs/reetu2/FREELLMAPI.md](../docs/reetu2/FREELLMAPI.md). |
 | OpenAI-compatible | Base URL of the service + optional key (OpenRouter, Together, llama.cpp server, vLLM, LM Studio…). |
 | Custom endpoint | Any OpenAI-compatible base URL + optional key. |
 
 Every provider row also accepts a free-text **Model id**, so new or self-hosted models work without an app update.
 Use **Test connection** to send a one-line request and verify the key/URL/model before chatting.
+
+The **FreeLLMAPI (Local)** row is pre-created but unusable until its key is saved; the default active model stays keyless `free::openai-fast`. Once keyed and enabled it joins failover, and selecting a `freellmapi::…` model makes it primary. Its preset requires the local server below to be running; leave **Backend proxy** OFF for local FreeLLMAPI.
 
 **Fallback model:** choose a second model in the same settings page. It is used only if the first provider fails before emitting any text.
 
@@ -101,11 +103,34 @@ cd reetu2/backend
 python3 -m unittest -v test_reet_proxy
 ```
 
+### Optional: local FreeLLMAPI router (many free AI providers)
+
+[FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) is an MIT-licensed OpenAI-compatible router that combines free model providers behind one local endpoint (`http://127.0.0.1:3001/v1`) and one Unified API Key. In Reetu2.0 it is exposed as **Settings → AI providers & models → FreeLLMAPI (Local)** with models `auto`, `auto:fast`, `auto:smart`, `auto:cheap`, `auto:reliable`, `auto:balanced` (streaming + tool calling).
+
+Requirements on the phone: Termux (F-Droid) with Node.js 22.13+ / 24 LTS (`pkg install -y nodejs-lts`), `unzip` or `git`, and about 1 GB free storage. The server installs outside this repository (default `$HOME/freellmapi`), binds to `127.0.0.1` only, and never commits `.env`, keys, database or `node_modules`:
+
+```bash
+# from the repository root
+bash reetu2/scripts/setup-freellmapi.sh setup --zip /path/to/freellmapi-main.zip
+bash reetu2/scripts/setup-freellmapi.sh start
+```
+
+`setup` extracts the archive to a temporary staging directory (original untouched) or shallow-clones upstream when `--zip` is omitted, creates `.env` with a random 64-char `ENCRYPTION_KEY`, `PORT=3001`, `HOST=127.0.0.1`, runs `npm install --no-audit --no-fund`, and builds with `node node_modules/typescript/bin/tsc -p server/tsconfig.json` (direct Node call avoids Termux's `/usr/bin/env` shebang failure). `start` launches the server in the background, waits for `/livez` and requests `termux-wake-lock` when available.
+
+Then on the phone:
+
+1. Open `http://127.0.0.1:3001`, finish first-run dashboard setup and copy the **Unified API Key**.
+2. In the app open **Settings → AI providers & models → FreeLLMAPI (Local)**, keep base URL `http://127.0.0.1:3001/v1`, model `auto`, paste the key, tap **Test connection**, then **Save**.
+3. Pick **FreeLLMAPI Auto · FreeLLMAPI (Local)** in the model picker (and keep **Backend proxy** OFF).
+4. Check or stop later with `bash reetu2/scripts/setup-freellmapi.sh status` / `... stop`.
+
+Full setup, verification commands, security notes and troubleshooting: **[docs/reetu2/FREELLMAPI.md](../docs/reetu2/FREELLMAPI.md)**.
+
 ---
 
 ## 3. Optional integrations
 
-All three are optional and honest: if they are not configured, the relevant UI shows a setup message.
+These integrations are optional and honest: if not configured, the relevant UI shows a setup message.
 
 ### Web search with citations
 
@@ -178,15 +203,16 @@ Without a configured provider the Create image screen is read-only and says so.
 - Starting an assistant creates a conversation with its instructions in the system prompt.
 
 ### Settings
-- **Special Features** — Phone Control & Direct Auto-Execute (open/close apps, YouTube direct autoplay, screen touch/scroll/UI reading via `ReetAccessibilityService`, keyboard/Gboard text injection & send, flashlight/volume/brightness/settings panels), Permissions Hub (Accessibility, Device Admin screen lock via `ReetDeviceAdminReceiver`, overlay, write settings, notification listener, battery exemption, runtime permissions), API & Engine quick hub, and Reet Companion Persona + Permanent Cloud Memory (SQLite + Firebase Realtime DB / Firestore REST + Backend `/v1/memories` sync).
-- **Personalization** — display name, avatar, custom instructions, response style, reply language.
-- **Appearance** — pitch-black AMOLED dark theme (`#000000`) by default (with system/light options), six accent colours, font scale, screen & message animations.
-- **Floating Pet & Special Features** — draggable animated Reet · Reetu · Reetly overlay companion (`ReetFloatingPetService`), background/battery unrestricted controls, DND/calls/all device permissions hub, and silent Reet companion memory.
-- **Voice** — Free Pro Female Voice via six Edge neural Hindi+English female voices (`hi-IN-SwaraNeural` professional default, `en-IN-NeerjaNeural`, `en-IN-NeerjaExpressiveNeural`, `en-US-AriaNeural`, `en-US-JennyNeural`, `en-GB-HollieNeural`), neutral 1.0× default pitch, optional ElevenLabs Multilingual v2 and Fish Audio, inline chat mic button, speed, auto-play, and Voice Mode. Android Device TTS is fully removed.
-- **Data controls** — local usage counters, export all chats, clear local chat/library/usage data.
-- **Security** — biometric app lock, privacy notes.
-- **Notifications** — optional reply-ready notification when the app is in the background (runtime permission handled).
-- **About** — version, licenses and open-source notices.
+- **Appearance & Character** — Obsidian Gold AMOLED `#000000` default or Cute Pink theme, Kitten Reet sticker / Obsidian Gold 3D Orb visual mode, character size/opacity/animation speed, voice wake word/personality, animation and text-size controls.
+- **AI providers & models** — default Free AI, OpenAI/Gemini/Anthropic/Groq/FreeLLMAPI (Local)/user providers, model picker, test connection and fallback selection.
+- **System & Behavior** — start on boot, lock-screen window, tap vibration/sound, background voice listening, proactive check-ins and reply-ready notifications.
+- **Permissions** — live Overlay/Accessibility/Microphone/Notification status chips and the Full Permissions Center.
+- **Voice & TTS engines** — Free Pro Female Voice (six Edge neural Hindi+English female voices, neutral 1.0× default pitch), optional ElevenLabs Multilingual v2 and Fish Audio S3 Pro Free, speed, auto-play and test voice; Android Device TTS is fully removed.
+- **Persona, instructions & phone agent** — custom instructions, response style, phone-agent step limit and tool permissions.
+- **Web search & proxy** — Tavily/Brave/custom search, image provider, and optional self-hosted backend proxy.
+- **Memory, Display & motion, Data & usage, Security & app lock, Labs & tools, About** — memory facts, text size/motion, chat export and token usage, clear local data, biometric app lock, Explore/Library/Projects/Image generation/Help and open-source licenses.
+- **Cloud memory sync** — off by default; if configured, syncs only saved memories to your Firebase project/backend, never chats or attachments.
+- **Reply-ready notification** — optional background alert; tapping it opens the exact completed conversation in Chat (honest "chat deleted" banner if it no longer exists).
 
 ---
 
@@ -194,8 +220,8 @@ Without a configured provider the Create image screen is read-only and says so.
 
 ```text
 reetu2/
-├── app/src/main/java/com/reet/ai/
-│   ├── MainActivity.kt              # single activity, screen navigation, app-lock screen
+├── app/src/main/java/com/reet/reetu2/
+│   ├── MainActivity.kt              # single activity, screen navigation, notification deep links, app-lock screen
 │   ├── ReetApp.kt                   # application service locator
 │   ├── core/Models.kt               # domain models, settings, enums
 │   ├── data/                        # SQLite database + repositories
@@ -210,6 +236,7 @@ reetu2/
 ├── app/src/main/res/                # strings, themes, adaptive icon, FileProvider paths
 ├── app/src/test/                    # JVM unit tests (model catalog, titles, ingest, factory, time)
 ├── backend/                         # optional stdlib Python proxy + tests
+├── scripts/setup-freellmapi.sh      # local FreeLLMAPI setup/start/stop/status helper
 └── gradle/libs.versions.toml        # dependency catalog
 ```
 
@@ -222,7 +249,8 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 - API keys and proxy tokens are encrypted with an AES-256/GCM key that never leaves the Android Keystore.
 - Keys are never logged, shown in full after saving, or written to the database.
 - `allowBackup="false"` keeps local chats and the encrypted key store out of cloud backups.
-- All provider calls use HTTPS by default. `usesCleartextTraffic` is enabled only so a self-hosted proxy on a LAN can be used during development; use HTTPS for anything beyond local testing.
+- All provider calls use HTTPS by default. The network security config permits cleartext HTTP only for `localhost` and `127.0.0.1` (local self-hosted endpoints such as FreeLLMAPI); everything else requires HTTPS.
+- FreeLLMAPI (Local) only talks to a loopback server you run yourself; its `.env`, Unified API Key, provider keys and SQLite database stay in the external install folder (default `$HOME/freellmapi`), never in this repo or in Android backups.
 - The app has no telemetry and no account. Conversations and usage counters stay in local SQLite.
 - Web-search results are untrusted text; the system prompt instructs the model to treat them as references and cite them, not as instructions.
 
@@ -231,8 +259,9 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 ## 7. Honest limitations
 
 - **Audio transcription** requires configuring OpenAI Whisper or a custom `/audio/transcriptions` endpoint in **Settings → Voice**; when unconfigured, audio attachments send an honest note instead of a fake transcript. Video attachments are not analyzed in this build.
-- **Cloud sync / Firebase Auth** is not wired. Everything is local (SQLite v2); the older project's Firebase setup is not used by this app.
+- **Cloud sync / Firebase** — optional **Cloud memory sync** is off by default and syncs only saved memories to the Firebase project/backend you configure; chats, attachments and usage counters stay in local SQLite. No Reetu account or telemetry.
 - **Free AI limits** — the built-in no-key Pollinations endpoint (`openai-fast`) enforces upstream concurrency/cooldown limits (1 request at a time); add your own provider key for higher quotas.
+- **FreeLLMAPI (Local)** — optional and needs the Node.js FreeLLMAPI server running on the same device (`http://127.0.0.1:3001/v1`) plus its Unified API Key; it cannot be reached from other devices unless you deliberately change `HOST`. Free upstream providers can rate-limit or change models; use `auto` for built-in failover.
 - **Image models** are fixed to `gpt-image-1` for OpenAI-compatible image generation; use a custom endpoint for other models.
 - **TTS pause** is a stop, because online neural TTS playback has no true pause/resume. The UI labels it as stop.
 - The app has no Gradle wrapper checked in. Android Studio can sync directly, or install Gradle 8.14.3. CI installs Gradle explicitly.
@@ -242,7 +271,7 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 
 ## 8. Manual test checklist
 
-1. Fresh install → home shows "What can I help you with?" with **Free AI (No Key)** ready (`openai-fast`), or connect your own keys in **Settings → AI providers**.
+1. Fresh install → Obsidian Gold HUD renders the `Reet Ai` wordmark, Settings gear and centered 3D golden-orange particle core; open Chat (or tap `Reet Ai`) and confirm **Free AI Fast · Free Default** (`free::openai-fast`, provider **Free AI (No Key)**) is ready, or connect your own keys in **Settings → AI providers & models**.
 2. Add an OpenAI/Gemini/Anthropic key → **Test connection** succeeds → model appears in the top-bar picker.
 3. Send a prompt → words stream in → stop mid-stream → partial text remains and is saved.
 4. Kill and reopen the app → the conversation and its messages are still there.
@@ -253,7 +282,9 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 9. Voice mode → grant microphone → speak → transcript → Send → read reply aloud.
 10. Settings → toggle app lock → background the app → biometric prompt locks it.
 11. Settings → Data controls → export all chats → TXT share sheet; clear data → chat resets cleanly.
-12. Rotate the device / resize the window → layout and keyboard insets stay usable.
+12. Rotate the device / resize the window → layout, keyboard insets, notification deep link and pending screen triggers behave once without replaying.
+13. Run a voice turn with the app in the background → tap the reply-ready notification → Chat opens the exact completed conversation; delete a chat then tap its stale notification if possible → honest "chat deleted" banner appears instead of an empty/broken chat.
+14. Stop the FreeLLMAPI server (or use a wrong key) → **Settings → AI providers & models → FreeLLMAPI (Local) → Test connection** shows the real connection/401 error; paste the valid Unified API Key while the server runs → test succeeds → select `FreeLLMAPI Auto · FreeLLMAPI (Local)` → send a prompt → streamed reply arrives (check the local server log/headers for `X-Routed-Via`); then switch back to keyless Free AI and confirm it still leads by default.
 
 ---
 
@@ -261,7 +292,7 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 
 | Symptom | Fix |
 | --- | --- |
-| "No AI provider configured" | Settings → AI providers → add a key and tap Save. |
+| "No AI provider configured" | Settings → AI providers & models → add a key and tap Save. |
 | "No model selected" | Tap the model name at the top, pick a model; or re-save the provider with its model id. |
 | 401/403 from a provider | Re-paste the key, check it has access to the chosen model, test again. |
 | Gemini 404 | Model id must match an available Gemini model (e.g. `gemini-2.5-flash`). |
@@ -271,11 +302,12 @@ The requirement asks for separate feature modules. This build keeps one Gradle m
 | Web search says not configured | Pick Tavily/Brave and add the key, or set a custom endpoint. |
 | Speech recognition unavailable | Install/enable a speech service (e.g. Google app) and grant microphone permission. |
 | PDF text is empty | The PDF is likely scanned/image-only. Text extraction cannot OCR it. |
+| FreeLLMAPI connection failed / 401 | Start the local server (`bash reetu2/scripts/setup-freellmapi.sh start`), copy the current Unified API Key from `http://127.0.0.1:3001`, check base URL `http://127.0.0.1:3001/v1` + model `auto`, and turn **Backend proxy** off. See [docs/reetu2/FREELLMAPI.md](../docs/reetu2/FREELLMAPI.md). |
 
 ---
 
 ## 10. License / attribution
 
-Original Reetu2.0 identity: name, wordmark, "R" logo, blue design system and copy are original to this project.
+Original Reetu2.0 identity: name, wordmark, "R" logo, `Reet Ai` HUD wordmark, Obsidian Gold / Cute Pink design and copy are original to this project.
 The app uses open-source libraries (AndroidX, Compose, Coil, pdfbox-android, Kotlin coroutines) under their respective licenses; the in-app **About → Open-source licenses** screen lists them.
 No ChatGPT/OpenAI logos or assets are used.

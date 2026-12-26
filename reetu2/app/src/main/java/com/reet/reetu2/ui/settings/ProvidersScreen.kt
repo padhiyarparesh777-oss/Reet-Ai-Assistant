@@ -125,7 +125,7 @@ fun ProvidersScreen(
                 }
 
                 Text(
-                    text = "Keys are encrypted in Android Keystore and never included in backups. Built-in Free AI works with no key (it sends prompts to a public third-party endpoint).",
+                    text = "Keys are encrypted in Android Keystore and never included in backups. Built-in Free AI works with no key (it sends prompts to a public third-party endpoint). FreeLLMAPI (Local) talks only to a FreeLLMAPI server running on this device at http://127.0.0.1:3001/v1 and needs its unified key.",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                 )
@@ -416,6 +416,7 @@ fun ProviderEditorDialog(
                                 ProviderType.ANTHROPIC -> "https://api.anthropic.com/v1"
                                 ProviderType.GROQ -> "https://api.groq.com/openai/v1"
                                 ProviderType.FREE -> "https://text.pollinations.ai/openai"
+                                ProviderType.FREELLMAPI -> "http://127.0.0.1:3001/v1"
                                 else -> "https://api.openai.com/v1"
                             },
                         )
@@ -435,6 +436,7 @@ fun ProviderEditorDialog(
                             when (provider.config.type) {
                                 ProviderType.GROQ -> "e.g. openai/gpt-oss-20b"
                                 ProviderType.FREE -> "e.g. openai-fast"
+                                ProviderType.FREELLMAPI -> "auto (or auto:fast, auto:smart, auto:cheap, auto:reliable, auto:balanced)"
                                 ProviderType.GEMINI -> "e.g. gemini-2.5-flash"
                                 ProviderType.ANTHROPIC -> "e.g. claude-sonnet-4-5"
                                 else -> "e.g. gpt-4o-mini"
@@ -464,6 +466,7 @@ fun ProviderEditorDialog(
                             when {
                                 provider.hasKey -> "Key saved in Keystore"
                                 provider.config.type == ProviderType.FREE -> "Not required"
+                                provider.config.type == ProviderType.FREELLMAPI -> "Paste unified key from FreeLLMAPI dashboard"
                                 else -> "Paste API key"
                             },
                         )
@@ -476,6 +479,13 @@ fun ProviderEditorDialog(
                     colors = reetuTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (provider.config.type == ProviderType.FREELLMAPI) {
+                    Text(
+                        text = "Start the FreeLLMAPI server locally (see docs/reetu2/FREELLMAPI.md), open http://127.0.0.1:3001 to finish first-run setup, and paste its Unified API Key here. Keep the global Backend proxy OFF for local FreeLLMAPI.",
+                        style = type.meta,
+                        color = ReetuColors.textSecondary,
+                    )
+                }
                 if (provider.hasKey) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(

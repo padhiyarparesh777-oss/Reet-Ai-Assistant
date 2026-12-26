@@ -32,6 +32,7 @@ object ProviderFactory {
             ProviderType.OPENAI,
             ProviderType.GROQ,
             ProviderType.OPENAI_COMPATIBLE,
+            ProviderType.FREELLMAPI,
             -> OpenAiCompatibleProvider(config.baseUrl, apiKey, label = config.label)
 
             ProviderType.FREE -> FreeAiProvider(config.baseUrl, apiKey, label = config.label)

@@ -165,6 +165,44 @@ class ReetUnitTests {
     }
 
     @Test
+    fun freeLlmApiDefaultPresetCatalogAndLocalTransport() {
+        val config = ProviderRepository.defaults()
+            .firstOrNull { it.id == ModelCatalog.DEFAULT_FREELLMAPI_PROVIDER_ID }
+        assertTrue(config != null)
+        assertEquals(ProviderType.FREELLMAPI, config!!.type)
+        assertEquals("FreeLLMAPI (Local)", config.label)
+        assertEquals(ModelCatalog.FREELLMAPI_LOCAL_BASE_URL, config.baseUrl)
+        assertEquals("http://127.0.0.1:3001/v1", config.baseUrl)
+        assertEquals("auto", config.model)
+        assertTrue(config.enabled)
+        assertTrue(ProviderType.FREELLMAPI.requiresKey)
+        assertTrue(ProviderType.FREELLMAPI.label.contains("FreeLLMAPI"))
+        assertEquals("freellmapi::auto", ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY)
+
+        val models = ModelCatalog.modelsFor(config)
+        val ids = models.map { it.id }
+        assertTrue(
+            ids.containsAll(
+                listOf("auto", "auto:fast", "auto:smart", "auto:cheap", "auto:reliable", "auto:balanced"),
+            ),
+        )
+        assertTrue(models.all { it.supportsToolCalling && it.supportsStreaming && !it.supportsImages })
+        assertEquals(
+            "freellmapi::auto:fast",
+            ModelCatalog.findModel(listOf(config), "freellmapi::auto:fast")?.key,
+        )
+        assertEquals("auto:smart", ModelCatalog.splitKey("freellmapi::auto:smart")?.second)
+
+        val transport = ProviderFactory.create(config, "freellmapi-test-key", ProxyConfig())
+        assertTrue(transport is OpenAiCompatibleProvider)
+        assertEquals("FreeLLMAPI (Local)", transport?.label)
+        assertEquals(
+            "http://127.0.0.1:3001/v1/chat/completions",
+            OpenAiCompatibleProvider.completionsUrl(config.baseUrl),
+        )
+    }
+
+    @Test
     fun freeProviderDefaultsAndEndpointNormalization() {
         assertEquals(
             "https://api.openai.com/v1/chat/completions",

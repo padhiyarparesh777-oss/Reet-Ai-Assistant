@@ -192,6 +192,13 @@ class ProviderRepository(
                 baseUrl = "https://api.groq.com/openai/v1",
                 model = ModelCatalog.DEFAULT_GROQ_MODEL_ID,
             ),
+            ProviderConfig(
+                id = ModelCatalog.DEFAULT_FREELLMAPI_PROVIDER_ID,
+                type = ProviderType.FREELLMAPI,
+                label = "FreeLLMAPI (Local)",
+                baseUrl = ModelCatalog.FREELLMAPI_LOCAL_BASE_URL,
+                model = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_ID,
+            ),
         )
     }
 }

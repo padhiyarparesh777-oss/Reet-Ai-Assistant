@@ -110,6 +110,59 @@ class ProviderChainAndMemoryTests {
     }
 
     @Test
+    fun freeLlmApiProviderRequiresKeyAndFollowsSelectedModel() {
+        val freeLlm = ProviderConfig(
+            id = "freellmapi",
+            type = ProviderType.FREELLMAPI,
+            label = "FreeLLMAPI (Local)",
+            baseUrl = "http://127.0.0.1:3001/v1",
+            model = "auto",
+        )
+        val configs = listOf(
+            ProviderConfig(
+                "free",
+                ProviderType.FREE,
+                "Free AI (No Key)",
+                "https://text.pollinations.ai/openai",
+                "openai-fast",
+            ),
+            freeLlm,
+        )
+
+        // No unified key: FreeLLMAPI is skipped, so the default free model works alone.
+        val withoutKey = ProviderChain.buildCandidates(
+            configs = configs,
+            settings = AppSettings(),
+            proxy = ProxyConfig(),
+            apiKeyFor = { "" },
+        )
+        assertEquals(listOf("free"), withoutKey.map { it.config.id })
+
+        // With its unified key, default active Free AI still leads and FreeLLMAPI is an automatic fallback.
+        val asFallback = ProviderChain.buildCandidates(
+            configs = configs,
+            settings = AppSettings(),
+            proxy = ProxyConfig(),
+            apiKeyFor = { cfg -> if (cfg.id == "freellmapi") "freellmapi-unified-key" else "" },
+        )
+        assertEquals(listOf("free", "freellmapi"), asFallback.map { it.config.id })
+        assertEquals("auto", asFallback[1].model.id)
+        assertEquals("freellmapi-unified-key", asFallback[1].apiKey)
+
+        // Selecting a FreeLLMAPI model puts it first and preserves auto:<strategy> ids.
+        val selected = ProviderChain.buildCandidates(
+            configs = configs,
+            settings = AppSettings(activeModelKey = "freellmapi::auto:fast"),
+            proxy = ProxyConfig(),
+            apiKeyFor = { cfg -> if (cfg.id == "freellmapi") "freellmapi-unified-key" else "" },
+        )
+        assertEquals(listOf("freellmapi", "free"), selected.map { it.config.id })
+        assertEquals("auto:fast", selected.first().model.id)
+        assertEquals("freellmapi::auto:fast", selected.first().model.key)
+        assertEquals("FreeLLMAPI Fast · FreeLLMAPI (Local)", selected.first().label)
+    }
+
+    @Test
     fun failoverAdvancesOnlyAtZeroEmittedChars() = runBlocking {
         val configs = sampleConfigs()
         val candidates = ProviderChain.buildCandidates(
