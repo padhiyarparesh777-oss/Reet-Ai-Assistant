@@ -41,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -107,6 +108,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.BuildConfig
+import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
@@ -154,6 +156,7 @@ import kotlin.math.roundToInt
 
 private enum class SettingsPage {
     ROOT,
+    ACCOUNT,
     PROVIDERS,
     VOICE,
     PERSONA_AGENT,
@@ -164,10 +167,11 @@ private enum class SettingsPage {
     LABS,
 }
 
-enum class SettingsStartPage { ROOT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES, SECURITY }
+enum class SettingsStartPage { ROOT, ACCOUNT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES, SECURITY }
 
 private fun pageForStart(startPage: SettingsStartPage): SettingsPage = when (startPage) {
     SettingsStartPage.ROOT -> SettingsPage.ROOT
+    SettingsStartPage.ACCOUNT -> SettingsPage.ACCOUNT
     SettingsStartPage.PROVIDERS -> SettingsPage.PROVIDERS
     SettingsStartPage.WEB_IMAGE -> SettingsPage.WEB_IMAGE
     SettingsStartPage.SPECIAL_FEATURES -> SettingsPage.PERSONA_AGENT
@@ -367,6 +371,12 @@ fun SettingsScreen(
                 onDismissMessage = viewModel::dismissMessage,
             )
 
+            SettingsPage.ACCOUNT -> AccountScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = { navigateTo(SettingsPage.ROOT) },
+            )
+
             SettingsPage.PROVIDERS -> ProvidersScreen(
                 state = state,
                 viewModel = viewModel,
@@ -457,29 +467,9 @@ private fun SettingsRoot(
     }
 
     // Local text field drafts synced with AppSettings so IME cursor stays smooth while persisting live.
-    var wakeWordDraft by remember { mutableStateOf(settings.customWakeWord) }
-    var userNameDraft by remember { mutableStateOf(settings.userName) }
     var petNameDraft by remember { mutableStateOf(settings.petNameForUser) }
-    LaunchedEffect(settings.customWakeWord) {
-        if (wakeWordDraft != settings.customWakeWord) wakeWordDraft = settings.customWakeWord
-    }
-    LaunchedEffect(settings.userName) {
-        if (userNameDraft != settings.userName) userNameDraft = settings.userName
-    }
     LaunchedEffect(settings.petNameForUser) {
         if (petNameDraft != settings.petNameForUser) petNameDraft = settings.petNameForUser
-    }
-
-    // Gemini API key draft stays in plain remember (never saved instance state).
-    var geminiKeyInput by remember { mutableStateOf("") }
-    val geminiProvider = state.providers.firstOrNull { it.config.type == ProviderType.GEMINI }
-    val geminiMasked by produceState<String?>(
-        initialValue = null,
-        state.loaded,
-        state.secretsVersion,
-        geminiProvider?.config?.id,
-    ) {
-        value = geminiProvider?.let { viewModel.providerKeyMasked(it.config) }.orEmpty()
     }
 
     // Live Reet Preview state (cycles idle poses & lets tapping preview test poses immediately).
@@ -630,6 +620,28 @@ private fun SettingsRoot(
                         message = message,
                         tone = StatusTone.ACCENT,
                         onDismiss = onDismissMessage,
+                    )
+                }
+
+                // 0) Account & profile (Google sign-in or honest local profile)
+                SectionHeader("Account & profile")
+                SettingsGroup {
+                    SettingRow(
+                        title = when {
+                            settings.userName.isNotBlank() -> settings.userName
+                            settings.userEmail.isNotBlank() -> settings.userEmail
+                            else -> "Sign in / profile"
+                        },
+                        subtitle = when {
+                            settings.googleAccountId.isNotBlank() ->
+                                "Google connected · ${settings.userEmail.ifBlank { "account linked" }}"
+                            settings.userName.isNotBlank() || settings.userEmail.isNotBlank() ->
+                                "Local profile · ${settings.userEmail.ifBlank { "not linked to Google" }}"
+                            else -> "Continue with Google or save your name & email"
+                        },
+                        icon = Icons.Outlined.AccountCircle,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.ACCOUNT) },
                     )
                 }
 
@@ -841,92 +853,30 @@ private fun SettingsRoot(
                     )
                 }
 
-                // 3) Voice, Wake Word & Girlfriend Personality
-                SectionHeader("Voice, Wake Word & Girlfriend Personality")
+                // 3) Voice & companion (voice controls live once in VoiceSettingsScreen)
+                SectionHeader("Voice & companion")
                 SettingsGroup {
-                    SettingToggleRow(
-                        title = "Voice Replies",
-                        subtitle = "Speak Reetu's responses aloud using neural female voice",
-                        checked = settings.voiceEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(voiceEnabled = enabled) }
-                        },
+                    SettingRow(
+                        title = "Voice replies & wake word",
+                        subtitle = "${settings.ttsProvider.label} · ${settings.speechLanguage} · Wake word ${if (settings.wakeWordEnabled) "on" else "off"}",
+                        value = if (settings.voiceEnabled) "On" else "Off",
                         icon = Icons.Outlined.RecordVoiceOver,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.VOICE) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingsSliderBlock(
-                        label = "Voice Pitch",
-                        valueText = "${String.format(Locale.US, "%.2f", settings.voicePitch)}×",
-                        value = settings.voicePitch,
-                        valueRange = 0.6f..1.6f,
-                        enabled = settings.voiceEnabled,
-                        onValueChange = { v ->
-                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.6f, 1.6f)
-                            viewModel.updateSettings { it.copy(voicePitch = snapped) }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingsSliderBlock(
-                        label = "Voice Speed",
-                        valueText = "${String.format(Locale.US, "%.2f", settings.voiceSpeed)}×",
-                        value = settings.voiceSpeed,
-                        valueRange = 0.6f..1.6f,
-                        enabled = settings.voiceEnabled,
-                        onValueChange = { v ->
-                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.6f, 1.6f)
-                            viewModel.updateSettings { it.copy(voiceSpeed = snapped) }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Wake Word",
-                        subtitle = "Require \"${settings.customWakeWord.trim().ifBlank { "Reet" }}\" after 20s idle window",
-                        checked = settings.wakeWordEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(wakeWordEnabled = enabled) }
-                        },
+                    SettingRow(
+                        title = "Persona, reply style & instructions",
+                        subtitle = "${settings.reetuStyle.label} · ${settings.responseStyle.label} · ${settings.userName.ifBlank { "profile not set" }}",
+                        icon = Icons.Outlined.Psychology,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.PERSONA_AGENT) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(
                         modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedTextField(
-                            value = wakeWordDraft,
-                            onValueChange = { v ->
-                                wakeWordDraft = v
-                                viewModel.updateSettings { it.copy(customWakeWord = v) }
-                            },
-                            label = { Text("Custom Wake Word") },
-                            placeholder = { Text("Reet") },
-                            enabled = settings.wakeWordEnabled,
-                            singleLine = true,
-                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                            shape = RoundedCornerShape(ReetuRadius.sm),
-                            colors = reetuTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Text("Persona", style = type.body, color = ReetuColors.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(
-                                ReetuStyle.GIRLFRIEND,
-                                ReetuStyle.WARM,
-                                ReetuStyle.JARVIS,
-                            ).forEach { style ->
-                                QuickChip(
-                                    label = style.label,
-                                    selected = settings.reetuStyle == style,
-                                    onClick = {
-                                        viewModel.updateSettings { it.copy(reetuStyle = style) }
-                                    },
-                                )
-                            }
-                        }
-
                         Text("Girlfriend Mood", style = type.body, color = ReetuColors.textPrimary)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -942,22 +892,6 @@ private fun SettingsRoot(
                                 )
                             }
                         }
-
-                        OutlinedTextField(
-                            value = userNameDraft,
-                            onValueChange = { v ->
-                                userNameDraft = v
-                                viewModel.updateSettings { it.copy(userName = v) }
-                            },
-                            label = { Text("My Name") },
-                            placeholder = { Text("Your name") },
-                            singleLine = true,
-                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                            shape = RoundedCornerShape(ReetuRadius.sm),
-                            colors = reetuTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
                         OutlinedTextField(
                             value = petNameDraft,
                             onValueChange = { v ->
@@ -972,102 +906,12 @@ private fun SettingsRoot(
                             colors = reetuTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
-
-                        Text("Reply Language", style = type.body, color = ReetuColors.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(
-                                "Hinglish" to "Hinglish",
-                                "Hindi" to "Hindi",
-                                "English" to "English",
-                                "auto" to "Auto",
-                            ).forEach { (code, label) ->
-                                QuickChip(
-                                    label = label,
-                                    selected = settings.language.equals(code, ignoreCase = true),
-                                    onClick = {
-                                        viewModel.updateSettings { it.copy(language = code) }
-                                    },
-                                )
-                            }
-                        }
                     }
                 }
 
-                // 4) Gemini API Key & Quick Test
-                SectionHeader("Gemini API Key & Quick Test")
+                // 4) AI providers & models (single place for every provider key and test)
+                SectionHeader("AI providers")
                 SettingsGroup {
-                    Column(
-                        modifier = Modifier.padding(ReetuSpacing.md),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = geminiKeyInput,
-                            onValueChange = { geminiKeyInput = it },
-                            label = { Text("Gemini API Key") },
-                            placeholder = { Text(savedKeyPlaceholder(geminiMasked, "Paste AIza... key")) },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                            shape = RoundedCornerShape(ReetuRadius.sm),
-                            colors = reetuTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            val testing = geminiProvider?.testing == true
-                            val hasSaved = geminiProvider?.hasKey == true || !geminiMasked.isNullOrBlank()
-                            Button(
-                                onClick = {
-                                    val keyToSave = geminiKeyInput
-                                    viewModel.saveAndTestGeminiKey(keyToSave)
-                                    if (keyToSave.isNotBlank()) {
-                                        geminiKeyInput = ""
-                                    }
-                                },
-                                enabled = !testing && (geminiKeyInput.isNotBlank() || hasSaved),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ReetuColors.accent,
-                                    contentColor = ReetuColors.accentInk,
-                                ),
-                                modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
-                            ) {
-                                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (testing) "Testing…" else "Save & Test Gemini",
-                                    style = type.label,
-                                )
-                            }
-
-                            when {
-                                testing -> StatusPill("Testing…", tone = StatusTone.ACCENT, showDot = true)
-                                geminiProvider?.testResult != null -> StatusPill(
-                                    text = if (geminiProvider.testOk) "Connected" else "Failed",
-                                    tone = if (geminiProvider.testOk) StatusTone.SUCCESS else StatusTone.DANGER,
-                                    showDot = true,
-                                )
-                                hasSaved -> StatusPill("Key saved", tone = StatusTone.SUCCESS, showDot = true)
-                                else -> StatusPill("No key", tone = StatusTone.WARNING, showDot = true)
-                            }
-                        }
-
-                        geminiProvider?.testResult?.let { resultMsg ->
-                            Text(
-                                text = resultMsg,
-                                style = type.meta,
-                                color = if (geminiProvider.testOk) ReetuColors.success else ReetuColors.danger,
-                            )
-                        }
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
                         title = "AI providers & models",
                         subtitle = providerSummary(state.providers, settings),
@@ -1194,22 +1038,6 @@ private fun SettingsRoot(
                 // Subpages for advanced controls
                 SectionHeader("Advanced & Data")
                 SettingsGroup {
-                    SettingRow(
-                        title = "Voice & TTS engines",
-                        subtitle = "${settings.ttsProvider.label} · ${settings.speechLanguage}",
-                        icon = Icons.Outlined.RecordVoiceOver,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.VOICE) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Persona, instructions & phone agent",
-                        subtitle = "Max ${settings.phoneAgentMaxSteps} steps · custom system prompt",
-                        icon = Icons.Outlined.PhoneAndroid,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.PERSONA_AGENT) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
                         title = "Web search & proxy",
                         subtitle = if (settings.proxyEnabled && settings.proxyUrl.isNotBlank()) {
@@ -1705,6 +1533,7 @@ private fun SecurityPage(
 ) {
     val settings = state.settings
     val context = LocalContext.current
+    val hostedFreeLlmApi = remember { HostedFreeLlmApi.current() }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
     val available = remember {
         BiometricManager.from(context).canAuthenticate(
@@ -1743,12 +1572,16 @@ private fun SecurityPage(
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
                 title = "Local-first storage",
-                subtitle = "No Reetu account, ads, or analytics. Local data has allowBackup=false.",
+                subtitle = "No Reetu account, ads, or analytics. Optional Google sign-in saves your name, email and photo only when you connect it. Local data has allowBackup=false.",
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
                 title = "Default Free AI",
-                subtitle = "Without your own provider key, prompts are sent over the internet to a public third-party endpoint (currently text.pollinations.ai). Add a key or configure your own proxy for control.",
+                subtitle = if (hostedFreeLlmApi != null) {
+                    "Prompts use this build's hosted FreeLLMAPI server (${hostedFreeLlmApi.baseUrl}) or the public Free AI endpoint when no own key is set. Add your own provider key or disable providers for full control."
+                } else {
+                    "Without your own provider key, prompts are sent over the internet to a public third-party endpoint (currently text.pollinations.ai). Add a key or configure your own proxy for control."
+                },
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(

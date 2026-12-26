@@ -58,6 +58,7 @@ jobs:
           REET_PRESET_FISH_AUDIO_KEY: ${{ secrets.REET_PRESET_FISH_AUDIO_KEY }}
           REET_FREELLMAPI_BASE_URL: ${{ secrets.REET_FREELLMAPI_BASE_URL }}
           REET_FREELLMAPI_API_KEY: ${{ secrets.REET_FREELLMAPI_API_KEY }}
+          REET_GOOGLE_WEB_CLIENT_ID: ${{ secrets.REET_GOOGLE_WEB_CLIENT_ID }}
         run: |
           cd reetu2
           if [ -d backend ] && ls backend/test_*.py >/dev/null 2>&1; then

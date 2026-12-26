@@ -296,7 +296,10 @@ enum class ReetIdleAnim(val label: String) {
 
 data class AppSettings(
     val userName: String = "",
+    val userEmail: String = "",
     val userAvatarUri: String = "",
+    val googleAccountId: String = "",
+    val googleSignedInAt: Long = 0L,
     val customInstructions: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val language: String = "auto",

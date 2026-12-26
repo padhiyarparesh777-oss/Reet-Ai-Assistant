@@ -37,6 +37,8 @@ android {
         buildConfigField("String", "PRESET_FISH_AUDIO_KEY", gradleEscape(System.getenv("REET_PRESET_FISH_AUDIO_KEY").orEmpty()))
         buildConfigField("String", "FREELLMAPI_BASE_URL", gradleEscape(System.getenv("REET_FREELLMAPI_BASE_URL").orEmpty()))
         buildConfigField("String", "FREELLMAPI_API_KEY", gradleEscape(System.getenv("REET_FREELLMAPI_API_KEY").orEmpty()))
+        // Public OAuth client ID (not a secret). Blank keeps Google Sign-In disabled with honest guidance.
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", gradleEscape(System.getenv("REET_GOOGLE_WEB_CLIENT_ID").orEmpty()))
     }
 
     signingConfigs {
@@ -107,6 +109,9 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.pdfbox.android)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

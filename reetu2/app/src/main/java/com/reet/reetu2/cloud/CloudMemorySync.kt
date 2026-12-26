@@ -48,6 +48,28 @@ class CloudMemorySync(
     suspend fun signInFirebase(email: String, password: String): AuthSession =
         authenticateFirebase("accounts:signInWithPassword", email, password)
 
+    /** Links a real Google ID token to Firebase Auth so cloud sync can use it. */
+    suspend fun signInWithGoogle(idToken: String): AuthSession {
+        val apiKey = firebaseApiKey()
+        require(apiKey.isNotBlank()) { "Save a Firebase Web API key first to link Google sign-in with cloud sync." }
+        val resp = JsonHttp.post(
+            url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${enc(apiKey)}",
+            body = ProfileIdentity.buildFirebaseIdpRequestJson(idToken),
+            timeoutMs = 20_000,
+        )
+        if (!resp.ok) {
+            val msg = ProfileIdentity.parseFirebaseError(resp.body).ifBlank { "HTTP ${resp.code}" }
+            throw IllegalStateException("Firebase Google sign-in failed: $msg")
+        }
+        val session = ProfileIdentity.parseFirebaseIdpResponse(resp.body)
+            ?: throw IllegalStateException("Firebase Google sign-in returned an incomplete response.")
+        secretsStore.put(SecretsStore.KEY_FIREBASE_ID_TOKEN, session.idToken)
+        if (session.refreshToken.isNotBlank()) {
+            secretsStore.put(SecretsStore.KEY_FIREBASE_REFRESH_TOKEN, session.refreshToken)
+        }
+        return AuthSession(email = session.email, userId = session.userId)
+    }
+
     private suspend fun authenticateFirebase(endpoint: String, email: String, password: String): AuthSession {
         val apiKey = firebaseApiKey()
         require(apiKey.isNotBlank()) { "Save your Firebase Web API key first." }

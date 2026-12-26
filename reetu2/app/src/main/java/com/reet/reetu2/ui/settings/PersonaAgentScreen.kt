@@ -76,7 +76,6 @@ fun PersonaAgentScreen(
 ) {
     val type = LocalReetuTypography.current
     val settings = state.settings
-    var name by rememberSaveable(settings.userName) { mutableStateOf(settings.userName) }
     var instructions by rememberSaveable(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
     var sliderSteps by rememberSaveable(settings.phoneAgentMaxSteps) {
         mutableFloatStateOf(settings.phoneAgentMaxSteps.toFloat().coerceIn(2f, 10f))
@@ -176,22 +175,12 @@ fun PersonaAgentScreen(
                     }
                 }
 
-                SectionHeader("Profile & custom instructions")
+                SectionHeader("Custom instructions")
                 SettingsGroup {
                     Column(
                         modifier = Modifier.padding(ReetuSpacing.md),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            label = { Text("Your name") },
-                            singleLine = true,
-                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                            shape = RoundedCornerShape(ReetuRadius.sm),
-                            colors = reetuTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                         OutlinedTextField(
                             value = instructions,
                             onValueChange = { instructions = it },
@@ -207,10 +196,7 @@ fun PersonaAgentScreen(
                             Button(
                                 onClick = {
                                     onUpdate {
-                                        it.copy(
-                                            userName = name.trim(),
-                                            customInstructions = instructions.trim(),
-                                        )
+                                        it.copy(customInstructions = instructions.trim())
                                     }
                                     savedTick = true
                                 },
@@ -221,7 +207,7 @@ fun PersonaAgentScreen(
                                 ),
                                 modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
                             ) {
-                                Text("Save profile", style = type.label, color = ReetuColors.accentInk)
+                                Text("Save instructions", style = type.label, color = ReetuColors.accentInk)
                             }
                             Spacer(Modifier.width(10.dp))
                             SaveTick(visible = savedTick)

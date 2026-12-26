@@ -1,0 +1,348 @@
+package com.reet.reetu2.ui.settings
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import coil.compose.AsyncImage
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.reet.reetu2.BuildConfig
+import com.reet.reetu2.cloud.ProfileIdentity
+import com.reet.reetu2.ui.components.Avatar
+import com.reet.reetu2.ui.components.InlineBanner
+import com.reet.reetu2.ui.components.SectionHeader
+import com.reet.reetu2.ui.components.SettingsGroup
+import com.reet.reetu2.ui.components.StatusPill
+import com.reet.reetu2.ui.components.StatusTone
+import com.reet.reetu2.ui.theme.LocalReetuTypography
+import com.reet.reetu2.ui.theme.ReetuColors
+import com.reet.reetu2.ui.theme.ReetuRadius
+import com.reet.reetu2.ui.theme.ReetuSpacing
+import com.reet.reetu2.vm.SettingsUiState
+import com.reet.reetu2.vm.SettingsViewModel
+import kotlinx.coroutines.launch
+
+/**
+ * Account & profile: real Google Sign-In through Android Credential Manager when the
+ * build embeds an OAuth Web Client ID, plus an honest local-profile fallback.
+ */
+@Composable
+fun AccountScreen(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val type = LocalReetuTypography.current
+    val settings = state.settings
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val googleConfig = remember { ProfileIdentity.googleSignInConfig(BuildConfig.GOOGLE_WEB_CLIENT_ID) }
+
+    var busy by remember { mutableStateOf(false) }
+    var googleError by remember { mutableStateOf<String?>(null) }
+    var nameDraft by remember { mutableStateOf(settings.userName) }
+    var emailDraft by remember { mutableStateOf(settings.userEmail) }
+
+    LaunchedEffect(settings.userName) {
+        if (nameDraft != settings.userName) nameDraft = settings.userName
+    }
+    LaunchedEffect(settings.userEmail) {
+        if (emailDraft != settings.userEmail) emailDraft = settings.userEmail
+    }
+
+    val googleConnected = settings.googleAccountId.isNotBlank()
+    val hasLocalProfile = settings.userName.isNotBlank() || settings.userEmail.isNotBlank()
+    val photoUrl = settings.userAvatarUri.trim()
+
+    SettingsPageScaffold(title = "Account & profile", onBack = onBack) {
+        state.message?.let { msg ->
+            InlineBanner(
+                message = msg,
+                tone = StatusTone.ACCENT,
+                onDismiss = viewModel::dismissMessage,
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(ReetuRadius.lg),
+            color = ReetuColors.surface1,
+            border = BorderStroke(1.dp, ReetuColors.hairline),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(ReetuSpacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (photoUrl.startsWith("https://", ignoreCase = true)) {
+                    AsyncImage(
+                        model = photoUrl,
+                        contentDescription = "Profile photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape),
+                    )
+                } else {
+                    Avatar(name = settings.userName.ifBlank { "You" }, size = 56)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = settings.userName.ifBlank { "Not signed in" },
+                        style = type.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = ReetuColors.textPrimary,
+                    )
+                    Text(
+                        text = settings.userEmail.ifBlank { "Connect Google or save a local profile" },
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
+                    )
+                    StatusPill(
+                        text = when {
+                            googleConnected -> "Google connected"
+                            hasLocalProfile -> "Local profile"
+                            else -> "No profile"
+                        },
+                        tone = when {
+                            googleConnected -> StatusTone.SUCCESS
+                            hasLocalProfile -> StatusTone.ACCENT
+                            else -> StatusTone.NEUTRAL
+                        },
+                    )
+                }
+            }
+        }
+
+        SectionHeader("Google account")
+        if (googleConfig.ready) {
+            SettingsGroup {
+                Column(
+                    modifier = Modifier.padding(ReetuSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Sign in with your real Google account. Reetu saves your name, photo and email on this device; nothing is uploaded unless Cloud Sync is configured.",
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
+                    )
+                    googleError?.let { err ->
+                        InlineBanner(message = err, tone = StatusTone.DANGER)
+                    }
+                    if (googleConnected) {
+                        Text(
+                            text = "Connected as ${settings.userEmail.ifBlank { "Google account" }}",
+                            style = type.body,
+                            color = ReetuColors.textPrimary,
+                        )
+                        if (settings.firebaseUserId.isNotBlank()) {
+                            StatusPill("Cloud sync linked", tone = StatusTone.SUCCESS, showDot = true)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                googleError = null
+                                viewModel.signOutGoogleAccount()
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                            modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                        ) {
+                            Text("Sign out of Google", color = ReetuColors.textPrimary, style = type.label)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                val activityContext = context.findActivity() ?: context
+                                scope.launch {
+                                    busy = true
+                                    googleError = null
+                                    try {
+                                        val option = GetGoogleIdOption.Builder()
+                                            .setServerClientId(googleConfig.webClientId)
+                                            .setFilterByAuthorizedAccounts(false)
+                                            .setAutoSelectEnabled(false)
+                                            .build()
+                                        val request = GetCredentialRequest.Builder()
+                                            .addCredentialOption(option)
+                                            .build()
+                                        val response = credentialManager.getCredential(activityContext, request)
+                                        val credential = response.credential
+                                        if (
+                                            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL ||
+                                            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL
+                                        ) {
+                                            val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                                            val profile = ProfileIdentity.parseGoogleIdToken(googleCredential.idToken)
+                                            if (profile == null) {
+                                                googleError = "Google returned an unreadable ID token. Please try again."
+                                            } else {
+                                                viewModel.completeGoogleSignIn(profile, googleCredential.idToken)
+                                            }
+                                        } else {
+                                            googleError = "Google Sign-In returned an unsupported credential type."
+                                        }
+                                    } catch (e: GetCredentialCancellationException) {
+                                        googleError = "Google sign-in cancelled."
+                                    } catch (e: GetCredentialException) {
+                                        googleError = "Google Sign-In failed: ${e.message ?: e.type}. " +
+                                            "Check Google Play Services and that the OAuth Android client matches package com.reet.reetu2 + this APK's signing SHA-1."
+                                    } catch (e: Exception) {
+                                        googleError = "Google Sign-In failed: ${e.message ?: "unknown error"}"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ReetuColors.accent,
+                                contentColor = ReetuColors.accentInk,
+                            ),
+                            modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                        ) {
+                            Icon(
+                                Icons.Outlined.AccountCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (busy) "Connecting…" else "Continue with Google",
+                                style = type.label,
+                                color = ReetuColors.accentInk,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            SettingsGroup {
+                Column(
+                    modifier = Modifier.padding(ReetuSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Google Sign-In is not configured in this build",
+                        style = type.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = ReetuColors.textPrimary,
+                    )
+                    Text(
+                        text = "Real Google Sign-In needs an OAuth Web Client ID. Add REET_GOOGLE_WEB_CLIENT_ID as a GitHub Actions secret " +
+                            "(Google Cloud → Credentials → OAuth client ID → Web application), create an Android OAuth client for " +
+                            "package com.reet.reetu2 with this APK's signing SHA-1, then rebuild.",
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
+                    )
+                    Text(
+                        text = "Until then you can save a local profile below. It is clearly marked local and never pretends to be Google.",
+                        style = type.meta,
+                        color = ReetuColors.textMuted,
+                    )
+                }
+            }
+        }
+
+        SectionHeader("Saved profile")
+        SettingsGroup {
+            Column(
+                modifier = Modifier.padding(ReetuSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    label = { Text("Your name") },
+                    placeholder = { Text("e.g. Parsh") },
+                    singleLine = true,
+                    textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = reetuTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = emailDraft,
+                    onValueChange = { emailDraft = it },
+                    label = { Text("Email (optional)") },
+                    placeholder = { Text("you@example.com") },
+                    singleLine = true,
+                    textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = reetuTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { viewModel.saveLocalProfile(nameDraft, emailDraft) },
+                    shape = RoundedCornerShape(ReetuRadius.sm),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ReetuColors.accent,
+                        contentColor = ReetuColors.accentInk,
+                    ),
+                    modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                ) {
+                    Text("Save profile", style = type.label, color = ReetuColors.accentInk)
+                }
+                Text(
+                    text = "Saved on this device and used by Reetu for greetings, chat context and personalization. Google sign-in fills this automatically.",
+                    style = type.meta,
+                    color = ReetuColors.textMuted,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(ReetuSpacing.lg))
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

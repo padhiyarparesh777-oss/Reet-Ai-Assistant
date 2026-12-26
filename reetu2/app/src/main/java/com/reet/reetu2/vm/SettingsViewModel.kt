@@ -14,6 +14,8 @@ import com.reet.reetu2.ai.ProviderFactory
 import com.reet.reetu2.ai.ProviderReply
 import com.reet.reetu2.ai.ProxyConfig
 import com.reet.reetu2.cloud.FirebaseConfigParser
+import com.reet.reetu2.cloud.GoogleProfile
+import com.reet.reetu2.cloud.ProfileIdentity
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.ModelSpec
@@ -719,6 +721,68 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         app.cloudMemorySync.signOut()
         updateSettings { it.copy(firebaseUserEmail = "", firebaseUserId = "") }
         notify("Signed out of Firebase Auth.")
+    }
+
+    /** Saves real Google account details and, if Firebase is configured, links cloud sync. */
+    fun completeGoogleSignIn(profile: GoogleProfile, idToken: String) {
+        updateSettings { ProfileIdentity.applyGoogleProfile(it, profile) }
+        _state.update { it.copy(firebaseAuthBusy = true) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (app.cloudMemorySync.firebaseApiKey().isBlank()) {
+                        null
+                    } else {
+                        app.cloudMemorySync.signInWithGoogle(idToken)
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { session ->
+                    if (session != null) {
+                        updateSettings {
+                            it.copy(
+                                cloudSyncEnabled = true,
+                                firebaseUserEmail = session.email,
+                                firebaseUserId = session.userId,
+                            )
+                        }
+                    }
+                    val note = if (session != null) {
+                        "Cloud sync linked."
+                    } else {
+                        "Cloud sync stays local until a Firebase Web API key is added."
+                    }
+                    _state.update {
+                        it.copy(
+                            firebaseAuthBusy = false,
+                            message = "Google account connected: ${profile.email}. Profile saved. $note",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            firebaseAuthBusy = false,
+                            message = "Google profile saved on this device. Cloud sync link failed: ${err.message ?: "unknown error"}",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun saveLocalProfile(name: String, email: String) {
+        updateSettings { ProfileIdentity.applyLocalProfile(it, name, email) }
+        notify("Profile saved on this device.")
+    }
+
+    fun signOutGoogleAccount() {
+        app.cloudMemorySync.signOut()
+        updateSettings {
+            ProfileIdentity.signOutGoogle(it).copy(firebaseUserEmail = "", firebaseUserId = "")
+        }
+        notify("Signed out of Google. Your saved local profile is kept.")
     }
 
     fun syncMemoriesNow() {

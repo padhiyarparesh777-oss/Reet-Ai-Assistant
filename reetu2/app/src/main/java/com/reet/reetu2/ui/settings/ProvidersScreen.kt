@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ProviderConfig
@@ -125,7 +126,7 @@ fun ProvidersScreen(
                 }
 
                 Text(
-                    text = "Keys are encrypted in Android Keystore and never included in backups. Built-in Free AI works with no key (it sends prompts to a public third-party endpoint). FreeLLMAPI (Local) talks only to a FreeLLMAPI server running on this device at http://127.0.0.1:3001/v1 and needs its unified key.",
+                    text = "Keys are encrypted in Android Keystore and never included in backups. Built-in Free AI works with no key (it sends prompts to a public third-party endpoint). FreeLLMAPI (Local) talks to http://127.0.0.1:3001/v1 with its unified key; if this build embeds a hosted FreeLLMAPI, it auto-connects over HTTPS with its build-provided key. Keep the global Backend proxy OFF for FreeLLMAPI.",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                 )
@@ -382,6 +383,7 @@ fun ProviderEditorDialog(
     var model by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.model) }
     // Pending API key input is a secret: keep it in plain remember, not saved instance state.
     var apiKey by remember(provider.config.id) { mutableStateOf("") }
+    val hostedFreeLlmApi = remember { HostedFreeLlmApi.current() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -416,7 +418,7 @@ fun ProviderEditorDialog(
                                 ProviderType.ANTHROPIC -> "https://api.anthropic.com/v1"
                                 ProviderType.GROQ -> "https://api.groq.com/openai/v1"
                                 ProviderType.FREE -> "https://text.pollinations.ai/openai"
-                                ProviderType.FREELLMAPI -> "http://127.0.0.1:3001/v1"
+                                ProviderType.FREELLMAPI -> "https://your-freellmapi.onrender.com/v1 (or local http://127.0.0.1:3001/v1)"
                                 else -> "https://api.openai.com/v1"
                             },
                         )
@@ -481,7 +483,11 @@ fun ProviderEditorDialog(
                 )
                 if (provider.config.type == ProviderType.FREELLMAPI) {
                     Text(
-                        text = "Start the FreeLLMAPI server locally (see docs/reetu2/FREELLMAPI.md), open http://127.0.0.1:3001 to finish first-run setup, and paste its Unified API Key here. Keep the global Backend proxy OFF for local FreeLLMAPI.",
+                        text = if (hostedFreeLlmApi != null) {
+                            "This build includes hosted FreeLLMAPI (${hostedFreeLlmApi.baseUrl}) and auto-connects with its build-provided key on launch. Editing this URL points FreeLLMAPI at a local server (http://127.0.0.1:3001/v1, see docs/reetu2/FREELLMAPI.md) or another HTTPS host — paste that server's Unified API Key. Keep the global Backend proxy OFF for FreeLLMAPI."
+                        } else {
+                            "Start FreeLLMAPI locally (see docs/reetu2/FREELLMAPI.md), open http://127.0.0.1:3001 to finish first-run setup, and paste its Unified API Key here — or point the Base URL at a hosted HTTPS server like https://your-service.onrender.com/v1 with that server's key. Keep the global Backend proxy OFF for FreeLLMAPI."
+                        },
                         style = type.meta,
                         color = ReetuColors.textSecondary,
                     )

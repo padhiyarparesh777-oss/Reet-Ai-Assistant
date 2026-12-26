@@ -108,7 +108,10 @@ class SettingsRepository(context: Context) {
 
     private fun Preferences.toSettings(): AppSettings = AppSettings(
         userName = this[Keys.USER_NAME].orEmpty(),
+        userEmail = this[Keys.USER_EMAIL].orEmpty(),
         userAvatarUri = this[Keys.USER_AVATAR].orEmpty(),
+        googleAccountId = this[Keys.GOOGLE_ACCOUNT_ID].orEmpty(),
+        googleSignedInAt = this[Keys.GOOGLE_SIGNED_IN_AT] ?: 0L,
         customInstructions = this[Keys.CUSTOM_INSTRUCTIONS].orEmpty(),
         responseStyle = this[Keys.RESPONSE_STYLE].toEnum(ResponseStyle.BALANCED),
         language = this[Keys.LANGUAGE] ?: "auto",
@@ -231,7 +234,10 @@ class SettingsRepository(context: Context) {
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
         this[Keys.USER_NAME] = settings.userName
+        this[Keys.USER_EMAIL] = settings.userEmail
         this[Keys.USER_AVATAR] = settings.userAvatarUri
+        this[Keys.GOOGLE_ACCOUNT_ID] = settings.googleAccountId
+        this[Keys.GOOGLE_SIGNED_IN_AT] = settings.googleSignedInAt
         this[Keys.CUSTOM_INSTRUCTIONS] = settings.customInstructions
         this[Keys.RESPONSE_STYLE] = settings.responseStyle.name
         this[Keys.LANGUAGE] = settings.language
@@ -327,7 +333,10 @@ class SettingsRepository(context: Context) {
 
     private object Keys {
         val USER_NAME = stringPreferencesKey("user_name")
+        val USER_EMAIL = stringPreferencesKey("user_email")
         val USER_AVATAR = stringPreferencesKey("user_avatar")
+        val GOOGLE_ACCOUNT_ID = stringPreferencesKey("google_account_id")
+        val GOOGLE_SIGNED_IN_AT = longPreferencesKey("google_signed_in_at")
         val CUSTOM_INSTRUCTIONS = stringPreferencesKey("custom_instructions")
         val RESPONSE_STYLE = stringPreferencesKey("response_style")
         val LANGUAGE = stringPreferencesKey("language")
