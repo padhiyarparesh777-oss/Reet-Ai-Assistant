@@ -14,9 +14,11 @@ import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AccentColor
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
+import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_MODEL
 import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_REFERENCE_ID
 import com.reet.reetu2.core.GirlfriendPersonality
+import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.ImageProviderType
 import com.reet.reetu2.core.ReetAnimSpeed
 import com.reet.reetu2.core.ReetIdleAnim
@@ -77,6 +79,16 @@ class SettingsRepository(context: Context) {
     /** Atomically persists Jarvis Mode so the HUD and background service pick it up immediately. */
     suspend fun setJarvisModeEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[Keys.JARVIS_MODE_ENABLED] = enabled }
+    }
+
+    /** Atomically updates the Home HUD layout mode (REET AI Jarvis Dashboard vs Classic Companion). */
+    suspend fun setHudDashboardMode(mode: HudDashboardMode) {
+        dataStore.edit { prefs -> prefs[Keys.HUD_DASHBOARD_MODE] = mode.name }
+    }
+
+    /** Atomically updates dashboard orientation lock preference. */
+    suspend fun setDashboardOrientation(orientation: DashboardOrientation) {
+        dataStore.edit { prefs -> prefs[Keys.DASHBOARD_ORIENTATION] = orientation.name }
     }
 
     /** Atomically persists the floating-orb toggle without rewriting unrelated settings. */
@@ -236,6 +248,12 @@ class SettingsRepository(context: Context) {
         vibrateOnTap = this[Keys.VIBRATE_ON_TAP] ?: true,
         soundEffectsEnabled = this[Keys.SOUND_EFFECTS_ENABLED] ?: false,
         jarvisModeEnabled = this[Keys.JARVIS_MODE_ENABLED] ?: false,
+        hudDashboardMode = this[Keys.HUD_DASHBOARD_MODE].toEnum(HudDashboardMode.JARVIS_DASHBOARD),
+        dashboardOrientation = this[Keys.DASHBOARD_ORIENTATION].toEnum(DashboardOrientation.AUTO),
+        notificationFeedEnabled = this[Keys.NOTIFICATION_FEED_ENABLED] ?: true,
+        notificationPreviewVisible = this[Keys.NOTIFICATION_PREVIEW_VISIBLE] ?: true,
+        ecoTelemetryMode = this[Keys.ECO_TELEMETRY_MODE] ?: false,
+        gmailConnectedEmail = this[Keys.GMAIL_CONNECTED_EMAIL].orEmpty(),
     )
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
@@ -333,6 +351,12 @@ class SettingsRepository(context: Context) {
         this[Keys.VIBRATE_ON_TAP] = settings.vibrateOnTap
         this[Keys.SOUND_EFFECTS_ENABLED] = settings.soundEffectsEnabled
         this[Keys.JARVIS_MODE_ENABLED] = settings.jarvisModeEnabled
+        this[Keys.HUD_DASHBOARD_MODE] = settings.hudDashboardMode.name
+        this[Keys.DASHBOARD_ORIENTATION] = settings.dashboardOrientation.name
+        this[Keys.NOTIFICATION_FEED_ENABLED] = settings.notificationFeedEnabled
+        this[Keys.NOTIFICATION_PREVIEW_VISIBLE] = settings.notificationPreviewVisible
+        this[Keys.ECO_TELEMETRY_MODE] = settings.ecoTelemetryMode
+        this[Keys.GMAIL_CONNECTED_EMAIL] = settings.gmailConnectedEmail
     }
 
     private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
@@ -432,5 +456,11 @@ class SettingsRepository(context: Context) {
         val VIBRATE_ON_TAP = booleanPreferencesKey("vibrate_on_tap")
         val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
         val JARVIS_MODE_ENABLED = booleanPreferencesKey("jarvis_mode_enabled")
+        val HUD_DASHBOARD_MODE = stringPreferencesKey("hud_dashboard_mode")
+        val DASHBOARD_ORIENTATION = stringPreferencesKey("dashboard_orientation")
+        val NOTIFICATION_FEED_ENABLED = booleanPreferencesKey("notification_feed_enabled")
+        val NOTIFICATION_PREVIEW_VISIBLE = booleanPreferencesKey("notification_preview_visible")
+        val ECO_TELEMETRY_MODE = booleanPreferencesKey("eco_telemetry_mode")
+        val GMAIL_CONNECTED_EMAIL = stringPreferencesKey("gmail_connected_email")
     }
 }

@@ -814,6 +814,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Persists a Jarvis Mode transition and returns the confirmation spoken/shown to the user. */
     private suspend fun applyJarvisModeToggle(enabled: Boolean): String {
         app.settingsRepository.setJarvisModeEnabled(enabled)
+        app.settingsRepository.setHudDashboardMode(
+            if (enabled) com.reet.reetu2.core.HudDashboardMode.JARVIS_DASHBOARD
+            else com.reet.reetu2.core.HudDashboardMode.CLASSIC_COMPANION,
+        )
         settings = app.settingsRepository.current()
         val reply = JarvisModePolicy.confirmationFor(
             if (enabled) JarvisModePolicy.Action.ENABLE else JarvisModePolicy.Action.DISABLE,

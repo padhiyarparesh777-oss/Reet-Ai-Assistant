@@ -178,9 +178,11 @@ fun ReetuTheme(
     fontScale: Float = 1.0f,
     animations: Boolean = true,
     pinkTheme: Boolean = ReetuColors.isPinkTheme,
+    jarvisCyberTheme: Boolean = ReetuColors.isJarvisCyberTheme,
     content: @Composable () -> Unit,
 ) {
-    ReetuColors.applyPinkTheme(pinkTheme)
+    val effectivePink = pinkTheme && !jarvisCyberTheme
+    ReetuColors.applyTheme(pinkTheme = effectivePink, jarvisCyberTheme = jarvisCyberTheme)
     val context = LocalContext.current
     val systemAnimatorScale = remember(context) {
         runCatching {
@@ -192,8 +194,8 @@ fun ReetuTheme(
         }.getOrDefault(1f)
     }
     val effectiveAnimations = animations && systemAnimatorScale > 0f
-    val tokens = remember(fontScale, pinkTheme) { buildReetuTypography(fontScale) }
-    val colorScheme = remember(pinkTheme) { buildReetuColorScheme(pinkTheme) }
+    val tokens = remember(fontScale, effectivePink, jarvisCyberTheme) { buildReetuTypography(fontScale) }
+    val colorScheme = remember(effectivePink, jarvisCyberTheme) { buildReetuColorScheme(effectivePink) }
 
     val base = Typography()
     val materialTypography = Typography(
@@ -222,8 +224,8 @@ fun ReetuTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = pinkTheme
-                isAppearanceLightNavigationBars = pinkTheme
+                isAppearanceLightStatusBars = effectivePink
+                isAppearanceLightNavigationBars = effectivePink
             }
         }
     }

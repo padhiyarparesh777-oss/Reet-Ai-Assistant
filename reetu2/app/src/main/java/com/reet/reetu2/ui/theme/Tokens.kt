@@ -90,21 +90,72 @@ internal val OBSIDIAN_PALETTE = ReetuPalette(
     isPink = false,
 )
 
+/** Futuristic REET AI JARVIS palette: pure AMOLED black, neon cyan, electric green, subtle amber. */
+internal val JARVIS_CYBER_PALETTE = ReetuPalette(
+    bg = Color(0xFF000000),
+    bgOverlay = Color(0xF2000409),
+    surface1 = Color(0xFF040B12),
+    surface2 = Color(0xFF081421),
+    surface3 = Color(0xFF0E2336),
+    hairline = Color(0xFF104056),
+    textPrimary = Color(0xFFE6FAFF),
+    textSecondary = Color(0xFF8CD5E8),
+    textMuted = Color(0xFF4F8294),
+    accent = Color(0xFF00F0FF),
+    accentSoft = Color(0xFF08313D),
+    accentInk = Color(0xFF00141A),
+    energyCore = Color(0xFFD8FFF0),
+    energyGold = Color(0xFF00FF88),
+    energyAmber = Color(0xFF00E5FF),
+    energyEmber = Color(0xFF0088AA),
+    energyDeep = Color(0xFF021A24),
+    success = Color(0xFF00FF88),
+    warning = Color(0xFFF59E0B),
+    danger = Color(0xFFFF4D6D),
+    scrim = Color(0xD9000000),
+    isPink = false,
+)
+
 object ReetuColors {
-    private val paletteState = mutableStateOf(PINK_PALETTE)
+    private val paletteState = mutableStateOf(JARVIS_CYBER_PALETTE)
+    private val jarvisCyberState = mutableStateOf(true)
 
     var isPinkTheme: Boolean
         get() = paletteState.value.isPink
         set(value) {
-            applyPinkTheme(value)
+            applyTheme(pinkTheme = value, jarvisCyberTheme = false)
         }
 
+    val isJarvisCyberTheme: Boolean
+        get() = jarvisCyberState.value
+
     fun applyPinkTheme(enabled: Boolean) {
-        val target = if (enabled) PINK_PALETTE else OBSIDIAN_PALETTE
+        applyTheme(pinkTheme = enabled, jarvisCyberTheme = false)
+    }
+
+    fun applyTheme(pinkTheme: Boolean, jarvisCyberTheme: Boolean) {
+        val target = when {
+            jarvisCyberTheme -> JARVIS_CYBER_PALETTE
+            pinkTheme -> PINK_PALETTE
+            else -> OBSIDIAN_PALETTE
+        }
+        if (jarvisCyberState.value != jarvisCyberTheme) {
+            jarvisCyberState.value = jarvisCyberTheme
+        }
         if (paletteState.value != target) {
             paletteState.value = target
         }
     }
+
+    // Dedicated futuristic HUD accent tokens for REET AI JARVIS components
+    val hudCyan: Color get() = Color(0xFF00F0FF)
+    val hudCyanDim: Color get() = Color(0xFF22D3EE)
+    val hudGreen: Color get() = Color(0xFF00FF88)
+    val hudGreenDim: Color get() = Color(0xFF22C55E)
+    val hudAmber: Color get() = Color(0xFFF59E0B)
+    val hudAmberSoft: Color get() = Color(0xFFFBBF24)
+    val hudBorder: Color get() = Color(0x5500F0FF)
+    val hudCardBg: Color get() = Color(0xE6030910)
 
     val bg: Color get() = paletteState.value.bg
     val bgOverlay: Color get() = paletteState.value.bgOverlay

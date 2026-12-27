@@ -824,8 +824,8 @@ fun PermissionsScreen(
                         )
                         PermissionRowDivider()
                         PermissionRow(
-                            title = "Media session access",
-                            purpose = "Notification access — active music app ke play/pause/next/prev aur now-playing ke liye.",
+                            title = "Notifications & Media access",
+                            purpose = "NotificationListenerService — real-time WhatsApp, Gmail, Instagram, Telegram updates aur active music session controls ke liye.",
                             granted = perms.notificationListenerGranted,
                             icon = Icons.Outlined.Notifications,
                             actionLabel = "Open",

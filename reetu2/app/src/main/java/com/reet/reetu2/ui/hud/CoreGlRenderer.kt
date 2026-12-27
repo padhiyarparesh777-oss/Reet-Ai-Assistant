@@ -5,9 +5,20 @@ import android.opengl.GLES30
 import android.opengl.Matrix
 import android.util.Log
 import com.reet.reetu2.audio.OrbAudioBus
+import com.reet.reetu2.telemetry.GpuTelemetryBus
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
+
+internal interface CoreGlHostRenderer {
+    var orbState: OrbState
+    var rmsLevel: Float
+    var animated: Boolean
+    fun requestActingPulse()
+    fun onSurfaceCreated()
+    fun onSurfaceChanged(width: Int, height: Int)
+    fun onDrawFrame(): Boolean
+}
 
 /**
  * Real-time OpenGL ES 3.0 renderer for the golden-orange nano-particle core.
@@ -20,21 +31,21 @@ import kotlin.math.max
  * [OrbAudioBus] (and microphone RMS from the HUD) drives expansion, vibration,
  * brightness and rotation speed with smooth attack/release envelopes.
  */
-internal class CoreGlRenderer {
+internal class CoreGlRenderer : CoreGlHostRenderer {
 
     @Volatile
-    var orbState: OrbState = OrbState.IDLE
+    override var orbState: OrbState = OrbState.IDLE
 
     @Volatile
-    var rmsLevel: Float = 0f
+    override var rmsLevel: Float = 0f
 
     @Volatile
-    var animated: Boolean = true
+    override var animated: Boolean = true
 
     @Volatile
     private var actingPulse: Float = 0f
 
-    fun requestActingPulse() {
+    override fun requestActingPulse() {
         actingPulse = 1f
     }
 
@@ -88,10 +99,15 @@ internal class CoreGlRenderer {
     private val viewModelM = FloatArray(16)
     private val viewProjM = FloatArray(16)
 
-    fun onSurfaceCreated() {
+    override fun onSurfaceCreated() {
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
+        GpuTelemetryBus.update(
+            renderer = GLES20.glGetString(GLES20.GL_RENDERER),
+            vendor = GLES20.glGetString(GLES20.GL_VENDOR),
+            glVersion = GLES20.glGetString(GLES20.GL_VERSION),
+        )
         val pointRange = FloatArray(2)
         GLES30.glGetFloatv(GLES20.GL_ALIASED_POINT_SIZE_RANGE, pointRange, 0)
         maxPointSize = pointRange[1].takeIf { it.isFinite() && it > 0f }?.coerceIn(1f, 64f) ?: 38f
@@ -120,7 +136,7 @@ internal class CoreGlRenderer {
         buildResources()
     }
 
-    fun onSurfaceChanged(width: Int, height: Int) {
+    override fun onSurfaceChanged(width: Int, height: Int) {
         surfaceW = width
         surfaceH = height
         governor.reset(CoreQualityTier.HIGH)
@@ -130,7 +146,7 @@ internal class CoreGlRenderer {
     }
 
     /** Draws one frame. Returns false when the frame could not be rendered. */
-    fun onDrawFrame(): Boolean {
+    override fun onDrawFrame(): Boolean {
         if (surfaceW <= 0 || surfaceH <= 0) return false
         val nowNs = System.nanoTime()
         val rawDt = if (lastFrameNs == 0L) {

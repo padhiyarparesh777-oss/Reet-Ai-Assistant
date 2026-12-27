@@ -2,6 +2,7 @@ package com.reet.reetu2
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -59,6 +60,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.DashboardOrientation
+import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.phone.ReetFloatingPetService
 import com.reet.reetu2.phone.ReetForegroundBus
 import com.reet.reetu2.phone.ReetQuickTileService
@@ -491,10 +494,30 @@ private fun ReetuAppShell(
         }
     }
 
+    LaunchedEffect(screen, settings.hudDashboardMode, settings.dashboardOrientation) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        val targetOrientation = if (
+            screen == Screen.HUD &&
+            settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD
+        ) {
+            when (settings.dashboardOrientation) {
+                DashboardOrientation.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                DashboardOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                DashboardOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            }
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (activity.requestedOrientation != targetOrientation) {
+            activity.requestedOrientation = targetOrientation
+        }
+    }
+
     ReetuTheme(
         fontScale = settings.fontScale,
         animations = settings.animations,
         pinkTheme = settings.cutePinkThemeEnabled,
+        jarvisCyberTheme = settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD,
     ) {
         val animationsEnabled = LocalAnimationsEnabled.current
         Box(
@@ -540,6 +563,10 @@ private fun ReetuAppShell(
                             settingsStart = SettingsStartPage.SECURITY
                             navigate(Screen.SETTINGS)
                         },
+                        onOpenExplore = { navigate(Screen.EXPLORE) },
+                        onOpenProjects = { navigate(Screen.PROJECTS) },
+                        onOpenLibrary = { navigate(Screen.LIBRARY) },
+                        onOpenImageGen = { navigate(Screen.IMAGE) },
                         onOpenConversation = { conversationId ->
                             chatViewModel.openConversation(conversationId)
                             navigate(Screen.CHAT)

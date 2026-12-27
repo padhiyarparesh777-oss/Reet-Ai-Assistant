@@ -266,6 +266,17 @@ enum class CompanionVisualMode(val label: String) {
     OBSIDIAN_ORB("Obsidian Gold 3D Orb"),
 }
 
+enum class HudDashboardMode(val label: String) {
+    JARVIS_DASHBOARD("REET AI Jarvis Dashboard"),
+    CLASSIC_COMPANION("Kitten / Obsidian Minimal HUD"),
+}
+
+enum class DashboardOrientation(val label: String) {
+    AUTO("Adaptive (Auto)"),
+    LANDSCAPE("Landscape Cockpit"),
+    PORTRAIT("Portrait"),
+}
+
 enum class ReetAnimSpeed(val label: String, val durationMultiplier: Float) {
     SLOW("Slow", 1.45f),
     NORMAL("Normal", 1.0f),
@@ -387,6 +398,13 @@ data class AppSettings(
     val soundEffectsEnabled: Boolean = false,
     // Jarvis Mode: cinematic sci-fi HUD, yellow orb, Jarvis wake/identity, auto-agent routing
     val jarvisModeEnabled: Boolean = false,
+    // REET AI Futuristic Jarvis Dashboard (default Home HUD) & Notification/Gmail preferences
+    val hudDashboardMode: HudDashboardMode = HudDashboardMode.JARVIS_DASHBOARD,
+    val dashboardOrientation: DashboardOrientation = DashboardOrientation.AUTO,
+    val notificationFeedEnabled: Boolean = true,
+    val notificationPreviewVisible: Boolean = true,
+    val ecoTelemetryMode: Boolean = false,
+    val gmailConnectedEmail: String = "",
 )
 
 // ---------------------------------------------------------------------------

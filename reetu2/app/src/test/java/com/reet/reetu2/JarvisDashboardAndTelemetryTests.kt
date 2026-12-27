@@ -1,0 +1,227 @@
+package com.reet.reetu2
+
+import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.DashboardOrientation
+import com.reet.reetu2.core.HudDashboardMode
+import com.reet.reetu2.email.EmailItemSource
+import com.reet.reetu2.email.GmailApiParser
+import com.reet.reetu2.notifications.LiveNotificationItem
+import com.reet.reetu2.notifications.NotificationCategory
+import com.reet.reetu2.notifications.NotificationFeedMapper
+import com.reet.reetu2.notifications.NotificationFeedState
+import com.reet.reetu2.telemetry.TelemetryFormatters
+import com.reet.reetu2.ui.hud.CoreReactionModel
+import com.reet.reetu2.ui.hud.JarvisCoreGeometryFactory
+import com.reet.reetu2.ui.hud.OrbState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class JarvisDashboardAndTelemetryTests {
+
+    @Test
+    fun dashboardSettingsDefaultToJarvisDashboardAndPreserveCompanionFields() {
+        val defaults = AppSettings()
+        assertEquals(HudDashboardMode.JARVIS_DASHBOARD, defaults.hudDashboardMode)
+        assertEquals(DashboardOrientation.AUTO, defaults.dashboardOrientation)
+        assertTrue(defaults.notificationFeedEnabled)
+        assertTrue(defaults.notificationPreviewVisible)
+        assertFalse(defaults.ecoTelemetryMode)
+        assertEquals("", defaults.gmailConnectedEmail)
+    }
+
+    @Test
+    fun telemetryFormattersProduceHonestValuesAndHandleMissingInputs() {
+        assertEquals("Samsung Galaxy S24", TelemetryFormatters.formatDeviceModel("samsung", "Galaxy S24"))
+        assertEquals("Realme RMX5120", TelemetryFormatters.formatDeviceModel("realme", "RMX5120"))
+        assertEquals("Pixel 9", TelemetryFormatters.formatDeviceModel("Google", "Pixel 9").removePrefix("Google "))
+
+        assertEquals("N/A", TelemetryFormatters.formatBytesGb(null))
+        assertEquals("N/A", TelemetryFormatters.formatBytesGb(-1L))
+        assertEquals("1.00 GB", TelemetryFormatters.formatBytesGb(1024L * 1024L * 1024L))
+        assertEquals("256 GB", TelemetryFormatters.formatBytesGb(256L * 1024L * 1024L * 1024L))
+
+        assertEquals("Unsupported", TelemetryFormatters.formatSpeed(null, supported = true))
+        assertEquals("Unsupported", TelemetryFormatters.formatSpeed(1000L, supported = false))
+        assertEquals("0.0 Mbps", TelemetryFormatters.formatSpeed(0L, supported = true))
+        assertEquals("8.0 Mbps", TelemetryFormatters.formatSpeed(1_000_000L, supported = true))
+        assertEquals("800 Kbps", TelemetryFormatters.formatSpeed(100_000L, supported = true))
+
+        assertEquals("3d 07h 42m 18s", TelemetryFormatters.formatUptime(((3L * 24 + 7) * 3600 + 42 * 60 + 18) * 1000L))
+        assertEquals("~24 min", TelemetryFormatters.formatChargeEta(24 * 60_000L))
+        assertNull(TelemetryFormatters.formatChargeEta(-1L))
+
+        assertEquals("Excellent", TelemetryFormatters.signalQualityLabel(-58))
+        assertEquals("Good", TelemetryFormatters.signalQualityLabel(-67))
+        assertEquals("Fair", TelemetryFormatters.signalQualityLabel(-80))
+        assertEquals("Weak", TelemetryFormatters.signalQualityLabel(-96))
+        assertEquals("N/A", TelemetryFormatters.signalQualityLabel(null))
+        assertEquals(4, TelemetryFormatters.signalBarsFromDbm(-67))
+        assertNull(TelemetryFormatters.signalBarsFromDbm(null))
+    }
+
+    @Test
+    fun telemetryParsersComputeRealMemInfoProcStatAndCpuFreqLoad() {
+        val memSample = """
+            MemTotal:        8000000 kB
+            MemFree:          500000 kB
+            MemAvailable:    2000000 kB
+            Cached:          1500000 kB
+        """.trimIndent()
+        val parsedMem = TelemetryFormatters.parseProcMemInfo(memSample)
+        assertNotNull(parsedMem)
+        assertEquals(8000000L * 1024L, parsedMem!!.totalBytes)
+        assertEquals(2000000L * 1024L, parsedMem.availBytes)
+        assertEquals(500000L * 1024L, parsedMem.freeBytes)
+        assertEquals(1500000L * 1024L, parsedMem.cachedBytes)
+        assertNull(TelemetryFormatters.parseProcMemInfo(""))
+
+        val prevCpu = "cpu  100 10 40 850 0 0 0 0 0 0"
+        val curCpu = "cpu  140 10 60 890 0 0 0 0 0 0"
+        // Delta total = 100, busy = 40+20 = 60 -> 60%
+        assertEquals(60, TelemetryFormatters.parseProcStatCpu(prevCpu, curCpu))
+        assertNull(TelemetryFormatters.parseProcStatCpu(prevCpu, prevCpu))
+        assertNull(TelemetryFormatters.parseProcStatCpu(null, curCpu))
+
+        val (avgLoad, perCore) = TelemetryFormatters.computeClockLoad(
+            listOf(
+                1_000_000L to 2_000_000L, // 50%
+                2_500_000L to 2_500_000L, // 100%
+            ),
+        )
+        assertEquals(75, avgLoad)
+        assertEquals(listOf(50, 100), perCore)
+    }
+
+    @Test
+    fun notificationFeedMapperCategorizesAppsAndFiltersNoise() {
+        assertEquals(NotificationCategory.GMAIL, NotificationFeedMapper.categorize("com.google.android.gm"))
+        assertEquals(NotificationCategory.WHATSAPP, NotificationFeedMapper.categorize("com.whatsapp"))
+        assertEquals(NotificationCategory.WHATSAPP, NotificationFeedMapper.categorize("com.whatsapp.w4b"))
+        assertEquals(NotificationCategory.INSTAGRAM, NotificationFeedMapper.categorize("com.instagram.android"))
+        assertEquals(NotificationCategory.TELEGRAM, NotificationFeedMapper.categorize("org.telegram.messenger"))
+        assertEquals(NotificationCategory.OTHER, NotificationFeedMapper.categorize("com.example.bank"))
+
+        assertTrue(
+            NotificationFeedMapper.shouldIgnore(
+                packageName = "com.reet.reetu2",
+                selfPackageName = "com.reet.reetu2",
+                isOngoing = false,
+                isGroupSummary = false,
+                title = "Reetu listening",
+                preview = "Tap to talk",
+            ),
+        )
+        assertTrue(
+            NotificationFeedMapper.shouldIgnore(
+                packageName = "com.whatsapp",
+                selfPackageName = "com.reet.reetu2",
+                isOngoing = false,
+                isGroupSummary = true,
+                title = "WhatsApp",
+                preview = "3 messages",
+            ),
+        )
+        assertFalse(
+            NotificationFeedMapper.shouldIgnore(
+                packageName = "com.whatsapp",
+                selfPackageName = "com.reet.reetu2",
+                isOngoing = false,
+                isGroupSummary = false,
+                title = "Aarav",
+                preview = "Meeting at 4 PM today",
+            ),
+        )
+
+        val preview = NotificationFeedMapper.extractBestPreview(
+            text = "Fallback",
+            bigText = "Expanded message\nwith newline",
+            subText = null,
+            textLines = null,
+            messagingLine = "Aarav: See you at 4 PM",
+        )
+        assertEquals("Aarav: See you at 4 PM", preview)
+    }
+
+    @Test
+    fun gmailApiParserReadsMetadataWithoutExposingBodiesAndMergesLiveNotifications() {
+        assertEquals("reet@example.com", GmailApiParser.parseProfileEmail("""{"emailAddress":"reet@example.com"}"""))
+        assertEquals(12, GmailApiParser.parseLabelUnreadCount("""{"id":"INBOX","messagesUnread":12}"""))
+        assertEquals(listOf("m1", "m2"), GmailApiParser.parseMessageIds("""{"messages":[{"id":"m1"},{"id":"m2"}]}"""))
+
+        val msgJson = """
+            {
+              "id": "msg_101",
+              "threadId": "thr_202",
+              "internalDate": "1798389000000",
+              "labelIds": ["INBOX", "UNREAD"],
+              "payload": {
+                "headers": [
+                  {"name": "From", "value": "\"Aarav Patel\" <aarav@example.com>"},
+                  {"name": "Subject", "value": "Project Review Tonight"},
+                  {"name": "Date", "value": "Sun, 27 Dec 2026 16:00:00 +0530"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = GmailApiParser.parseMessageMetadata(msgJson)
+        assertNotNull(parsed)
+        assertEquals("Aarav Patel", parsed!!.sender)
+        assertEquals("Project Review Tonight", parsed.subject)
+        assertEquals("thr_202", parsed.threadId)
+        assertTrue(parsed.isUnread)
+        assertEquals(EmailItemSource.OAUTH_API, parsed.source)
+
+        val notifFeed = NotificationFeedState(
+            listenerConnected = true,
+            items = listOf(
+                LiveNotificationItem(
+                    key = "k1",
+                    packageName = "com.google.android.gm",
+                    category = NotificationCategory.GMAIL,
+                    appName = "Gmail",
+                    title = "Google Security",
+                    preview = "New sign-in detected",
+                    postTimeMs = 1798389900000L,
+                ),
+            ),
+        )
+        val mergedVisible = GmailApiParser.mergeEmails(listOf(parsed), notifFeed, showPreviews = true)
+        assertEquals(2, mergedVisible.size)
+        assertEquals("New sign-in detected", mergedVisible.first().subject)
+
+        val mergedHidden = GmailApiParser.mergeEmails(emptyList(), notifFeed, showPreviews = false)
+        assertEquals("New Gmail notification (hidden)", mergedHidden.first().subject)
+    }
+
+    @Test
+    fun jarvisCoreGeometryAndReactionModelGenerateValidRfParticlesAndStateDynamics() {
+        val geom = JarvisCoreGeometryFactory.shared
+        assertEquals(JarvisCoreGeometryFactory.FULL_PARTICLE_COUNT, geom.particleCount)
+        assertTrue(geom.particleCount >= 4000)
+        assertTrue(geom.linkEdgeCount > 100)
+        assertTrue(geom.orbitVertexCount > 100)
+        assertTrue(geom.shardVertexCount > 0)
+        assertTrue(geom.particleVertices.all { it.isFinite() })
+        assertTrue(geom.orbitVertices.all { it.isFinite() })
+
+        val model = CoreReactionModel()
+        val idle = model.step(0.016f, OrbState.IDLE, timeSec = 1f)
+        var thinking = idle
+        repeat(20) {
+            thinking = model.step(0.03f, OrbState.THINKING, timeSec = 1f + it * 0.03f)
+        }
+        assertTrue(thinking.patternFactor > 0.5f)
+        assertTrue(thinking.rotationSpeed > idle.rotationSpeed)
+
+        var listening = thinking
+        repeat(15) {
+            listening = model.step(0.03f, OrbState.LISTENING, micRms = 0.85f, timeSec = 2f + it * 0.03f)
+        }
+        assertTrue(listening.amplitude > 0.4f)
+        assertTrue(listening.glow > idle.glow)
+    }
+}

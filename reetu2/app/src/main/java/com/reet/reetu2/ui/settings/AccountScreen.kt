@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -44,11 +45,14 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.cloud.ProfileIdentity
+import com.reet.reetu2.email.GmailRepository
+import com.reet.reetu2.email.rememberGmailAuthConnector
 import com.reet.reetu2.ui.components.Avatar
 import com.reet.reetu2.ui.components.InlineBanner
 import com.reet.reetu2.ui.components.SectionHeader
@@ -90,6 +94,9 @@ fun AccountScreen(
     }
     LaunchedEffect(settings.userEmail) {
         if (emailDraft != settings.userEmail) emailDraft = settings.userEmail
+    }
+    LaunchedEffect(settings.gmailConnectedEmail) {
+        GmailRepository.loadInitialSession(context, settings.gmailConnectedEmail)
     }
 
     val googleConnected = settings.googleAccountId.isNotBlank()
@@ -286,6 +293,91 @@ fun AccountScreen(
                         style = type.meta,
                         color = ReetuColors.textMuted,
                     )
+                }
+            }
+        }
+
+        SectionHeader("Gmail integration (Google OAuth)")
+        val gmailState by GmailRepository.state.collectAsStateWithLifecycle()
+        val connectGmail = rememberGmailAuthConnector(
+            onPersistEmail = { email ->
+                viewModel.updateSettings { it.copy(gmailConnectedEmail = email) }
+            },
+            onResultMessage = { msg -> viewModel.notify(msg) },
+        )
+        SettingsGroup {
+            Column(
+                modifier = Modifier.padding(ReetuSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Connect Gmail via Google OAuth (read-only metadata: sender, subject, time, unread count). Passwords and full email bodies are never stored or exposed.",
+                    style = type.bodySmall,
+                    color = ReetuColors.textSecondary,
+                )
+                gmailState.statusError?.let { err ->
+                    InlineBanner(message = err, tone = StatusTone.WARNING)
+                }
+                if (gmailState.oauthConnected) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusPill(
+                            text = gmailState.accountEmail.ifBlank { "Gmail connected" },
+                            tone = StatusTone.SUCCESS,
+                            showDot = true,
+                        )
+                        gmailState.unreadCount?.let { count ->
+                            StatusPill(text = "$count unread", tone = StatusTone.ACCENT)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    GmailRepository.refreshEmails(context) { email ->
+                                        viewModel.updateSettings { it.copy(gmailConnectedEmail = email) }
+                                    }
+                                }
+                            },
+                            enabled = !gmailState.loading,
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ReetuColors.accent,
+                                contentColor = ReetuColors.accentInk,
+                            ),
+                        ) {
+                            Text(if (gmailState.loading) "Syncing…" else "Sync inbox", style = type.label, color = ReetuColors.accentInk)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    GmailRepository.disconnect(context) {
+                                        viewModel.updateSettings { it.copy(gmailConnectedEmail = "") }
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("Disconnect", style = type.label, color = ReetuColors.danger)
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = connectGmail,
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ReetuColors.accent,
+                            contentColor = ReetuColors.accentInk,
+                        ),
+                        modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                    ) {
+                        Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Connect Gmail (OAuth)", style = type.label, color = ReetuColors.accentInk)
+                    }
                 }
             }
         }

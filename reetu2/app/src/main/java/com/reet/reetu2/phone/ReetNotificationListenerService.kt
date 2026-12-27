@@ -7,14 +7,36 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
+import com.reet.reetu2.notifications.NotificationFeedBus
 
 /**
- * Enables sanctioned MediaSession discovery via Notification access.
- * Android only exposes active [MediaController]s to an enabled notification listener,
- * which lets Reetu control the real music app (play/pause/next/prev) and read now-playing.
+ * Enables sanctioned MediaSession discovery and real-time notification feed updates
+ * via Android Notification access (only when explicitly enabled by the user).
  */
-class ReetNotificationListenerService : NotificationListenerService()
+class ReetNotificationListenerService : NotificationListenerService() {
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        NotificationFeedBus.setListenerConnected(true)
+        runCatching { NotificationFeedBus.replaceAll(applicationContext, activeNotifications) }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        NotificationFeedBus.setListenerConnected(false)
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        super.onNotificationPosted(sbn)
+        NotificationFeedBus.upsert(applicationContext, sbn)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        NotificationFeedBus.remove(sbn)
+    }
+}
 
 object MediaSessionBridge {
     data class SessionInfo(

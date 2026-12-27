@@ -99,6 +99,8 @@ import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
+import com.reet.reetu2.core.DashboardOrientation
+import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.Message
 import com.reet.reetu2.core.Role as MessageRole
 import com.reet.reetu2.phone.PermissionHub
@@ -106,6 +108,7 @@ import com.reet.reetu2.phone.ReetFloatingPetService
 import com.reet.reetu2.phone.ReetForegroundBus
 import com.reet.reetu2.ui.components.ConfirmSheet
 import com.reet.reetu2.ui.components.MicButton
+import com.reet.reetu2.ui.dashboard.ReetJarvisDashboard
 import com.reet.reetu2.ui.permissions.PermissionPrefs
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
@@ -146,6 +149,10 @@ fun VoiceHudScreen(
     onOpenProviders: () -> Unit = {},
     onOpenActivityLog: () -> Unit = {},
     onOpenPrivacy: () -> Unit = {},
+    onOpenExplore: () -> Unit = {},
+    onOpenProjects: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
+    onOpenImageGen: () -> Unit = {},
     onOpenConversation: (Long) -> Unit = {},
     pendingJarvisIntro: Boolean = false,
     onJarvisIntroConsumed: () -> Unit = {},
@@ -750,6 +757,91 @@ fun VoiceHudScreen(
             .navigationBarsPadding(),
     ) {
         when {
+            settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ReetJarvisDashboard(
+                        settings = settings,
+                        orbState = orbState,
+                        rmsLevel = rmsLevel,
+                        actingStepTick = actingTick,
+                        modelLabel = modelLabel,
+                        conversationCount = chatState.conversations.size,
+                        visionStatus = visionState.status,
+                        visionSharingActive = visionState.isSharingActive,
+                        perms = permsSnapshot,
+                        isAgentBusy = isAgentBusy,
+                        caption = captionState,
+                        captionActive = captionActive,
+                        queuedVoice = queuedVoice,
+                        onPrimaryOrbOrMicTap = ::handlePrimaryOrbOrMicTap,
+                        onRunPrompt = ::dispatchCommand,
+                        onOpenChat = {
+                            onStopListeningOnly()
+                            onOpenChat()
+                        },
+                        onShowRecent = { showRecentSheet = true },
+                        onOpenSettings = {
+                            onStopListeningOnly()
+                            onOpenSettings()
+                        },
+                        onOpenProviders = onOpenProviders,
+                        onToggleVision = {
+                            when (visionState.status) {
+                                ScreenVisionStatus.CAPTURING -> ScreenVisionBus.requestPause(context)
+                                ScreenVisionStatus.PAUSED -> ScreenVisionBus.requestResume(context)
+                                ScreenVisionStatus.STOPPED, ScreenVisionStatus.ERROR -> ScreenVisionBus.requestStart(context)
+                                else -> Unit
+                            }
+                        },
+                        onStopVision = { ScreenVisionBus.requestStop(context) },
+                        onOpenPermissions = onOpenPermissions,
+                        onStopAgent = onStopAgentAll,
+                        onOpenMemory = {
+                            speech.stop()
+                            listening = false
+                            onOpenMemory()
+                        },
+                        onOpenExplore = {
+                            onStopListeningOnly()
+                            onOpenExplore()
+                        },
+                        onOpenProjects = {
+                            onStopListeningOnly()
+                            onOpenProjects()
+                        },
+                        onOpenLibrary = {
+                            onStopListeningOnly()
+                            onOpenLibrary()
+                        },
+                        onOpenImageGen = {
+                            onStopListeningOnly()
+                            onOpenImageGen()
+                        },
+                        onToggleFloatingOrb = ::toggleFloatingReet,
+                        onClearQueue = chatViewModel::clearQueuedVoiceCommands,
+                        onCycleOrientation = { next: DashboardOrientation ->
+                            scope.launch {
+                                app.settingsRepository.setDashboardOrientation(next)
+                            }
+                        },
+                        onPersistGmailEmail = { email ->
+                            app.settingsRepository.update { it.copy(gmailConnectedEmail = email) }
+                        },
+                        onRefreshPermissions = ::refreshPermissions,
+                        onToast = ::toast,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (showJarvisIntro) {
+                        JarvisTunnelIntro(
+                            modifier = Modifier.fillMaxSize(),
+                            onFinished = {
+                                showJarvisIntro = false
+                                onJarvisIntroConsumed()
+                            },
+                        )
+                    }
+                }
+            }
             settings.jarvisModeEnabled -> {
                 JarvisHud(
                     orbState = orbState,

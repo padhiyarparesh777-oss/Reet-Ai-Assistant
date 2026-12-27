@@ -19,6 +19,7 @@ internal data class CoreFrame(
     val glow: Float,
     val alertTint: Float = 0f,
     val scanPulse: Float = 0f,
+    val patternFactor: Float = 0f,
 )
 
 /**
@@ -38,6 +39,7 @@ internal class CoreReactionModel {
     private var glow = 0.42f + 0.50f * IDLE_ENERGY
     private var alertTint = 0f
     private var scanPulse = 0f
+    private var patternFactor = 0f
 
     fun step(
         dtRaw: Float,
@@ -63,6 +65,7 @@ internal class CoreReactionModel {
         var targetTreble = 0f
         var targetAlertTint = 0f
         var targetScanPulse = 0f
+        var targetPattern = 0f
         val baseEnergy: Float
         val baseSpeed: Float
         when (state) {
@@ -71,20 +74,25 @@ internal class CoreReactionModel {
                 baseSpeed = IDLE_SPEED
             }
             OrbState.THINKING -> {
-                baseEnergy = 0.52f
-                baseSpeed = 1.08f
+                targetMid = 0.28f + 0.22f * sin(timeSec * 3.1f)
+                targetTreble = 0.32f + 0.24f * sin(timeSec * 5.2f)
+                targetPattern = 1.0f
+                baseEnergy = 0.56f
+                baseSpeed = 1.15f
             }
             OrbState.ANALYZING_SCREEN -> {
                 val wave = 0.5f + 0.5f * sin(timeSec * 4.4f)
                 targetMid = 0.25f + 0.35f * wave
                 targetTreble = 0.30f + 0.40f * wave
                 targetScanPulse = 0.55f + 0.45f * wave
-                baseEnergy = 0.58f
-                baseSpeed = 0.90f
+                targetPattern = 0.85f
+                baseEnergy = 0.60f
+                baseSpeed = 0.96f
             }
             OrbState.ACTING -> {
-                baseEnergy = 0.64f
-                baseSpeed = 0.96f
+                targetPattern = 0.65f
+                baseEnergy = 0.66f
+                baseSpeed = 1.04f
             }
             OrbState.SUCCESS -> {
                 targetBass = 0.35f
@@ -137,6 +145,7 @@ internal class CoreReactionModel {
         treble = envelope(treble, targetTreble, dt, 0.050f, 0.18f)
         alertTint = envelope(alertTint, targetAlertTint, dt, 0.08f, 0.30f)
         scanPulse = envelope(scanPulse, targetScanPulse, dt, 0.10f, 0.28f)
+        patternFactor = envelope(patternFactor, targetPattern, dt, 0.14f, 0.32f)
 
         val energyTarget = (baseEnergy + 0.50f * amplitude + 0.16f * bass + 0.08f * mid)
             .coerceIn(0.18f, 1.35f)
@@ -161,6 +170,7 @@ internal class CoreReactionModel {
         treble = 0f
         alertTint = if (state == OrbState.ERROR) 1f else 0f
         scanPulse = if (state == OrbState.ANALYZING_SCREEN) 0.7f else 0f
+        patternFactor = if (state == OrbState.THINKING || state == OrbState.ANALYZING_SCREEN) 0.8f else 0f
         val baseEnergy = when (state) {
             OrbState.IDLE -> IDLE_ENERGY
             OrbState.THINKING -> 0.52f
@@ -197,6 +207,7 @@ internal class CoreReactionModel {
         glow = glow,
         alertTint = alertTint,
         scanPulse = scanPulse,
+        patternFactor = patternFactor,
     )
 
     private fun envelope(current: Float, target: Float, dt: Float, attackTau: Float, releaseTau: Float): Float {

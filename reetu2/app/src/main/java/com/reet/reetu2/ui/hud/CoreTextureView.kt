@@ -24,9 +24,11 @@ import android.view.View
  * Rendering pauses on [onPause], resumes on [onResume], and switches between
  * continuous ~60 FPS frames and on-demand static frames via [update].
  */
-internal class CoreTextureView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
+internal class CoreTextureView(
+    context: Context,
+    private val coreRenderer: CoreGlHostRenderer = CoreGlRenderer(),
+) : TextureView(context), TextureView.SurfaceTextureListener {
 
-    private val coreRenderer = CoreGlRenderer()
     private val lock = Object()
 
     var onFirstFrame: (() -> Unit)? = null

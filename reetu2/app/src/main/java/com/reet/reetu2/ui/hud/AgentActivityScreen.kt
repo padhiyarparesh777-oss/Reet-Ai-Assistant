@@ -108,13 +108,40 @@ fun AgentActivityScreen(
                 },
             )
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-                    .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(ReetuSpacing.md),
-            ) {
+            AgentActivityContent(
+                agentActive = agentActive,
+                activeModelLabel = activeModelLabel,
+                onStopAgent = onStopAgent,
+                onOpenPermissions = onOpenPermissions,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AgentActivityContent(
+    agentActive: Boolean,
+    activeModelLabel: String,
+    onStopAgent: () -> Unit,
+    onOpenPermissions: () -> Unit,
+    applyNavPadding: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val type = LocalReetuTypography.current
+    val visionState by ScreenVisionBus.state.collectAsStateWithLifecycle()
+    val entries by AgentActivityLog.entries.collectAsStateWithLifecycle()
+    val accessibilityOn = ReetAccessibilityService.isEnabled()
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .then(if (applyNavPadding) Modifier.navigationBarsPadding() else Modifier)
+            .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(ReetuSpacing.md),
+    ) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(ReetuRadius.md),
@@ -338,7 +365,18 @@ fun AgentActivityScreen(
                 }
 
                 item {
-                    SectionHeader("Agent Activity Timeline (${entries.size})")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SectionHeader("Agent Activity Timeline (${entries.size})")
+                        if (entries.isNotEmpty()) {
+                            TextButton(onClick = { AgentActivityLog.clear() }) {
+                                Text("Clear", style = type.label, color = ReetuColors.accent)
+                            }
+                        }
+                    }
                 }
 
                 if (entries.isEmpty()) {

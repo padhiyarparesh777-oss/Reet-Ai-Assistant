@@ -112,13 +112,16 @@ import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
+import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.GirlfriendPersonality
+import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.ImageProviderType
 import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.ReetAnimSpeed
 import com.reet.reetu2.core.ReetIdleAnim
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.SearchProviderType
+import com.reet.reetu2.notifications.NotificationFeedBus
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.ReetFloatingPetService
@@ -132,6 +135,7 @@ import com.reet.reetu2.ui.components.SettingsGroup
 import com.reet.reetu2.ui.components.StatusPill
 import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.components.TopBar
+import com.reet.reetu2.ui.hud.JarvisCompactCore
 import com.reet.reetu2.ui.hud.OrbState
 import com.reet.reetu2.ui.hud.ReetPose
 import com.reet.reetu2.ui.hud.ReetStickerCharacter
@@ -535,7 +539,13 @@ private fun SettingsRoot(
                             .widthIn(min = 118.dp, max = 166.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER) {
+                        if (settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD) {
+                            JarvisCompactCore(
+                                state = OrbState.IDLE,
+                                animations = settings.animations,
+                                modifier = Modifier.size(92.dp),
+                            )
+                        } else if (settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER) {
                             val previewSettings = settings.copy(
                                 thoughtBubbleSize = (settings.thoughtBubbleSize * 0.80f).coerceIn(0.68f, 1.15f),
                             )
@@ -579,7 +589,11 @@ private fun SettingsRoot(
                                 color = ReetuColors.textPrimary,
                             )
                             StatusPill(
-                                text = if (settings.cutePinkThemeEnabled) "Pink Cute" else "Obsidian",
+                                text = when {
+                                    settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD -> "REET AI OS"
+                                    settings.cutePinkThemeEnabled -> "Pink Cute"
+                                    else -> "Obsidian"
+                                },
                                 tone = StatusTone.ACCENT,
                             )
                         }
@@ -589,10 +603,12 @@ private fun SettingsRoot(
                             color = ReetuColors.textSecondary,
                         )
                         Text(
-                            text = if (settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER) {
-                                "Pose: ${previewPose.name.lowercase(Locale.ROOT).replace('_', ' ')} · ${settings.girlfriendPersonality.label}"
-                            } else {
-                                "Obsidian Gold 3D Particle Core"
+                            text = when {
+                                settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD ->
+                                    "JARVIS RF Particle Core · ${settings.dashboardOrientation.label}"
+                                settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER ->
+                                    "Pose: ${previewPose.name.lowercase(Locale.ROOT).replace('_', ' ')} · ${settings.girlfriendPersonality.label}"
+                                else -> "Obsidian Gold 3D Particle Core"
                             },
                             style = type.meta,
                             color = ReetuColors.accent,
@@ -642,6 +658,77 @@ private fun SettingsRoot(
                         icon = Icons.Outlined.AccountCircle,
                         showChevron = true,
                         onClick = { onPage(SettingsPage.ACCOUNT) },
+                    )
+                }
+
+                // REET AI Futuristic Dashboard & Telemetry Preferences
+                SectionHeader("REET AI Dashboard & HUD")
+                SettingsGroup {
+                    Column(
+                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Home HUD Mode", style = type.body, color = ReetuColors.textPrimary)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HudDashboardMode.entries.forEach { mode ->
+                                QuickChip(
+                                    label = mode.label,
+                                    selected = settings.hudDashboardMode == mode,
+                                    onClick = {
+                                        viewModel.updateSettings { it.copy(hudDashboardMode = mode) }
+                                    },
+                                )
+                            }
+                        }
+                        Text("Dashboard Orientation", style = type.bodySmall, color = ReetuColors.textSecondary)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DashboardOrientation.entries.forEach { orient ->
+                                QuickChip(
+                                    label = orient.label,
+                                    selected = settings.dashboardOrientation == orient,
+                                    onClick = {
+                                        viewModel.updateSettings { it.copy(dashboardOrientation = orient) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Live Notification Feed",
+                        subtitle = "Show real-time WhatsApp, Gmail, Instagram & Telegram alerts on the dashboard",
+                        checked = settings.notificationFeedEnabled,
+                        onCheckedChange = { enabled ->
+                            NotificationFeedBus.setFeedEnabled(enabled)
+                            viewModel.updateSettings { it.copy(notificationFeedEnabled = enabled) }
+                        },
+                        icon = Icons.Outlined.Notifications,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Show Notification Previews",
+                        subtitle = "Hide message snippets and email subjects on dashboard when off",
+                        checked = settings.notificationPreviewVisible,
+                        onCheckedChange = { visible ->
+                            viewModel.updateSettings { it.copy(notificationPreviewVisible = visible) }
+                        },
+                        icon = Icons.Outlined.Security,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Eco Telemetry Mode",
+                        subtitle = "Lower system telemetry refresh rate (3.5s) to conserve battery",
+                        checked = settings.ecoTelemetryMode,
+                        onCheckedChange = { eco ->
+                            viewModel.updateSettings { it.copy(ecoTelemetryMode = eco) }
+                        },
+                        icon = Icons.Outlined.Tune,
                     )
                 }
 
@@ -1037,6 +1124,14 @@ private fun SettingsRoot(
                         icon = Icons.Outlined.Notifications,
                         trailing = { PermissionStatusChip(granted = perms.notificationsGranted) },
                         onClick = onRequestNotificationPermission,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Notification Access (Listener)",
+                        subtitle = "Read live Gmail, WhatsApp, Instagram & Telegram alerts + media controls",
+                        icon = Icons.Outlined.Notifications,
+                        trailing = { PermissionStatusChip(granted = perms.notificationListenerGranted) },
+                        onClick = { runCatching { PermissionHub.openNotificationListenerSettings(context) } },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(

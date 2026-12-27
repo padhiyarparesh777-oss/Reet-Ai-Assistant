@@ -107,5 +107,6 @@ class SecretsStore(context: Context) {
         const val KEY_FIREBASE_ID_TOKEN = "firebase_id_token"
         const val KEY_FIREBASE_REFRESH_TOKEN = "firebase_refresh_token"
         const val KEY_FIREBASE_DB_SECRET = "firebase_db_secret"
+        const val KEY_GMAIL_ACCESS_TOKEN = "gmail_oauth_access_token"
     }
 }
