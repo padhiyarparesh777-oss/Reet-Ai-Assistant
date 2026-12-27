@@ -139,12 +139,17 @@ object GmailApiParser {
     }
 
     fun parseRfc2822Millis(raw: String): Long {
-        val clean = raw.trim()
+        val clean = raw.trim().replace(Regex("\\s*\\([^)]*\\)\\s*$"), "").trim()
         if (clean.isEmpty()) return 0L
         val formats = listOf(
             "EEE, dd MMM yyyy HH:mm:ss Z",
-            "dd MMM yyyy HH:mm:ss Z",
             "EEE, d MMM yyyy HH:mm:ss Z",
+            "dd MMM yyyy HH:mm:ss Z",
+            "d MMM yyyy HH:mm:ss Z",
+            "EEE, dd MMM yyyy HH:mm:ss z",
+            "EEE, d MMM yyyy HH:mm:ss z",
+            "dd MMM yyyy HH:mm:ss z",
+            "EEE, dd MMM yyyy HH:mm Z",
         )
         for (pattern in formats) {
             val parsed = runCatching {
@@ -564,9 +569,14 @@ object GmailRepository {
             }.getOrDefault(false)
             if (sent) return true
         }
+        val urlThreadId = if (item.source == EmailItemSource.IMAP_API) {
+            item.threadId.toULongOrNull()?.toString(16) ?: item.threadId
+        } else {
+            item.threadId
+        }
         val urls = buildList {
-            if (item.threadId.isNotBlank()) {
-                add("https://mail.google.com/mail/u/0/#inbox/${Uri.encode(item.threadId)}")
+            if (urlThreadId.isNotBlank()) {
+                add("https://mail.google.com/mail/u/0/#inbox/${Uri.encode(urlThreadId)}")
             }
             if (item.messageId.isNotBlank()) {
                 add("https://mail.google.com/mail/u/0/#search/${Uri.encode("rfc822msgid:${item.messageId}")}")

@@ -4,6 +4,8 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -29,7 +31,7 @@ object GmailImapClient {
     private const val TIMEOUT_MS = 15_000
     private const val MAX_RESULTS = 6
     private const val MAX_LITERAL_BYTES = 128 * 1024
-    private val LITERAL_RE = Regex("\\{(\\d+)\\}\\s*$")
+    private val LITERAL_RE = Regex("\\{(\\d+)\\+?\\}\\s*$")
 
     sealed class ImapFetchResult {
         data class Success(
@@ -75,7 +77,36 @@ object GmailImapClient {
         try {
             val ssl = openTlsSocket()
             socket = ssl
-            val session = ImapSession(ssl)
+            return fetchInboxMetadataFromStreams(
+                input = ssl.getInputStream(),
+                output = ssl.getOutputStream(),
+                email = cleanEmail,
+                appPassword = cleanPassword,
+            )
+        } catch (_: SocketTimeoutException) {
+            return ImapFetchResult.Failure("Gmail IMAP timed out. Check your internet connection and try again.")
+        } catch (_: IOException) {
+            return ImapFetchResult.Failure("Gmail IMAP connection failed. Check your internet connection and try again.")
+        } catch (_: Exception) {
+            return ImapFetchResult.Failure("Gmail IMAP connection failed. Please try again.")
+        } finally {
+            runCatching { socket?.close() }
+        }
+    }
+
+    internal fun fetchInboxMetadataFromStreams(
+        input: InputStream,
+        output: OutputStream,
+        email: String,
+        appPassword: String,
+        maxResults: Int = MAX_RESULTS,
+    ): ImapFetchResult {
+        val cleanEmail = email.trim()
+        val cleanPassword = normalizeAppPassword(appPassword)
+        validateCredentials(cleanEmail, cleanPassword)?.let { return ImapFetchResult.Failure(it) }
+
+        return try {
+            val session = ImapSession(input, output)
             val greeting = session.readLine()
             if (!greeting.startsWith("* OK", ignoreCase = true)) {
                 return ImapFetchResult.Failure("Gmail IMAP server rejected the connection.")
@@ -122,7 +153,7 @@ object GmailImapClient {
 
             val items = mutableListOf<GmailEmailItem>()
             if (exists > 0) {
-                val start = maxOf(1, exists - MAX_RESULTS + 1)
+                val start = maxOf(1, exists - maxResults + 1)
                 val fetch = runCommand(
                     session = session,
                     tag = nextTag(),
@@ -132,7 +163,7 @@ object GmailImapClient {
                     if (literal != null) {
                         val envelope = parseFetchEnvelope(line)
                         if (envelope != null) {
-                            val item = buildEmailItem(envelope, literal.toString(Charsets.ISO_8859_1))
+                            val item = buildEmailItem(envelope, literal.toString(Charsets.UTF_8))
                             if (item != null) items.add(item)
                         }
                     }
@@ -146,20 +177,18 @@ object GmailImapClient {
                 runCommand(session, nextTag(), "LOGOUT") { _, _ -> }
             }
 
-            val sorted = items.sortedByDescending { it.receivedAtMs }.take(MAX_RESULTS)
-            return ImapFetchResult.Success(
+            val sorted = items.sortedByDescending { it.receivedAtMs }.take(maxResults)
+            ImapFetchResult.Success(
                 email = cleanEmail,
                 unreadCount = unreadCount,
                 items = sorted,
             )
         } catch (_: SocketTimeoutException) {
-            return ImapFetchResult.Failure("Gmail IMAP timed out. Check your internet connection and try again.")
+            ImapFetchResult.Failure("Gmail IMAP timed out. Check your internet connection and try again.")
         } catch (_: IOException) {
-            return ImapFetchResult.Failure("Gmail IMAP connection failed. Check your internet connection and try again.")
+            ImapFetchResult.Failure("Gmail IMAP connection failed. Check your internet connection and try again.")
         } catch (_: Exception) {
-            return ImapFetchResult.Failure("Gmail IMAP connection failed. Please try again.")
-        } finally {
-            runCatching { socket?.close() }
+            ImapFetchResult.Failure("Gmail IMAP connection failed. Please try again.")
         }
     }
 
@@ -191,9 +220,8 @@ object GmailImapClient {
     private fun escapeImapString(value: String): String =
         value.replace("\\", "\\\\").replace("\"", "\\\"")
 
-    private class ImapSession(socket: Socket) {
-        private val input = BufferedInputStream(socket.getInputStream())
-        private val output = socket.getOutputStream()
+    private class ImapSession(rawInput: InputStream, private val output: OutputStream) {
+        private val input = BufferedInputStream(rawInput)
 
         fun send(line: String) {
             output.write((line + "\r\n").toByteArray(Charsets.UTF_8))
@@ -245,7 +273,24 @@ object GmailImapClient {
             if (literalMatch != null) {
                 val size = literalMatch.groupValues[1].toIntOrNull() ?: throw IOException("Invalid IMAP literal size")
                 val literal = session.readExact(size)
-                onLine(line, literal)
+                val tail = buildString {
+                    var last = session.readLine()
+                    append(last)
+                    var combined = "$line $last"
+                    var safety = 0
+                    while (!last.trimEnd().endsWith(")") &&
+                        combined.count { it == '(' } > combined.count { it == ')' } &&
+                        LITERAL_RE.find(last) == null &&
+                        safety < 4
+                    ) {
+                        last = session.readLine()
+                        append(' ').append(last)
+                        combined = "$line $this"
+                        safety++
+                    }
+                }
+                val fullLine = if (tail.isBlank()) line else "$line $tail"
+                onLine(fullLine, literal)
                 continue
             }
             if (line.startsWith("$tag ", ignoreCase = true)) {
@@ -267,7 +312,7 @@ object GmailImapClient {
         .find(line)?.groupValues?.get(1)?.toIntOrNull()
 
     fun parseStatusUnseen(line: String): Int? =
-        Regex("(?i)\\bSTATUS\\s+INBOX\\s+\\([^)]*\\bUNSEEN\\s+(\\d+)")
+        Regex("(?i)\\bSTATUS\\s+\"?INBOX\"?\\s+\\([^)]*\\bUNSEEN\\s+(\\d+)")
             .find(line)?.groupValues?.get(1)?.toIntOrNull()
 
     fun parseFetchEnvelope(line: String): FetchEnvelope? {

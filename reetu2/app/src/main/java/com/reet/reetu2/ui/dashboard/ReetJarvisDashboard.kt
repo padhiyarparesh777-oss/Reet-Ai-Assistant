@@ -145,6 +145,15 @@ fun ReetJarvisDashboard(
             onPersistEmail = onPersistGmailEmail,
         )
     }
+    LaunchedEffect(gmailState.oauthConnected, settings.ecoTelemetryMode, selectedTab) {
+        if (!gmailState.oauthConnected || settings.ecoTelemetryMode || selectedTab != JarvisNavTab.VOICE) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            kotlinx.coroutines.delay(120_000L)
+            GmailRepository.refreshEmails(onPersistEmail = onPersistGmailEmail)
+        }
+    }
     LaunchedEffect(settings.notificationFeedEnabled) {
         NotificationFeedBus.setFeedEnabled(settings.notificationFeedEnabled)
     }

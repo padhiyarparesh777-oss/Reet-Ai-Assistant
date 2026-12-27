@@ -21,6 +21,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 class JarvisDashboardAndTelemetryTests {
 
@@ -260,6 +262,9 @@ class JarvisDashboardAndTelemetryTests {
         // Only metadata/status responses are parsed; no body-related commands are used anywhere.
         assertEquals(123, GmailImapClient.parseExists("* 123 EXISTS"))
         assertEquals(7, GmailImapClient.parseStatusUnseen("* STATUS INBOX (UNSEEN 7)"))
+        assertEquals(14, GmailImapClient.parseStatusUnseen("* STATUS \"INBOX\" (UNSEEN 14)"))
+        assertTrue(GmailApiParser.parseRfc2822Millis("Sun, 27 Dec 2026 11:45:00 +0000 (UTC)") > 0L)
+        assertTrue(GmailApiParser.parseRfc2822Millis("27 Dec 2026 09:05:12 GMT") > 0L)
 
         val seenEnvelope = GmailImapClient.parseFetchEnvelope(
             "* 12 FETCH (UID 9001 X-GM-THRID 777888 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {245}",
@@ -292,6 +297,65 @@ class JarvisDashboardAndTelemetryTests {
         assertEquals(EmailItemSource.IMAP_API, item.source)
         assertTrue(item.isUnread)
         assertTrue(item.receivedAtMs > 0L)
+
+        // End-to-end stream trace: quoted STATUS "INBOX", FLAGS after {N} UTF-8 literal, and auth failure safety.
+        val hdrSeen = "From: =?UTF-8?B?QWFyYXY=?= <a@example.com>\r\n" +
+            "Subject: Café\r\n" +
+            "Date: Sun, 27 Dec 2026 11:45:00 +0000 (UTC)\r\n" +
+            "Message-ID: <id1@mail.gmail.com>\r\n\r\n"
+        val hdrSeenBytes = hdrSeen.toByteArray(Charsets.UTF_8).size
+        val hdrUnread = "From: Alerts <no-reply@example.com>\r\n" +
+            "Subject: Build OK\r\n" +
+            "Date: Sun, 27 Dec 2026 12:00:00 +0000\r\n\r\n"
+        val hdrUnreadBytes = hdrUnread.toByteArray(Charsets.UTF_8).size
+        val wireTrace = buildString {
+            append("* OK Gimap ready\r\n")
+            append("R1 OK authenticated\r\n")
+            append("* STATUS \"INBOX\" (UNSEEN 2)\r\n")
+            append("R2 OK Success\r\n")
+            append("* 5000 EXISTS\r\n")
+            append("R3 OK [READ-ONLY] EXAMINE completed\r\n")
+            append("* 4999 FETCH (UID 101 BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {$hdrSeenBytes}\r\n")
+            append(hdrSeen)
+            append(" X-GM-THRID 1812345678901234567 FLAGS (\\Seen))\r\n")
+            append("* 5000 FETCH (UID 102 X-GM-THRID 1812345678901234568 FLAGS () BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {$hdrUnreadBytes}\r\n")
+            append(hdrUnread)
+            append(")\r\n")
+            append("R4 OK Success\r\n")
+            append("* BYE LOGOUT received\r\n")
+            append("R5 OK 73 good day\r\n")
+        }
+        val outBuf = ByteArrayOutputStream()
+        val streamResult = GmailImapClient.fetchInboxMetadataFromStreams(
+            input = ByteArrayInputStream(wireTrace.toByteArray(Charsets.UTF_8)),
+            output = outBuf,
+            email = "reet@gmail.com",
+            appPassword = "abcd efgh ijkl mnop",
+        )
+        assertTrue(streamResult is GmailImapClient.ImapFetchResult.Success)
+        val okRes = streamResult as GmailImapClient.ImapFetchResult.Success
+        assertEquals(2, okRes.unreadCount)
+        assertEquals(2, okRes.items.size)
+        assertEquals("Alerts", okRes.items[0].sender)
+        assertTrue(okRes.items[0].isUnread)
+        assertEquals("Café", okRes.items[1].subject)
+        assertFalse(okRes.items[1].isUnread)
+
+        val sentCmds = outBuf.toString(Charsets.UTF_8)
+        assertTrue(sentCmds.contains("R3 EXAMINE INBOX"))
+        assertTrue(sentCmds.contains("R4 FETCH 4995:5000"))
+
+        val secretPw = "secretapppass123"
+        val badWire = "* OK Gimap ready\r\nR1 NO [AUTHENTICATIONFAILED] Invalid credentials\r\n"
+        val failResult = GmailImapClient.fetchInboxMetadataFromStreams(
+            input = ByteArrayInputStream(badWire.toByteArray(Charsets.UTF_8)),
+            output = ByteArrayOutputStream(),
+            email = "reet@gmail.com",
+            appPassword = secretPw,
+        )
+        assertTrue(failResult is GmailImapClient.ImapFetchResult.AuthFailure)
+        val failMsg = (failResult as GmailImapClient.ImapFetchResult.AuthFailure).message
+        assertFalse(failMsg.contains(secretPw))
     }
 
     @Test

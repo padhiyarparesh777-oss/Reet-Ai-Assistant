@@ -545,25 +545,25 @@ fun AccountScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
+                            onClick = { openCloudUrl("https://myaccount.google.com/signinoptions/twosv") },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("1. 2-Step Verification", style = type.label, color = ReetuColors.textPrimary)
+                        }
+                        OutlinedButton(
                             onClick = { openCloudUrl("https://myaccount.google.com/apppasswords") },
                             shape = RoundedCornerShape(ReetuRadius.sm),
                             border = BorderStroke(1.dp, ReetuColors.hairline),
                         ) {
-                            Text("Create App Password", style = type.label, color = ReetuColors.textPrimary)
-                        }
-                        OutlinedButton(
-                            onClick = { openCloudUrl("https://mail.google.com/mail/u/0/#settings/fwdandpop") },
-                            shape = RoundedCornerShape(ReetuRadius.sm),
-                            border = BorderStroke(1.dp, ReetuColors.hairline),
-                        ) {
-                            Text("Enable IMAP", style = type.label, color = ReetuColors.textPrimary)
+                            Text("2. Create App Password", style = type.label, color = ReetuColors.textPrimary)
                         }
                     }
                     Text(
-                        text = "Steps: 1) Turn on 2-Step Verification. 2) Tap Create App Password and generate a 16-character password. " +
-                            "3) Make sure IMAP is enabled in Gmail settings. 4) Paste it above (spaces allowed) and connect. " +
-                            "The App Password is encrypted on this device (Android Keystore) and removed by Disconnect. " +
-                            "No Google Cloud Console needed; Notification Access Gmail alerts also work without any Gmail login.",
+                        text = "Steps: 1) Turn ON 2-Step Verification (otherwise Google hides App Passwords). " +
+                            "2) Tap Create App Password, name it 'Reet AI', and copy the 16-letter code. " +
+                            "3) Paste your Gmail + code above (spaces allowed) and connect. " +
+                            "Encrypted on this device with Android Keystore and removed on Disconnect — zero Google Cloud Console setup needed.",
                         style = type.meta,
                         color = ReetuColors.textMuted,
                     )
