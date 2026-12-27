@@ -223,10 +223,24 @@ class JarvisDashboardAndTelemetryTests {
         val mergedHidden = GmailApiParser.mergeEmails(emptyList(), notifFeed, showPreviews = false)
         assertEquals("New Gmail notification (hidden)", mergedHidden.first().subject)
 
-        // Gmail OAuth is gated on a valid Web Client ID baked at build time.
+        // Web Client ID validation & in-app override resolution.
         assertFalse(GmailRepository.isOAuthConfigured(""))
         assertFalse(GmailRepository.isOAuthConfigured("not-a-client-id"))
         assertTrue(GmailRepository.isOAuthConfigured("1234567890-abc.apps.googleusercontent.com"))
+        assertEquals(
+            "123-custom.apps.googleusercontent.com",
+            GmailRepository.effectiveGoogleWebClientId("", " 123-custom.apps.googleusercontent.com "),
+        )
+        assertEquals(
+            "456-build.apps.googleusercontent.com",
+            GmailRepository.effectiveGoogleWebClientId("456-build.apps.googleusercontent.com", "invalid"),
+        )
+        assertEquals("", GmailRepository.effectiveGoogleWebClientId("", ""))
+        assertEquals(
+            "DA:39:A3:EE:5E:6B:4B:0D:32:55:BF:EF:95:60:18:90:AF:D8:07:09",
+            GmailRepository.formatCertSha1(ByteArray(0)),
+        )
+        assertTrue(GmailRepository.state.value.statusError == null)
     }
 
     @Test

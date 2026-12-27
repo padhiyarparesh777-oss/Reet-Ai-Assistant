@@ -488,14 +488,6 @@ fun EmailsAndNotificationsPanel(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        } else if (!gmailState.oauthConfigured) {
-            Text(
-                text = "Gmail OAuth not configured — using Notification Access.",
-                color = ReetuColors.hudAmber,
-                fontSize = 9.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
         gmailState.statusError?.let { err ->
             Text(

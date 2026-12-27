@@ -1,6 +1,8 @@
 package com.reet.reetu2.ui.settings
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
@@ -82,12 +84,26 @@ fun AccountScreen(
     val settings = state.settings
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-    val googleConfig = remember { ProfileIdentity.googleSignInConfig(BuildConfig.GOOGLE_WEB_CLIENT_ID) }
+    val effectiveWebClientId = GmailRepository.effectiveGoogleWebClientId(
+        BuildConfig.GOOGLE_WEB_CLIENT_ID,
+        settings.customGoogleWebClientId,
+    )
+    val googleConfig = remember(effectiveWebClientId) {
+        ProfileIdentity.googleSignInConfig(effectiveWebClientId)
+    }
+    val signingSha1 = remember(context) { GmailRepository.apkSigningSha1(context) }
 
     var busy by remember { mutableStateOf(false) }
     var googleError by remember { mutableStateOf<String?>(null) }
+    var webClientIdDraft by remember { mutableStateOf(settings.customGoogleWebClientId) }
     var nameDraft by remember { mutableStateOf(settings.userName) }
     var emailDraft by remember { mutableStateOf(settings.userEmail) }
+
+    LaunchedEffect(settings.customGoogleWebClientId) {
+        if (webClientIdDraft != settings.customGoogleWebClientId) {
+            webClientIdDraft = settings.customGoogleWebClientId
+        }
+    }
 
     LaunchedEffect(settings.userName) {
         if (nameDraft != settings.userName) nameDraft = settings.userName
@@ -267,6 +283,19 @@ fun AccountScreen(
                                 color = ReetuColors.accentInk,
                             )
                         }
+                        if (settings.customGoogleWebClientId.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.updateSettings { it.copy(customGoogleWebClientId = "") }
+                                    webClientIdDraft = ""
+                                    viewModel.notify("Custom Web Client ID cleared.")
+                                },
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                border = BorderStroke(1.dp, ReetuColors.hairline),
+                            ) {
+                                Text("Clear custom Web Client ID", style = type.label, color = ReetuColors.textSecondary)
+                            }
+                        }
                     }
                 }
             }
@@ -277,19 +306,50 @@ fun AccountScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Google Sign-In is not configured in this build",
+                        text = "Configure Google Sign-In (optional)",
                         style = type.body.copy(fontWeight = FontWeight.SemiBold),
                         color = ReetuColors.textPrimary,
                     )
                     Text(
-                        text = "Real Google Sign-In needs an OAuth Web Client ID. Add REET_GOOGLE_WEB_CLIENT_ID as a GitHub Actions secret " +
-                            "(Google Cloud → Credentials → OAuth client ID → Web application), create an Android OAuth client for " +
-                            "package com.reet.reetu2 with this APK's signing SHA-1, then rebuild.",
+                        text = "Credential Manager sign-in uses an OAuth Web Client ID (*.apps.googleusercontent.com). " +
+                            "Paste one below to enable Google Sign-In in this build, or set REET_GOOGLE_WEB_CLIENT_ID in CI.",
                         style = type.bodySmall,
                         color = ReetuColors.textSecondary,
                     )
+                    OutlinedTextField(
+                        value = webClientIdDraft,
+                        onValueChange = { webClientIdDraft = it },
+                        label = { Text("Google Web Client ID") },
+                        placeholder = { Text("1234567890-abc.apps.googleusercontent.com") },
+                        singleLine = true,
+                        textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = reetuTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            val trimmed = webClientIdDraft.trim()
+                            if (trimmed.isEmpty() || ProfileIdentity.googleSignInConfig(trimmed).ready) {
+                                viewModel.updateSettings { it.copy(customGoogleWebClientId = trimmed) }
+                                viewModel.notify(
+                                    if (trimmed.isEmpty()) "Google Web Client ID cleared."
+                                    else "Google Web Client ID saved.",
+                                )
+                            } else {
+                                viewModel.notify("Enter a valid *.apps.googleusercontent.com Web Client ID.")
+                            }
+                        },
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ReetuColors.accent,
+                            contentColor = ReetuColors.accentInk,
+                        ),
+                    ) {
+                        Text("Save Web Client ID", style = type.label, color = ReetuColors.accentInk)
+                    }
                     Text(
-                        text = "Until then you can save a local profile below. It is clearly marked local and never pretends to be Google.",
+                        text = "You can also save a local profile below, or connect Gmail directly below using Play Services Android OAuth.",
                         style = type.meta,
                         color = ReetuColors.textMuted,
                     )
@@ -311,15 +371,12 @@ fun AccountScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Connect Gmail via Google OAuth (metadata-only: sender, subject, time, unread count). " +
+                    text = "Connect Gmail via Google Play Services Android OAuth (metadata-only: sender, subject, time, unread count). " +
                         "Passwords and email bodies are never requested, stored or exposed. " +
                         "The access token stays in memory only and clears when the app closes.",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                 )
-                if (!gmailState.oauthConfigured) {
-                    InlineBanner(message = GmailRepository.NOT_CONFIGURED_MESSAGE, tone = StatusTone.WARNING)
-                }
                 gmailState.statusError?.let { err ->
                     InlineBanner(message = err, tone = StatusTone.WARNING)
                 }
@@ -382,10 +439,42 @@ fun AccountScreen(
                         Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (gmailState.oauthConfigured) "Connect Gmail (metadata only)" else "Gmail OAuth not configured",
+                            "Connect Gmail (metadata only)",
                             style = type.label,
                             color = ReetuColors.accentInk,
                         )
+                    }
+                    Text(
+                        text = "Android OAuth package: ${context.packageName}\n" +
+                            "APK signing SHA-1: ${signingSha1.ifBlank { "Unavailable" }}",
+                        style = type.meta,
+                        color = ReetuColors.textMuted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (signingSha1.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    context.getSystemService(ClipboardManager::class.java)
+                                        ?.setPrimaryClip(ClipData.newPlainText("APK SHA-1", signingSha1))
+                                    viewModel.notify("APK signing SHA-1 copied.")
+                                },
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                border = BorderStroke(1.dp, ReetuColors.hairline),
+                            ) {
+                                Text("Copy SHA-1", style = type.label, color = ReetuColors.textPrimary)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("Package", context.packageName))
+                                viewModel.notify("Package name copied.")
+                            },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("Copy Package", style = type.label, color = ReetuColors.textPrimary)
+                        }
                     }
                 }
             }

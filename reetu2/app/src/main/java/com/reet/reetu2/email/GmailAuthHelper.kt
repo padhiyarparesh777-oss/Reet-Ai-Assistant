@@ -64,61 +64,57 @@ fun rememberGmailAuthConnector(
 
     return remember(client, context) {
         {
-            if (!GmailRepository.isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID)) {
-                GmailRepository.reportNotConfigured()
-                onResultMessage(GmailRepository.NOT_CONFIGURED_MESSAGE)
+            GmailRepository.apkSigningSha1(context)
+            val activity = context.findActivityOrNull()
+            if (activity == null) {
+                val msg = "Gmail OAuth must be started from an active screen."
+                GmailRepository.reportAuthError(msg)
+                onResultMessage(msg)
             } else {
-                val activity = context.findActivityOrNull()
-                if (activity == null) {
-                    val msg = "Gmail OAuth must be started from an active screen."
-                    GmailRepository.reportAuthError(msg)
-                    onResultMessage(msg)
-                } else {
-                    val request = AuthorizationRequest.builder()
-                        .setRequestedScopes(
-                            listOf(
-                                Scope(GmailRepository.GMAIL_METADATA_SCOPE),
-                                Scope(GmailRepository.USERINFO_EMAIL_SCOPE),
-                            ),
-                        )
-                        .build()
-                    client.authorize(request)
-                        .addOnSuccessListener { authResult ->
-                            if (authResult.hasResolution()) {
-                                val pi = authResult.pendingIntent
-                                if (pi != null) {
-                                    runCatching {
-                                        resolutionLauncher.launch(IntentSenderRequest.Builder(pi).build())
-                                    }.onFailure { err ->
-                                        val msg = formatAuthException(err)
-                                        GmailRepository.reportAuthError(msg)
-                                        onResultMessage(msg)
-                                    }
-                                } else {
-                                    val msg = "Google OAuth consent intent unavailable."
+                val request = AuthorizationRequest.builder()
+                    .setRequestedScopes(
+                        listOf(
+                            Scope(GmailRepository.GMAIL_METADATA_SCOPE),
+                            Scope(GmailRepository.USERINFO_EMAIL_SCOPE),
+                        ),
+                    )
+                    .build()
+                client.authorize(request)
+                    .addOnSuccessListener { authResult ->
+                        if (authResult.hasResolution()) {
+                            val pi = authResult.pendingIntent
+                            if (pi != null) {
+                                runCatching {
+                                    resolutionLauncher.launch(IntentSenderRequest.Builder(pi).build())
+                                }.onFailure { err ->
+                                    val msg = formatAuthException(err)
                                     GmailRepository.reportAuthError(msg)
                                     onResultMessage(msg)
                                 }
                             } else {
-                                val token = authResult.accessToken
-                                if (!token.isNullOrBlank()) {
-                                    scope.launch {
-                                        GmailRepository.onAccessTokenGranted(token, onPersistEmail)
-                                        onResultMessage("Gmail connected.")
-                                    }
-                                } else {
-                                    val msg = "No Gmail access token returned."
-                                    GmailRepository.reportAuthError(msg)
-                                    onResultMessage(msg)
+                                val msg = "Google OAuth consent intent unavailable."
+                                GmailRepository.reportAuthError(msg)
+                                onResultMessage(msg)
+                            }
+                        } else {
+                            val token = authResult.accessToken
+                            if (!token.isNullOrBlank()) {
+                                scope.launch {
+                                    GmailRepository.onAccessTokenGranted(token, onPersistEmail)
+                                    onResultMessage("Gmail connected.")
                                 }
+                            } else {
+                                val msg = "No Gmail access token returned."
+                                GmailRepository.reportAuthError(msg)
+                                onResultMessage(msg)
                             }
                         }
-                        .addOnFailureListener { err ->
-                            val msg = formatAuthException(err)
-                            GmailRepository.reportAuthError(msg)
-                            onResultMessage(msg)
-                        }
-                }
+                    }
+                    .addOnFailureListener { err ->
+                        val msg = formatAuthException(err)
+                        GmailRepository.reportAuthError(msg)
+                        onResultMessage(msg)
+                    }
             }
         }
     }
@@ -128,9 +124,7 @@ private fun formatAuthException(t: Throwable): String {
     val api = t as? ApiException
     return when (api?.statusCode) {
         CommonStatusCodes.DEVELOPER_ERROR ->
-            "Google OAuth client is not configured for com.reet.reetu2 + this APK signing SHA-1. " +
-                "Register the Android OAuth client and enable the Gmail API in Google Cloud Console. " +
-                "Meanwhile enable Notification Access for Gmail alerts."
+            GmailRepository.developerErrorMessage()
         CommonStatusCodes.SIGN_IN_REQUIRED ->
             "Please add or select a Google account on this device to authorize Gmail."
         CommonStatusCodes.NETWORK_ERROR ->

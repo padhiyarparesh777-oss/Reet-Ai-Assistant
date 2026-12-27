@@ -405,6 +405,7 @@ data class AppSettings(
     val notificationPreviewVisible: Boolean = true,
     val ecoTelemetryMode: Boolean = false,
     val gmailConnectedEmail: String = "",
+    val customGoogleWebClientId: String = "",
 )
 
 // ---------------------------------------------------------------------------

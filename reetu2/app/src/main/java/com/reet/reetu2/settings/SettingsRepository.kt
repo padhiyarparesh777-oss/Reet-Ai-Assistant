@@ -254,6 +254,7 @@ class SettingsRepository(context: Context) {
         notificationPreviewVisible = this[Keys.NOTIFICATION_PREVIEW_VISIBLE] ?: true,
         ecoTelemetryMode = this[Keys.ECO_TELEMETRY_MODE] ?: false,
         gmailConnectedEmail = this[Keys.GMAIL_CONNECTED_EMAIL].orEmpty(),
+        customGoogleWebClientId = this[Keys.CUSTOM_GOOGLE_WEB_CLIENT_ID].orEmpty(),
     )
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
@@ -357,6 +358,7 @@ class SettingsRepository(context: Context) {
         this[Keys.NOTIFICATION_PREVIEW_VISIBLE] = settings.notificationPreviewVisible
         this[Keys.ECO_TELEMETRY_MODE] = settings.ecoTelemetryMode
         this[Keys.GMAIL_CONNECTED_EMAIL] = settings.gmailConnectedEmail
+        this[Keys.CUSTOM_GOOGLE_WEB_CLIENT_ID] = settings.customGoogleWebClientId
     }
 
     private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
@@ -462,5 +464,6 @@ class SettingsRepository(context: Context) {
         val NOTIFICATION_PREVIEW_VISIBLE = booleanPreferencesKey("notification_preview_visible")
         val ECO_TELEMETRY_MODE = booleanPreferencesKey("eco_telemetry_mode")
         val GMAIL_CONNECTED_EMAIL = stringPreferencesKey("gmail_connected_email")
+        val CUSTOM_GOOGLE_WEB_CLIENT_ID = stringPreferencesKey("custom_google_web_client_id")
     }
 }

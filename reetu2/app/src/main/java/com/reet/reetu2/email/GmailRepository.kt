@@ -223,6 +223,53 @@ object GmailRepository {
     )
     val state: StateFlow<GmailPanelState> = _state.asStateFlow()
 
+    @Volatile
+    private var runtimePackageName: String = "com.reet.reetu2"
+
+    @Volatile
+    private var runtimeSigningSha1: String = ""
+
+    fun formatCertSha1(certBytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(certBytes)
+        return digest.joinToString(":") { b -> "%02X".format(b.toInt() and 0xFF) }
+    }
+
+    fun apkSigningSha1(context: android.content.Context): String {
+        runtimePackageName = context.packageName.ifBlank { "com.reet.reetu2" }
+        val sha1 = runCatching {
+            val flags = android.content.pm.PackageManager.PackageInfoFlags.of(
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
+            )
+            val info = context.packageManager.getPackageInfo(context.packageName, flags)
+            val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
+                ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
+            signer?.toByteArray()?.let(::formatCertSha1).orEmpty()
+        }.getOrDefault("")
+        if (sha1.isNotBlank()) {
+            runtimeSigningSha1 = sha1
+        }
+        return runtimeSigningSha1
+    }
+
+    fun developerErrorMessage(context: android.content.Context? = null): String {
+        if (context != null) {
+            apkSigningSha1(context)
+        }
+        val shaPart = runtimeSigningSha1.takeIf { it.isNotBlank() }?.let { " with SHA-1 $it" }
+            ?: " + this APK signing SHA-1"
+        return "Google Play Services rejected Gmail OAuth (DEVELOPER_ERROR). " +
+            "Register an Android OAuth 2.0 client in Google Cloud Console for $runtimePackageName$shaPart " +
+            "and enable the Gmail API (copy both in Settings -> Account). Meanwhile use Notification Access."
+    }
+
+    fun effectiveGoogleWebClientId(buildConfigId: String, customId: String): String {
+        val custom = customId.trim()
+        if (isOAuthConfigured(custom)) return custom
+        val build = buildConfigId.trim()
+        if (isOAuthConfigured(build)) return build
+        return ""
+    }
+
     /** Restores only the saved email label; the OAuth token is never restored from disk. */
     fun loadInitialSession(savedEmail: String) {
         val connected = accessToken.isNotBlank()
