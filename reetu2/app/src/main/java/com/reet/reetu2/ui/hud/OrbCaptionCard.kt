@@ -39,6 +39,7 @@ fun OrbCaptionCard(
     caption: OrbCaptionState,
     active: Boolean,
     modifier: Modifier = Modifier,
+    darkJarvisStyle: Boolean = false,
 ) {
     val idleHideMs = OrbCaptionPolicy.IDLE_HIDE_MS
     var visible by remember { mutableStateOf(false) }
@@ -87,17 +88,19 @@ fun OrbCaptionCard(
     if (!visible || caption.isEmpty) return
 
     val shape = RoundedCornerShape(18.dp)
-    val cardBg = ReetuColors.surface1.copy(alpha = 0.94f)
-    val borderColor = if (ReetuColors.isPinkTheme) {
-        ReetuColors.hairline
-    } else {
-        ReetuColors.energyGold.copy(alpha = 0.34f)
+    val cardBg = if (darkJarvisStyle) Color(0xE6061524) else ReetuColors.surface1.copy(alpha = 0.94f)
+    val borderColor = when {
+        darkJarvisStyle -> Color(0x9938BDF8)
+        ReetuColors.isPinkTheme -> ReetuColors.hairline
+        else -> ReetuColors.energyGold.copy(alpha = 0.34f)
     }
-    val utteranceColor = if (ReetuColors.isPinkTheme) {
-        ReetuColors.accent
-    } else {
-        ReetuColors.energyGold
+    val utteranceColor = when {
+        darkJarvisStyle -> Color(0xFFFFD54A)
+        ReetuColors.isPinkTheme -> ReetuColors.accent
+        else -> ReetuColors.energyGold
     }
+    val replyColor = if (darkJarvisStyle) Color(0xFFE6F5FF) else ReetuColors.textPrimary
+    val statusColor = if (darkJarvisStyle) Color(0xFF9CC3DC) else ReetuColors.textSecondary
     Column(
         modifier = modifier
             .widthIn(max = 460.dp)
@@ -121,7 +124,7 @@ fun OrbCaptionCard(
         if (caption.reply.isNotBlank()) {
             Text(
                 text = caption.reply,
-                color = ReetuColors.textPrimary,
+                color = replyColor,
                 fontSize = 15.sp,
                 lineHeight = 20.sp,
                 maxLines = 5,
@@ -131,7 +134,7 @@ fun OrbCaptionCard(
         if (caption.status.isNotBlank()) {
             Text(
                 text = caption.status,
-                color = ReetuColors.textSecondary,
+                color = statusColor,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
                 maxLines = 1,

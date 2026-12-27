@@ -24,6 +24,10 @@ enum class ToolPermission {
     DEVICE_ADMIN,
     CAMERA,
     CONTACTS,
+    CONTACTS_WRITE,
+    CALENDAR,
+    CALENDAR_WRITE,
+    NOTIFICATION_LISTENER,
     CALL_PHONE,
     NOTIFICATIONS,
 }
@@ -299,10 +303,27 @@ object ToolCatalog {
         ToolSpec(
             name = "media_control",
             title = "Media playback",
-            description = "Control active media playback.",
+            description = "Control the active music/media app via MediaSession (play, pause, next, previous, stop).",
             argsSchema = "{\"command\": \"play|pause|next|previous|stop\"}",
             argKeys = listOf("command"),
             riskTier = RiskTier.T1_AUTO_SAFE,
+        ),
+        ToolSpec(
+            name = "play_music",
+            title = "Play music",
+            description = "Search local audio and play in the phone's music app, or resume the active song. Falls back to YouTube search.",
+            argsSchema = "{\"query\": \"song or artist\", \"app\": \"optional music app\"}",
+            argKeys = listOf("query", "app"),
+            riskTier = RiskTier.T1_AUTO_SAFE,
+        ),
+        ToolSpec(
+            name = "now_playing",
+            title = "Now playing",
+            description = "Read the current music/media session title, artist, app and play state.",
+            argsSchema = "{}",
+            argKeys = emptyList(),
+            riskTier = RiskTier.T0_AUTO,
+            requiredPermission = ToolPermission.NOTIFICATION_LISTENER,
         ),
         ToolSpec(
             name = "open_settings",
@@ -332,10 +353,19 @@ object ToolCatalog {
         ToolSpec(
             name = "create_calendar_event",
             title = "Calendar event",
-            description = "Open Calendar insert screen prefilled with event details.",
-            argsSchema = "{\"title\": \"Meeting\", \"hour\": \"15\", \"minute\": \"0\", \"days_from_today\": \"0\", \"description\": \"\"}",
-            argKeys = listOf("title", "hour", "minute", "days_from_today", "description"),
+            description = "Save an event directly into the primary calendar when Calendar permission is granted; otherwise open prefilled Calendar insert screen.",
+            argsSchema = "{\"title\": \"Meeting\", \"hour\": \"15\", \"minute\": \"0\", \"days_from_today\": \"0\", \"duration_minutes\": \"60\", \"description\": \"\"}",
+            argKeys = listOf("title", "hour", "minute", "days_from_today", "duration_minutes", "description"),
+            riskTier = RiskTier.T1_AUTO_SAFE,
+        ),
+        ToolSpec(
+            name = "query_calendar",
+            title = "Read calendar",
+            description = "List upcoming calendar events for the next N days, optionally filtered by keyword.",
+            argsSchema = "{\"days\": \"7\", \"query\": \"optional keyword\"}",
+            argKeys = listOf("days", "query"),
             riskTier = RiskTier.T0_AUTO,
+            requiredPermission = ToolPermission.CALENDAR,
         ),
         ToolSpec(
             name = "set_reminder",
@@ -381,11 +411,28 @@ object ToolCatalog {
         ToolSpec(
             name = "find_contact",
             title = "Find contact",
-            description = "Look up phone numbers matching a contact name.",
+            description = "Look up phone numbers and email addresses matching a contact name.",
             argsSchema = "{\"name\": \"Rahul\"}",
             argKeys = listOf("name"),
             riskTier = RiskTier.T0_AUTO,
             requiredPermission = ToolPermission.CONTACTS,
+        ),
+        ToolSpec(
+            name = "add_contact",
+            title = "Save contact",
+            description = "Save a new contact with name, phone and/or email (requires user confirmation).",
+            argsSchema = "{\"name\": \"Rahul\", \"phone\": \"9876543210\", \"email\": \"rahul@example.com\"}",
+            argKeys = listOf("name", "phone", "email"),
+            riskTier = RiskTier.T2_CONFIRM,
+            requiredPermission = ToolPermission.CONTACTS_WRITE,
+        ),
+        ToolSpec(
+            name = "compose_email",
+            title = "Compose email",
+            description = "Open the email app composer prefilled with recipient, subject and body (user taps Send).",
+            argsSchema = "{\"to\": \"name@example.com\", \"name\": \"optional contact\", \"subject\": \"Subject\", \"body\": \"Message\"}",
+            argKeys = listOf("to", "name", "subject", "body"),
+            riskTier = RiskTier.T0_AUTO,
         ),
         ToolSpec(
             name = "read_clipboard",
@@ -417,6 +464,14 @@ object ToolCatalog {
             description = "Open a web URL or Google search in browser.",
             argsSchema = "{\"url\": \"https://...\", \"query\": \"optional search\"}",
             argKeys = listOf("url", "query"),
+            riskTier = RiskTier.T0_AUTO,
+        ),
+        ToolSpec(
+            name = "find_files",
+            title = "Find files",
+            description = "Search device files (downloads, media, documents) by name and type.",
+            argsSchema = "{\"query\": \"report\", \"type\": \"any|image|audio|video|document\"}",
+            argKeys = listOf("query", "type"),
             riskTier = RiskTier.T0_AUTO,
         ),
         ToolSpec(
@@ -573,6 +628,10 @@ object ToolCatalog {
                 "dnd", "dndaccess" -> granted.add(ToolPermission.DND_ACCESS)
                 "camera" -> granted.add(ToolPermission.CAMERA)
                 "contacts" -> granted.add(ToolPermission.CONTACTS)
+                "contactswrite" -> granted.add(ToolPermission.CONTACTS_WRITE)
+                "calendar" -> granted.add(ToolPermission.CALENDAR)
+                "calendarwrite" -> granted.add(ToolPermission.CALENDAR_WRITE)
+                "notificationlistener", "mediasession" -> granted.add(ToolPermission.NOTIFICATION_LISTENER)
                 "callphone", "phone" -> granted.add(ToolPermission.CALL_PHONE)
                 "notifications" -> granted.add(ToolPermission.NOTIFICATIONS)
             }

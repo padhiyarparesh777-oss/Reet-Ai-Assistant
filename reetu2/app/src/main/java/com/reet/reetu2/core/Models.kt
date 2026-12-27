@@ -385,6 +385,8 @@ data class AppSettings(
     val showOnLockScreen: Boolean = false,
     val vibrateOnTap: Boolean = true,
     val soundEffectsEnabled: Boolean = false,
+    // Jarvis Mode: cinematic sci-fi HUD, yellow orb, Jarvis wake/identity, auto-agent routing
+    val jarvisModeEnabled: Boolean = false,
 )
 
 // ---------------------------------------------------------------------------

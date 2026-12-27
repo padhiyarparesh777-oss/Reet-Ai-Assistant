@@ -201,6 +201,50 @@ class PhoneActionProtocolTests {
     }
 
     @Test
+    fun newPhoneIntegrationsMatchDirectCommandsAndValidateArgs() {
+        assertEquals("play_music", PhoneActionProtocol.matchDirectCommand("Play Kesariya on music")?.tool)
+        assertEquals("Kesariya", PhoneActionProtocol.matchDirectCommand("Play Kesariya on music")?.args?.get("query"))
+        assertEquals("now_playing", PhoneActionProtocol.matchDirectCommand("now playing")?.tool)
+        assertEquals("query_calendar", PhoneActionProtocol.matchDirectCommand("aaj ka schedule")?.tool)
+        assertEquals("1", PhoneActionProtocol.matchDirectCommand("aaj ka schedule")?.args?.get("days"))
+        assertEquals("query_calendar", PhoneActionProtocol.matchDirectCommand("calendar dikhao")?.tool)
+        assertEquals("7", PhoneActionProtocol.matchDirectCommand("calendar dikhao")?.args?.get("days"))
+        assertEquals("files", PhoneActionProtocol.matchDirectCommand("files kholo")?.args?.get("app"))
+        assertEquals("calendar", PhoneActionProtocol.matchDirectCommand("calendar kholo")?.args?.get("app"))
+        assertEquals("find_files", PhoneActionProtocol.matchDirectCommand("find file report")?.tool)
+        assertEquals("report", PhoneActionProtocol.matchDirectCommand("find file report")?.args?.get("query"))
+
+        val emailCall = PhoneActionProtocol.matchDirectCommand("email to rahul@example.com about leave")
+        assertEquals("compose_email", emailCall?.tool)
+        assertEquals("rahul@example.com", emailCall?.args?.get("to"))
+        assertEquals("leave", emailCall?.args?.get("subject"))
+
+        val contactCall = PhoneActionProtocol.matchDirectCommand("Rahul ko email karo about meeting")
+        assertEquals("compose_email", contactCall?.tool)
+        assertEquals("Rahul", contactCall?.args?.get("name"))
+        assertEquals("meeting", contactCall?.args?.get("subject"))
+
+        val saveContact = PhoneActionProtocol.matchDirectCommand("save contact Priya 9876543210")
+        assertEquals("add_contact", saveContact?.tool)
+        assertEquals("Priya", saveContact?.args?.get("name"))
+        assertEquals("9876543210", saveContact?.args?.get("phone"))
+
+        // Validation guarantees required args and rejects insecure/incomplete payloads.
+        val validContact = PhoneActionProtocol.validateAndSanitizeCall(
+            com.reet.reetu2.ai.PhoneActionCall("add_contact", mapOf("name" to "Priya", "phone" to "9876543210")),
+        )
+        assertEquals(true, validContact is com.reet.reetu2.ai.CallValidationResult.Valid)
+        val invalidContact = PhoneActionProtocol.validateAndSanitizeCall(
+            com.reet.reetu2.ai.PhoneActionCall("add_contact", mapOf("name" to "Priya")),
+        )
+        assertEquals(true, invalidContact is com.reet.reetu2.ai.CallValidationResult.Invalid)
+        val invalidEmail = PhoneActionProtocol.validateAndSanitizeCall(
+            com.reet.reetu2.ai.PhoneActionCall("compose_email", emptyMap()),
+        )
+        assertEquals(true, invalidEmail is com.reet.reetu2.ai.CallValidationResult.Invalid)
+    }
+
+    @Test
     fun timeNumberDurationAndTagParsingWork() {
         assertEquals(7 to 30, PhoneActionProtocol.parseAlarmTime("saade 7"))
         assertEquals(7 to 45, PhoneActionProtocol.parseAlarmTime("paune 8"))

@@ -147,6 +147,8 @@ fun VoiceHudScreen(
     onOpenActivityLog: () -> Unit = {},
     onOpenPrivacy: () -> Unit = {},
     onOpenConversation: (Long) -> Unit = {},
+    pendingJarvisIntro: Boolean = false,
+    onJarvisIntroConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -191,6 +193,16 @@ fun VoiceHudScreen(
 
     var localHandledAutoListenSeq by remember { mutableIntStateOf(handledAutoListenSeq) }
     var handledStopBusSeq by remember { mutableIntStateOf(stopBusSeq) }
+    var showJarvisIntro by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(settings.jarvisModeEnabled, pendingJarvisIntro) {
+        if (!settings.jarvisModeEnabled) {
+            showJarvisIntro = false
+        } else if (pendingJarvisIntro) {
+            // Play the cinematic tunnel intro once per real Jarvis Mode activation.
+            showJarvisIntro = true
+        }
+    }
 
     val latestSettings by rememberUpdatedState(settings)
     val latestChatState by rememberUpdatedState(chatState)
@@ -737,7 +749,75 @@ fun VoiceHudScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        if (settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER) {
+        when {
+            settings.jarvisModeEnabled -> {
+                JarvisHud(
+                    orbState = orbState,
+                    rmsLevel = rmsLevel,
+                    actingStepTick = actingTick,
+                    modelLabel = modelLabel,
+                    conversationCount = chatState.conversations.size,
+                    visionStatus = visionState.status,
+                    visionSharingActive = visionState.isSharingActive,
+                    autoReady = autoReady,
+                    isAgentBusy = isAgentBusy,
+                    caption = captionState,
+                    captionActive = captionActive,
+                    queuedVoice = queuedVoice,
+                    showIntro = showJarvisIntro,
+                    onIntroFinished = {
+                        showJarvisIntro = false
+                        onJarvisIntroConsumed()
+                    },
+                    onPrimaryOrbTap = ::handlePrimaryOrbOrMicTap,
+                    onOpenChat = {
+                        onStopListeningOnly()
+                        onOpenChat()
+                    },
+                    onShowRecent = { showRecentSheet = true },
+                    onOpenActivityLog = {
+                        onStopListeningOnly()
+                        onOpenActivityLog()
+                    },
+                    onOpenSettings = {
+                        onStopListeningOnly()
+                        onOpenSettings()
+                    },
+                    onOpenProviders = onOpenProviders,
+                    onToggleVision = {
+                        when (visionState.status) {
+                            ScreenVisionStatus.CAPTURING -> ScreenVisionBus.requestPause(context)
+                            ScreenVisionStatus.PAUSED -> ScreenVisionBus.requestResume(context)
+                            ScreenVisionStatus.STOPPED, ScreenVisionStatus.ERROR -> ScreenVisionBus.requestStart(context)
+                            else -> Unit
+                        }
+                    },
+                    onStopVision = { ScreenVisionBus.requestStop(context) },
+                    onOpenPermissions = onOpenPermissions,
+                    onStopAgent = onStopAgentAll,
+                    onOpenMemory = {
+                        speech.stop()
+                        listening = false
+                        onOpenMemory()
+                    },
+                    onOpenPrivacy = {
+                        speech.stop()
+                        listening = false
+                        onOpenPrivacy()
+                    },
+                    onClearQueue = chatViewModel::clearQueuedVoiceCommands,
+                    onExitJarvis = {
+                        onStopListeningOnly()
+                        scope.launch {
+                            app.settingsRepository.setJarvisModeEnabled(false)
+                            chatViewModel.refreshFromSettings()
+                            toast("Jarvis Mode off. Reetu wapas aa gayi.")
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER -> {
             val stickerSize = minOf(maxWidth * 0.62f, maxHeight * 0.34f).coerceIn(150.dp, 260.dp)
             val hourOfDay = remember(idleClock.bubbleStep, orbState) {
                 Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -951,7 +1031,7 @@ fun VoiceHudScreen(
                     },
                 )
             }
-        } else {
+        } else -> {
             val coreSize = minOf(maxWidth - 40.dp, maxHeight * 0.56f)
                 .coerceAtLeast(140.dp)
                 .coerceAtMost(480.dp)

@@ -212,15 +212,21 @@ object ActionStepParser {
         "set_brightness" -> "Brightness"
         "set_dnd" -> "Do Not Disturb"
         "media_control" -> "Media control"
+        "play_music" -> "Play music"
+        "now_playing" -> "Now playing"
         "open_settings" -> "Open settings"
         "set_alarm" -> "Set alarm"
         "set_timer" -> "Set timer"
         "create_calendar_event" -> "Calendar event"
+        "query_calendar" -> "Read calendar"
         "dial_number" -> "Open dialer"
         "call_number" -> "Call"
         "open_whatsapp" -> "WhatsApp"
         "compose_sms" -> "Compose SMS"
+        "compose_email" -> "Compose email"
         "find_contact" -> "Find contact"
+        "add_contact" -> "Save contact"
+        "find_files" -> "Find files"
         "device_status", "get_battery" -> "Device status"
         "read_clipboard" -> "Read clipboard"
         "open_url" -> "Open link"
@@ -244,7 +250,9 @@ object ActionStepParser {
             "type_text" -> args["text"].orEmpty()
             "open_settings" -> args["panel"].orEmpty()
             "toggle_flashlight", "set_dnd" -> if (args["enabled"] == "true") "On" else "Off"
-            "play_youtube", "play_spotify" -> args["query"] ?: args["song"].orEmpty()
+            "play_youtube", "play_spotify", "play_music" -> args["query"] ?: args["song"].orEmpty()
+            "compose_email" -> args["to"] ?: args["name"] ?: args["subject"].orEmpty()
+            "add_contact" -> args["name"].orEmpty()
             else -> args.values.firstOrNull().orEmpty()
         }
     }

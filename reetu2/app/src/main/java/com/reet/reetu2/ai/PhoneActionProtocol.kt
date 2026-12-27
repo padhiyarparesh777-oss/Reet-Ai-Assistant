@@ -447,6 +447,19 @@ object PhoneActionProtocol {
                     return CallValidationResult.Invalid("open_url requires 'url' or 'query'.")
                 }
             }
+            "add_contact" -> {
+                val name = sanitized["name"].orEmpty().trim()
+                val phone = sanitized["phone"].orEmpty().trim()
+                val email = sanitized["email"].orEmpty().trim()
+                if (name.isBlank()) return CallValidationResult.Invalid("add_contact requires 'name'.")
+                if (phone.isBlank() && email.isBlank()) {
+                    return CallValidationResult.Invalid("add_contact requires 'phone' or 'email'.")
+                }
+            }
+            "compose_email" -> {
+                val hasTarget = listOf("to", "name", "subject", "body").any { !sanitized[it].isNullOrBlank() }
+                if (!hasTarget) return CallValidationResult.Invalid("compose_email requires a recipient or message.")
+            }
             "wait" -> {
                 val ms = sanitized["ms"]?.toLongOrNull() ?: 700L
                 sanitized["ms"] = ms.coerceIn(100L, 5000L).toString()
@@ -1235,6 +1248,97 @@ object PhoneActionProtocol {
         }
         if (norm in setOf("play music", "resume music", "gaana chalao", "resume song", "resume karo")) {
             return PhoneActionCall("media_control", mapOf("command" to "play"))
+        }
+        if (norm in setOf(
+                "now playing", "kya chal raha hai", "kya gaana chal raha hai", "kaunsa gaana chal raha hai",
+                "kaun sa gaana chal raha hai", "which song is playing", "current song", "abhi kya gaana chal raha hai",
+            )
+        ) {
+            return PhoneActionCall("now_playing")
+        }
+        if (norm in setOf("music app kholo", "open music app", "music kholo", "gaana app kholo", "music app open karo")) {
+            return PhoneActionCall("open_app", mapOf("app" to "music"))
+        }
+        if (norm in setOf("files kholo", "file manager kholo", "open files", "my files kholo", "files open karo")) {
+            return PhoneActionCall("open_app", mapOf("app" to "files"))
+        }
+        val musicOnAppMatch = Regex(
+            """^(?:play|chalao|chala|bajao)\s+(.+?)\s+(?:on|in|pe|par|me|mein)\s+(?:music|music app|local music|phone music)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+            ?: Regex(
+                """^(?:local music|phone music|music app)\s+(?:me|mein|pe|par|on)?\s*(.+?)\s*(?:play|chalao|chala|bajao)(?:\s+karo)?$""",
+                RegexOption.IGNORE_CASE,
+            ).find(rawNoWake)
+        if (musicOnAppMatch != null) {
+            val query = musicOnAppMatch.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return PhoneActionCall("play_music", mapOf("query" to query))
+            }
+        }
+        when (norm) {
+            "aaj ka schedule", "aaj ke events", "aaj ka calendar", "today schedule", "today's schedule",
+            "today events",
+            -> return PhoneActionCall("query_calendar", mapOf("days" to "1"))
+            "calendar dikhao", "calendar events dikhao", "upcoming events", "upcoming schedule", "calendar events",
+            -> return PhoneActionCall("query_calendar", mapOf("days" to "7"))
+            "calendar kholo", "calendar open karo", "calendar open" ->
+                return PhoneActionCall("open_app", mapOf("app" to "calendar"))
+        }
+        val emailAddressMatch = Regex(
+            """^(?:send\s+)?(?:email|mail)\s+(?:to\s+)?([^\s@]+@[^\s@]+\.[a-zA-Z]{2,})(?:\s+(?:about|subject|regarding|ke\s+bare\s+me|ke\s+baare\s+me)\s+(.+))?$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+        if (emailAddressMatch != null) {
+            val to = emailAddressMatch.groupValues[1].trim()
+            val topic = emailAddressMatch.groupValues[2].trim()
+            val args = buildMap {
+                put("to", to)
+                if (topic.isNotBlank()) {
+                    put("subject", topic)
+                    put("body", topic)
+                }
+            }
+            return PhoneActionCall("compose_email", args)
+        }
+        val emailContactMatch = Regex(
+            """^(.+?)\s+(?:ko|se)\s+(?:email|mail)\s+(?:karo|kar\s+do|bhejo|likho)(?:\s+(?:about|subject)\s+(.+))?$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+        if (emailContactMatch != null) {
+            val target = emailContactMatch.groupValues[1].trim()
+            val topic = emailContactMatch.groupValues[2].trim()
+            val args = buildMap {
+                if (target.contains('@')) put("to", target) else put("name", target)
+                if (topic.isNotBlank()) {
+                    put("subject", topic)
+                    put("body", topic)
+                }
+            }
+            return PhoneActionCall("compose_email", args)
+        }
+        val saveContactMatch = Regex(
+            """^(?:(?:save|add)\s+contact|contact\s+(?:save|add)\s+karo)\s+(.+?)\s+((?:\+?\d[\d\s-]{5,}\d))$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+        if (saveContactMatch != null) {
+            val name = saveContactMatch.groupValues[1].trim()
+            val phone = saveContactMatch.groupValues[2].trim()
+            if (name.isNotBlank() && phone.isNotBlank()) {
+                return PhoneActionCall("add_contact", mapOf("name" to name, "phone" to phone))
+            }
+        }
+        val findFileMatch = Regex(
+            """^(?:find|search|dhundo|dhoondo)\s+(?:file|files)\s+(.+)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(rawNoWake)
+            ?: Regex(
+                """^(.+?)\s+(?:file|files)\s+(?:dhundo|dhoondo|find\s+karo|search\s+karo)$""",
+                RegexOption.IGNORE_CASE,
+            ).find(rawNoWake)
+        if (findFileMatch != null) {
+            val query = findFileMatch.groupValues[1].trim()
+            if (query.isNotBlank()) return PhoneActionCall("find_files", mapOf("query" to query))
         }
 
         // 12. Settings panels (check BEFORE quick_toggle so "wifi settings kholo" opens settings, not quick toggle!).

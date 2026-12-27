@@ -14,6 +14,7 @@ import com.reet.reetu2.ai.ChatEngine
 import com.reet.reetu2.ai.ChatTurn
 import com.reet.reetu2.ai.ConfirmIntent
 import com.reet.reetu2.ai.GateDecision
+import com.reet.reetu2.ai.JarvisModePolicy
 import com.reet.reetu2.ai.MemoryEngine
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.ai.PendingConfirmation
@@ -110,6 +111,7 @@ data class ChatUiState(
     val messageActionSteps: Map<Long, List<ActionStep>> = emptyMap(),
     val pendingConfirmation: PendingConfirmation? = null,
     val reetuStyle: ReetuStyle = ReetuStyle.WARM,
+    val jarvisModeEnabled: Boolean = false,
     val lastProviderLabel: String = "",
     val voiceMuted: Boolean = false,
     val analyzingScreen: Boolean = false,
@@ -207,11 +209,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     speechLanguage = settings.speechLanguage,
                     userName = settings.userName,
                     reetuStyle = settings.reetuStyle,
+                    jarvisModeEnabled = settings.jarvisModeEnabled,
                 )
             }
             refreshConversations()
             refreshModels()
             surfaceMissedRemindersIfAny()
+        }
+        viewModelScope.launch {
+            // Keep Jarvis Mode / style / model selection instantly in sync with Settings & voice commands.
+            app.settingsRepository.settings.collect { latest ->
+                settings = latest
+                _state.update { current ->
+                    current.copy(
+                        jarvisModeEnabled = latest.jarvisModeEnabled,
+                        reetuStyle = latest.reetuStyle,
+                        userName = latest.userName,
+                        speechLanguage = latest.speechLanguage,
+                        activeModelKey = latest.activeModelKey,
+                        webSearchOn = latest.webSearchEnabled,
+                    )
+                }
+            }
         }
         viewModelScope.launch {
             ReminderScheduler.missedAlerts.collect {
@@ -343,6 +362,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     speechLanguage = settings.speechLanguage,
                     userName = settings.userName,
                     reetuStyle = settings.reetuStyle,
+                    jarvisModeEnabled = settings.jarvisModeEnabled,
                 )
             }
             refreshModels()
@@ -757,6 +777,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun sendVoiceCommand(transcript: String, interrupt: Boolean = true) {
         val clean = transcript.trim()
         if (clean.isEmpty()) return
+        JarvisModePolicy.parseCommand(clean)?.let { action ->
+            handleJarvisModeVoiceToggle(action)
+            return
+        }
         val snapshot = _state.value
         val turnBusy = isRequestActive() || snapshot.isStreaming
         val activityActive = turnBusy || snapshot.speaking || snapshot.speechPending
@@ -783,6 +807,48 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             VoiceCommandDisposition.SEND_NOW -> {
                 // Voice turns prioritize the latest user instruction and must not overwrite an unsent Chat draft.
                 sendInternal(speakOverride = true, voiceText = clean, interrupt = interrupt)
+            }
+        }
+    }
+
+    /** Persists a Jarvis Mode transition and returns the confirmation spoken/shown to the user. */
+    private suspend fun applyJarvisModeToggle(enabled: Boolean): String {
+        app.settingsRepository.setJarvisModeEnabled(enabled)
+        settings = app.settingsRepository.current()
+        val reply = JarvisModePolicy.confirmationFor(
+            if (enabled) JarvisModePolicy.Action.ENABLE else JarvisModePolicy.Action.DISABLE,
+        )
+        _state.update {
+            it.copy(
+                jarvisModeEnabled = enabled,
+                banner = null,
+            )
+        }
+        return reply
+    }
+
+    /** Voice toggle applies immediately, even mid-task, so the Jarvis HUD/intro can react at once. */
+    private fun handleJarvisModeVoiceToggle(action: JarvisModePolicy.Action) {
+        val enabled = action == JarvisModePolicy.Action.ENABLE
+        viewModelScope.launch {
+            val reply = applyJarvisModeToggle(enabled)
+            if (!isRequestActive() && !_state.value.isStreaming) {
+                val conversationId = ensureActiveConversation(reply, settings)
+                appendAssistantOutcomeMessage(
+                    conversationId = conversationId,
+                    content = reply,
+                    modelLabel = phoneModelLabel(settings),
+                    isError = false,
+                    steps = emptyList(),
+                    speakTextIfEnabled = reply,
+                    currentSettings = settings,
+                    speakOverride = true,
+                )
+            } else {
+                publishCaptionReply(reply, streaming = false)
+                if (shouldSpeakOutput(settings, true)) {
+                    speakText(reply, settings)
+                }
             }
         }
     }
@@ -961,6 +1027,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // 3. Deterministic fast-path (works offline even if every AI provider fails).
+            // Jarvis Mode on/off is always available, even when Phone Control is switched off.
+            if (attachments.isEmpty()) {
+                JarvisModePolicy.parseCommand(text)?.let { action ->
+                    val reply = applyJarvisModeToggle(action == JarvisModePolicy.Action.ENABLE)
+                    appendAssistantOutcomeMessage(
+                        conversationId = conversationId,
+                        content = reply,
+                        modelLabel = phoneModelLabel(settings),
+                        isError = false,
+                        steps = emptyList(),
+                        speakTextIfEnabled = reply,
+                        currentSettings = settings,
+                        speakOverride = speakOverride,
+                    )
+                    return@launchRequest
+                }
+            }
             val directAction = if (
                 settings.phoneControlEnabled &&
                 attachments.isEmpty()
@@ -1380,6 +1463,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "DndAccess=${if (perms.dndAccessGranted) "ON" else "OFF"}, " +
                     "Camera=${if (perms.cameraGranted) "ON" else "OFF"}, " +
                     "Contacts=${if (perms.contactsGranted) "ON" else "OFF"}, " +
+                    "ContactsWrite=${if (perms.contactsWriteGranted) "ON" else "OFF"}, " +
+                    "Calendar=${if (perms.calendarGranted) "ON" else "OFF"}, " +
+                    "CalendarWrite=${if (perms.calendarWriteGranted) "ON" else "OFF"}, " +
+                    "NotificationListener=${if (perms.notificationListenerGranted) "ON" else "OFF"}, " +
                     "CallPhone=${if (perms.callPhoneGranted) "ON" else "OFF"}, " +
                     "Notifications=${if (perms.notificationsGranted) "ON" else "OFF"}"
             val lastUserPrompt = history.lastOrNull { it.role == Role.USER }?.content.orEmpty()
@@ -1618,7 +1705,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun phoneModelLabel(currentSettings: AppSettings): String =
-        if (currentSettings.reetuStyle == ReetuStyle.JARVIS) "Reetu · Jarvis" else "Reetu · Phone Control"
+        when {
+            currentSettings.jarvisModeEnabled -> "Jarvis · Auto Agent"
+            currentSettings.reetuStyle == ReetuStyle.JARVIS -> "Jarvis · Phone Control"
+            else -> "Reetu · Phone Control"
+        }
 
     private fun toToolPermissions(perms: PermissionSnapshot): Set<ToolPermission> = buildSet {
         add(ToolPermission.NONE)
@@ -1628,6 +1719,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (perms.deviceAdminOn) add(ToolPermission.DEVICE_ADMIN)
         if (perms.cameraGranted) add(ToolPermission.CAMERA)
         if (perms.contactsGranted) add(ToolPermission.CONTACTS)
+        if (perms.contactsWriteGranted) add(ToolPermission.CONTACTS_WRITE)
+        if (perms.calendarGranted) add(ToolPermission.CALENDAR)
+        if (perms.calendarWriteGranted) add(ToolPermission.CALENDAR_WRITE)
+        if (perms.notificationListenerGranted) add(ToolPermission.NOTIFICATION_LISTENER)
         if (perms.callPhoneGranted) add(ToolPermission.CALL_PHONE)
         if (perms.notificationsGranted) add(ToolPermission.NOTIFICATIONS)
     }

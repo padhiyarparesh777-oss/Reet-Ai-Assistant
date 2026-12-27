@@ -23,6 +23,12 @@ object ModelCatalog {
     const val DEFAULT_FREELLMAPI_PROVIDER_ID = "freellmapi"
     const val DEFAULT_FREELLMAPI_MODEL_ID = "auto"
     const val DEFAULT_FREELLMAPI_MODEL_KEY = "$DEFAULT_FREELLMAPI_PROVIDER_ID::$DEFAULT_FREELLMAPI_MODEL_ID"
+
+    /** True for `auto`, `auto:fast`, `auto:smart` and the other FreeLLMAPI auto strategies. */
+    fun isAutoModelId(modelId: String): Boolean {
+        val clean = modelId.trim().lowercase()
+        return clean == "auto" || clean.startsWith("auto:")
+    }
     const val FREELLMAPI_LOCAL_BASE_URL = "http://127.0.0.1:3001/v1"
 
     data class Entry(

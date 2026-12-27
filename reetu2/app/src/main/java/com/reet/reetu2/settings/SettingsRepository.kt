@@ -74,6 +74,11 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    /** Atomically persists Jarvis Mode so the HUD and background service pick it up immediately. */
+    suspend fun setJarvisModeEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.JARVIS_MODE_ENABLED] = enabled }
+    }
+
     /** Atomically persists the floating-orb toggle without rewriting unrelated settings. */
     suspend fun setFloatingPetEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
@@ -230,6 +235,7 @@ class SettingsRepository(context: Context) {
         showOnLockScreen = this[Keys.SHOW_ON_LOCK_SCREEN] ?: false,
         vibrateOnTap = this[Keys.VIBRATE_ON_TAP] ?: true,
         soundEffectsEnabled = this[Keys.SOUND_EFFECTS_ENABLED] ?: false,
+        jarvisModeEnabled = this[Keys.JARVIS_MODE_ENABLED] ?: false,
     )
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
@@ -326,6 +332,7 @@ class SettingsRepository(context: Context) {
         this[Keys.SHOW_ON_LOCK_SCREEN] = settings.showOnLockScreen
         this[Keys.VIBRATE_ON_TAP] = settings.vibrateOnTap
         this[Keys.SOUND_EFFECTS_ENABLED] = settings.soundEffectsEnabled
+        this[Keys.JARVIS_MODE_ENABLED] = settings.jarvisModeEnabled
     }
 
     private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
@@ -424,5 +431,6 @@ class SettingsRepository(context: Context) {
         val SHOW_ON_LOCK_SCREEN = booleanPreferencesKey("show_on_lock_screen")
         val VIBRATE_ON_TAP = booleanPreferencesKey("vibrate_on_tap")
         val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
+        val JARVIS_MODE_ENABLED = booleanPreferencesKey("jarvis_mode_enabled")
     }
 }

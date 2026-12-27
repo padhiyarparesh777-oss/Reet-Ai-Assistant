@@ -87,7 +87,7 @@ object WakeWordMatcher {
     private const val DEFAULT_WAKE_WORD = "Reet"
     private const val SEPARATORS = ",.;:!?…-–—।॥\"'“”‘’"
     private val GREETING_PREFIXES = listOf("hey", "ok", "hi", "hello", "सुनो", "अरे")
-    private val STANDARD_WAKE_VARIANTS = listOf("reet", "reetu", "रीत", "रीतु", "रीतू")
+    private val STANDARD_WAKE_VARIANTS = listOf("reet", "reetu", "रीत", "रीतु", "रीतू", "jarvis", "जार्विस")
 
     fun extractCommandAfterWakeWord(transcript: String, customWakeWord: String): WakeResult {
         val raw = transcript.trim()

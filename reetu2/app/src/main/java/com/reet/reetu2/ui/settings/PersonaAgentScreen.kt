@@ -110,6 +110,16 @@ fun PersonaAgentScreen(
                     .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.md),
                 verticalArrangement = Arrangement.spacedBy(ReetuSpacing.sm),
             ) {
+                SectionHeader("Jarvis Mode")
+                SettingsGroup {
+                    SettingToggleRow(
+                        title = "Jarvis Mode",
+                        subtitle = "Jarvis identity, cinematic tunnel intro, sky-blue/black room, enlarged yellow orb & auto model switching. Voice: \"Jarvis mode on\".",
+                        checked = settings.jarvisModeEnabled,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(jarvisModeEnabled = enabled) } },
+                    )
+                }
+
                 SectionHeader("Assistant persona")
                 SettingsGroup {
                     ReetuStyle.entries.forEachIndexed { idx, style ->

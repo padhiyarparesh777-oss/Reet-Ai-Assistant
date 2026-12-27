@@ -645,6 +645,20 @@ private fun SettingsRoot(
                     )
                 }
 
+                // Jarvis Mode (voice toggle: "Jarvis mode on" / "Jarvis mode off")
+                SectionHeader("Jarvis Mode")
+                SettingsGroup {
+                    SettingToggleRow(
+                        title = "Jarvis Mode",
+                        subtitle = "Sci-fi tunnel intro, sky-blue + black room, enlarged yellow orb and auto-switching Jarvis agent. Bolo: \"Jarvis mode on\".",
+                        checked = settings.jarvisModeEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateSettings { it.copy(jarvisModeEnabled = enabled) }
+                        },
+                        icon = Icons.Outlined.AutoAwesome,
+                    )
+                }
+
                 // 1) Appearance & Character
                 SectionHeader("Appearance & Character")
                 SettingsGroup {

@@ -226,6 +226,17 @@ private fun ReetuAppShell(
         return
     }
 
+    var pendingJarvisIntro by rememberSaveable { mutableStateOf(false) }
+    var jarvisModeWasEnabled by rememberSaveable { mutableStateOf(settings.jarvisModeEnabled) }
+    LaunchedEffect(settings.jarvisModeEnabled) {
+        if (!jarvisModeWasEnabled && settings.jarvisModeEnabled) {
+            pendingJarvisIntro = true
+        } else if (!settings.jarvisModeEnabled) {
+            pendingJarvisIntro = false
+        }
+        jarvisModeWasEnabled = settings.jarvisModeEnabled
+    }
+
     val chatViewModel: ChatViewModel = viewModel()
     val libraryViewModel: LibraryViewModel = viewModel()
     val exploreViewModel: ExploreViewModel = viewModel()
@@ -533,6 +544,8 @@ private fun ReetuAppShell(
                             chatViewModel.openConversation(conversationId)
                             navigate(Screen.CHAT)
                         },
+                        pendingJarvisIntro = pendingJarvisIntro,
+                        onJarvisIntroConsumed = { pendingJarvisIntro = false },
                     )
                 } else {
                     AnimatedContent(

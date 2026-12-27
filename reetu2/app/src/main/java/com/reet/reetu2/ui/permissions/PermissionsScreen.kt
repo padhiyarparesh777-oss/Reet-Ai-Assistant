@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.BatteryFull
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -254,6 +255,9 @@ fun PermissionsScreen(
         val missing = buildList {
             if (!perms.cameraGranted) add(Manifest.permission.CAMERA)
             if (!perms.contactsGranted) add(Manifest.permission.READ_CONTACTS)
+            if (!perms.contactsWriteGranted) add(Manifest.permission.WRITE_CONTACTS)
+            if (!perms.calendarGranted) add(Manifest.permission.READ_CALENDAR)
+            if (!perms.calendarWriteGranted) add(Manifest.permission.WRITE_CALENDAR)
             if (!perms.callPhoneGranted) add(Manifest.permission.CALL_PHONE)
             if (!perms.bluetoothGranted) add(Manifest.permission.BLUETOOTH_CONNECT)
             if (!perms.locationGranted) {
@@ -649,12 +653,47 @@ fun PermissionsScreen(
                     PermissionRowDivider()
                     PermissionRow(
                         title = "Contacts",
-                        purpose = "Naam se call ya WhatsApp chat kholne ke liye.",
+                        purpose = "Naam se call, WhatsApp chat ya email kholne ke liye.",
                         granted = perms.contactsGranted,
                         icon = Icons.Outlined.Contacts,
                         actionLabel = "Allow",
                         isEssential = false,
                         onAction = { launchSinglePermission(Manifest.permission.READ_CONTACTS) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
+                    )
+                    PermissionRowDivider()
+                    PermissionRow(
+                        title = "Contacts editing",
+                        purpose = "Naya contact seedha phone me save karne ke liye.",
+                        granted = perms.contactsWriteGranted,
+                        icon = Icons.Outlined.Contacts,
+                        actionLabel = "Allow",
+                        isEssential = false,
+                        onAction = { launchSinglePermission(Manifest.permission.WRITE_CONTACTS) },
+                        onGrantedAction = {
+                            openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
+                    )
+                    PermissionRowDivider()
+                    PermissionRow(
+                        title = "Calendar",
+                        purpose = "Events direct save aur upcoming schedule padhne ke liye.",
+                        granted = perms.calendarGranted && perms.calendarWriteGranted,
+                        icon = Icons.Outlined.CalendarMonth,
+                        actionLabel = "Allow",
+                        isEssential = false,
+                        onAction = {
+                            runCatching {
+                                multiPermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.READ_CALENDAR,
+                                        Manifest.permission.WRITE_CALENDAR,
+                                    ),
+                                )
+                            }.onFailure { banner = "Calendar permission prompt unavailable. Open App Info → Permissions." }
+                        },
                         onGrantedAction = {
                             openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
                         },
@@ -782,6 +821,18 @@ fun PermissionsScreen(
                             onGrantedAction = {
                             openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
                         },
+                        )
+                        PermissionRowDivider()
+                        PermissionRow(
+                            title = "Media session access",
+                            purpose = "Notification access — active music app ke play/pause/next/prev aur now-playing ke liye.",
+                            granted = perms.notificationListenerGranted,
+                            icon = Icons.Outlined.Notifications,
+                            actionLabel = "Open",
+                            isEssential = false,
+                            onAction = {
+                                openSafely("Notification access") { PermissionHub.openNotificationListenerSettings(context) }
+                            },
                         )
                         PermissionRowDivider()
                         PermissionRow(

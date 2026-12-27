@@ -8,6 +8,7 @@ import com.reet.reetu2.ai.GeminiProvider
 import com.reet.reetu2.ai.MemoryEngine
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.ai.ProviderChain
+import com.reet.reetu2.ai.ProviderCooldownTracker
 import com.reet.reetu2.ai.ProviderReply
 import com.reet.reetu2.ai.ProxyConfig
 import com.reet.reetu2.ai.TokenUsage
@@ -139,27 +140,151 @@ class ProviderChainAndMemoryTests {
         assertEquals(listOf("free"), withoutKey.map { it.config.id })
 
         // With its unified key, default active Free AI still leads and FreeLLMAPI is an automatic fallback.
+        // FreeLLMAPI `auto` expands into every auto strategy so limits/quota trigger instant model switching.
         val asFallback = ProviderChain.buildCandidates(
             configs = configs,
             settings = AppSettings(),
             proxy = ProxyConfig(),
             apiKeyFor = { cfg -> if (cfg.id == "freellmapi") "freellmapi-unified-key" else "" },
         )
-        assertEquals(listOf("free", "freellmapi"), asFallback.map { it.config.id })
+        assertEquals(listOf("free", "freellmapi"), asFallback.map { it.config.id }.distinct())
         assertEquals("auto", asFallback[1].model.id)
         assertEquals("freellmapi-unified-key", asFallback[1].apiKey)
+        val autoIds = asFallback.filter { it.config.id == "freellmapi" }.map { it.model.id }
+        assertEquals(
+            listOf("auto", "auto:fast", "auto:smart", "auto:reliable", "auto:balanced", "auto:cheap"),
+            autoIds,
+        )
+        assertTrue(asFallback.filter { it.config.id == "freellmapi" }.all { it.autoRouted })
+        assertFalse(asFallback.first().autoRouted)
 
-        // Selecting a FreeLLMAPI model puts it first and preserves auto:<strategy> ids.
+        // Selecting a FreeLLMAPI model puts it first and preserves auto:<strategy> ids,
+        // trying the chosen strategy first and the rest of the auto chain after it.
         val selected = ProviderChain.buildCandidates(
             configs = configs,
             settings = AppSettings(activeModelKey = "freellmapi::auto:fast"),
             proxy = ProxyConfig(),
             apiKeyFor = { cfg -> if (cfg.id == "freellmapi") "freellmapi-unified-key" else "" },
         )
-        assertEquals(listOf("freellmapi", "free"), selected.map { it.config.id })
+        assertEquals(listOf("freellmapi", "free"), selected.map { it.config.id }.distinct())
         assertEquals("auto:fast", selected.first().model.id)
         assertEquals("freellmapi::auto:fast", selected.first().model.key)
         assertEquals("FreeLLMAPI Fast · FreeLLMAPI (Local)", selected.first().label)
+        assertEquals(6, selected.count { it.config.id == "freellmapi" })
+        assertTrue(selected.first().autoRouted)
+    }
+
+    @Test
+    fun autoAgentCoolsDownRateLimitedCandidateAndSwitchesModels() = runBlocking {
+        val configs = listOf(
+            ProviderConfig(
+                id = "freellmapi",
+                type = ProviderType.FREELLMAPI,
+                label = "FreeLLMAPI (Hosted)",
+                baseUrl = "https://example.onrender.com/v1",
+                model = "auto",
+            ),
+            sampleConfigs().first { it.id == "free" },
+        )
+        val candidates = ProviderChain.buildCandidates(
+            configs = configs,
+            settings = AppSettings(
+                activeModelKey = "freellmapi::auto",
+                jarvisModeEnabled = true,
+            ),
+            proxy = ProxyConfig(),
+            apiKeyFor = { cfg -> if (cfg.id == "freellmapi") "unified-key" else "" },
+        )
+        val req = ChatRequest("m", "sys", listOf(ChatTurn("user", "hi")))
+        var nowMs = 1_000_000L
+        val tracker = ProviderCooldownTracker { nowMs }
+        val attempts = mutableListOf<String>()
+
+        val first = ProviderChain.execute(
+            candidates = candidates,
+            requestFor = { req },
+            providerFor = { candidate ->
+                object : AiProvider {
+                    override val label: String = candidate.label
+                    override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply {
+                        attempts.add(candidate.model.id)
+                        return when (candidate.model.id) {
+                            "auto" -> ProviderReply.Failure("Rate limit reached (429). Try later.")
+                            "auto:fast" -> ProviderReply.Failure("Free tier quota reached (402).")
+                            "auto:smart" -> {
+                                onDelta("Jarvis here")
+                                ProviderReply.Success("Jarvis here")
+                            }
+                            else -> ProviderReply.Failure("unexpected")
+                        }
+                    }
+                }
+            },
+            onDelta = {},
+            cooldownTracker = tracker,
+        )
+        assertTrue(first.ok)
+        assertTrue(first.autoRouted)
+        assertEquals("freellmapi::auto:smart", first.modelKey)
+        assertEquals("FreeLLMAPI Smart · FreeLLMAPI (Hosted)", first.modelLabel)
+        assertEquals(listOf("auto", "auto:fast", "auto:smart"), attempts)
+        assertTrue(tracker.isCooling(tracker.keyFor(candidates[0])))
+        assertTrue(tracker.isCooling(tracker.keyFor(candidates[1])))
+        assertFalse(tracker.isCooling(tracker.keyFor(candidates[2])))
+
+        // Next request skips the two cooling strategies and succeeds immediately on auto:smart.
+        attempts.clear()
+        val second = ProviderChain.execute(
+            candidates = candidates,
+            requestFor = { req },
+            providerFor = { candidate ->
+                object : AiProvider {
+                    override val label: String = candidate.label
+                    override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply {
+                        attempts.add(candidate.model.id)
+                        onDelta("fresh ${candidate.model.id}")
+                        return ProviderReply.Success("fresh ${candidate.model.id}")
+                    }
+                }
+            },
+            onDelta = {},
+            cooldownTracker = tracker,
+        )
+        assertTrue(second.ok)
+        assertEquals(listOf("auto:smart"), attempts)
+        assertEquals("freellmapi::auto:smart", second.modelKey)
+
+        // After cooldowns expire the rate-limited strategy is retried first again.
+        nowMs += 61_000L
+        attempts.clear()
+        val third = ProviderChain.execute(
+            candidates = candidates,
+            requestFor = { req },
+            providerFor = { candidate ->
+                object : AiProvider {
+                    override val label: String = candidate.label
+                    override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply {
+                        attempts.add(candidate.model.id)
+                        return ProviderReply.Success("ok")
+                    }
+                }
+            },
+            onDelta = {},
+            cooldownTracker = tracker,
+        )
+        assertTrue(third.ok)
+        assertEquals(listOf("auto"), attempts)
+        assertTrue(first.switchedAfterZeroChars)
+    }
+
+    @Test
+    fun cooldownClassificationHandlesLimitsAndTransientErrors() {
+        assertEquals(60_000L, ProviderChain.cooldownMsFor("Rate limit reached (429). Wait a moment."))
+        assertEquals(60_000L, ProviderChain.cooldownMsFor("Free tier cooldown or quota reached (402)."))
+        assertEquals(20_000L, ProviderChain.cooldownMsFor("Provider is having trouble (503)."))
+        assertEquals(20_000L, ProviderChain.cooldownMsFor("Could not reach Groq: connection timed out"))
+        assertTrue(ProviderChain.cooldownMsFor("API key was rejected (401).") == null)
+        assertTrue(ProviderChain.cooldownMsFor("The provider rejected the request (400).") == null)
     }
 
     @Test
@@ -180,7 +305,7 @@ class ProviderChainAndMemoryTests {
             requestFor = { req },
             providerFor = { candidate ->
                 object : AiProvider {
-                    override val label = candidate.label
+                    override val label: String = candidate.label
                     override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply =
                         when (candidate.config.id) {
                             "groq" -> ProviderReply.Failure("429 busy")
@@ -194,6 +319,7 @@ class ProviderChainAndMemoryTests {
                 }
             },
             onDelta = { emittedChunks.add(it) },
+            cooldownTracker = ProviderCooldownTracker(),
         )
 
         assertTrue(result.ok)
@@ -219,7 +345,7 @@ class ProviderChainAndMemoryTests {
             requestFor = { req },
             providerFor = { candidate ->
                 object : AiProvider {
-                    override val label = candidate.label
+                    override val label: String = candidate.label
                     override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply {
                         return if (candidate.config.id == "groq") {
                             onDelta("Partial ")
@@ -231,6 +357,7 @@ class ProviderChainAndMemoryTests {
                 }
             },
             onDelta = {},
+            cooldownTracker = ProviderCooldownTracker(),
         )
 
         assertFalse(result.ok)
@@ -253,12 +380,13 @@ class ProviderChainAndMemoryTests {
             requestFor = { req },
             providerFor = { candidate ->
                 object : AiProvider {
-                    override val label = candidate.label
+                    override val label: String = candidate.label
                     override suspend fun stream(request: ChatRequest, onDelta: suspend (String) -> Unit): ProviderReply =
                         ProviderReply.Failure("offline")
                 }
             },
             onDelta = {},
+            cooldownTracker = ProviderCooldownTracker(),
         )
 
         assertFalse(result.ok)
@@ -296,6 +424,7 @@ class ProviderChainAndMemoryTests {
                         }
                     },
                     onDelta = {},
+                    cooldownTracker = ProviderCooldownTracker(),
                 )
             }
         }

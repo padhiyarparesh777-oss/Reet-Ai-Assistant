@@ -28,7 +28,20 @@ object ProviderChain {
     const val ALL_FAILED_HINGLISH_ERROR =
         "AI jawab nahi de pa raha. Settings → AI providers me key/connection test karo."
 
+    /** FreeLLMAPI auto strategies tried in order when an `auto*` model is selected. */
+    val AUTO_AGENT_VARIANTS: List<String> = listOf(
+        "auto",
+        "auto:fast",
+        "auto:smart",
+        "auto:reliable",
+        "auto:balanced",
+        "auto:cheap",
+    )
+
     private val freeProviderMutex = Mutex()
+
+    /** Shared process-wide cooldown state; auto-agent requests skip recently limited models. */
+    val defaultCooldownTracker: ProviderCooldownTracker = ProviderCooldownTracker()
 
     data class Candidate(
         val config: ProviderConfig,
@@ -36,6 +49,8 @@ object ProviderChain {
         val apiKey: String,
         val useProxy: Boolean = false,
         val label: String = "${model.label} · ${config.label}",
+        /** True for expanded FreeLLMAPI auto-strategy candidates shown as "Auto · ...". */
+        val autoRouted: Boolean = false,
     )
 
     data class ExecutionResult(
@@ -48,7 +63,50 @@ object ProviderChain {
         val attemptedLabels: List<String> = emptyList(),
         val switchedAfterZeroChars: Boolean = false,
         val toolCalls: List<PhoneActionCall> = emptyList(),
+        val autoRouted: Boolean = false,
     )
+
+    /**
+     * How long a failed candidate should be skipped by auto-routing.
+     * Limit/quota failures cool down for a minute; transient server/network/empty
+     * failures cool down briefly. Request validation/auth errors are not cooled
+     * down because they are usually specific to one request or need a key fix.
+     */
+    fun cooldownMsFor(errorMessage: String): Long? {
+        val msg = errorMessage.lowercase()
+        val quotaMarkers = listOf(
+            "(429)",
+            "(402)",
+            "rate limit",
+            "quota",
+            "too many requests",
+            "limit reached",
+            "usage limit",
+            "out of credit",
+            "credits exhausted",
+        )
+        if (quotaMarkers.any { msg.contains(it) }) return 60_000L
+        val transientMarkers = listOf(
+            "(500)",
+            "(502)",
+            "(503)",
+            "(504)",
+            "timed out",
+            "timeout",
+            "could not reach",
+            "connection",
+            "network",
+            "offline",
+            "unavailable",
+            "overloaded",
+            "stream interrupted",
+            "empty response",
+            "malformed tool call",
+            "failed to connect",
+        )
+        if (transientMarkers.any { msg.contains(it) }) return 20_000L
+        return null
+    }
 
     /**
      * Builds the ordered failover candidate list from provider configs, keys, and settings.
@@ -121,17 +179,37 @@ object ProviderChain {
             }
         }
 
-        val directCandidates = orderedConfigs.mapNotNull { cfg ->
+        val directCandidates = orderedConfigs.flatMap { cfg ->
             val key = resolveKey(cfg)
-            if (!isDirectlyUsable(cfg, key)) return@mapNotNull null
-            val model = resolveSpec(cfg) ?: return@mapNotNull null
-            Candidate(
-                config = cfg,
-                model = model,
-                apiKey = key,
-                useProxy = false,
-                label = "${model.label} · ${cfg.label}",
-            )
+            if (!isDirectlyUsable(cfg, key)) return@flatMap emptyList()
+            val model = resolveSpec(cfg) ?: return@flatMap emptyList()
+            val isFreeLlmApiAuto = cfg.type == ProviderType.FREELLMAPI &&
+                ModelCatalog.isAutoModelId(model.id)
+            if (!isFreeLlmApiAuto) {
+                return@flatMap listOf(
+                    Candidate(
+                        config = cfg,
+                        model = model,
+                        apiKey = key,
+                        useProxy = false,
+                        label = "${model.label} · ${cfg.label}",
+                    ),
+                )
+            }
+            // Auto-agent: expand FreeLLMAPI auto model into every routing strategy so a
+            // rate-limited/quota-hit strategy immediately fails over to the next one.
+            val catalog = ModelCatalog.modelsFor(cfg)
+            val orderedIds = listOf(model.id) + AUTO_AGENT_VARIANTS.filter { it != model.id }
+            orderedIds.mapNotNull { id -> catalog.firstOrNull { it.id == id } }.map { spec ->
+                Candidate(
+                    config = cfg,
+                    model = spec,
+                    apiKey = key,
+                    useProxy = false,
+                    label = "${spec.label} · ${cfg.label}",
+                    autoRouted = true,
+                )
+            }
         }
 
         val proxyCandidates = buildList {
@@ -200,6 +278,7 @@ object ProviderChain {
         warmUpHosted: suspend (HostedFreeLlmApi.Hosted) -> Unit = { hosted ->
             withContext(Dispatchers.IO) { HostedFreeLlmApi.warmUp(hosted) }
         },
+        cooldownTracker: ProviderCooldownTracker = defaultCooldownTracker,
     ): ExecutionResult {
         if (candidates.isEmpty()) {
             return ExecutionResult(
@@ -209,15 +288,25 @@ object ProviderChain {
             )
         }
 
+        // Auto-agent: recently rate-limited / failed candidates go to the back of the
+        // queue; if every candidate is cooling we still try them all in original order.
+        val healthy = candidates.filter { !cooldownTracker.isCooling(cooldownTracker.keyFor(it)) }
+        val orderedCandidates = if (healthy.isEmpty()) {
+            candidates
+        } else {
+            healthy + candidates.filter { cooldownTracker.isCooling(cooldownTracker.keyFor(it)) }
+        }
+
         val attempted = mutableListOf<String>()
         var lastError = ""
 
-        for ((index, candidate) in candidates.withIndex()) {
+        for ((index, candidate) in orderedCandidates.withIndex()) {
             val provider = providerFor(candidate)
             if (provider == null) {
                 lastError = "${candidate.config.label} configuration incomplete."
                 continue
             }
+            val healthKey = cooldownTracker.keyFor(candidate)
 
             attempted.add(candidate.label)
             val hosted = hostedFor(candidate)
@@ -253,6 +342,7 @@ object ProviderChain {
 
             when (val finalReply = reply) {
                 is ProviderReply.Success -> {
+                    cooldownTracker.recordSuccess(healthKey)
                     return ExecutionResult(
                         ok = true,
                         text = finalReply.text,
@@ -262,6 +352,7 @@ object ProviderChain {
                         attemptedLabels = attempted,
                         switchedAfterZeroChars = index > 0,
                         toolCalls = finalReply.toolCalls,
+                        autoRouted = candidate.autoRouted,
                     )
                 }
                 is ProviderReply.Failure -> {
@@ -276,6 +367,7 @@ object ProviderChain {
                             attemptedLabels = attempted,
                         )
                     }
+                    cooldownTracker.recordFailure(healthKey, finalReply.message)
                     lastError = finalReply.message
                 }
             }

@@ -5,9 +5,13 @@ import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.SearchManager
 import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
+import android.content.ContentProviderOperation
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -29,6 +33,7 @@ import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.format.Formatter
 import android.view.KeyEvent
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
@@ -112,20 +117,26 @@ object PhoneControlManager {
         "set_ringer_mode",
         "quick_toggle",
         "media_control",
+        "play_music",
+        "now_playing",
         "open_settings",
         "set_alarm",
         "set_timer",
         "create_calendar_event",
+        "query_calendar",
         "set_reminder",
         "dial_number",
         "call_number",
         "compose_sms",
         "open_whatsapp",
         "find_contact",
+        "add_contact",
+        "compose_email",
         "read_clipboard",
         "device_status",
         "get_battery",
         "open_url",
+        "find_files",
         "remember_fact",
         "forget_fact",
         "list_memories",
@@ -161,8 +172,16 @@ object PhoneControlManager {
         "google chrome" to "com.android.chrome",
         "spotify" to "com.spotify.music",
         "gmail" to "com.google.android.gm",
+        "email" to "com.google.android.gm",
         "maps" to "com.google.android.apps.maps",
         "google maps" to "com.google.android.apps.maps",
+        "calendar" to "com.google.android.calendar",
+        "google calendar" to "com.google.android.calendar",
+        "drive" to "com.google.android.apps.docs",
+        "files" to "com.google.android.documentsui",
+        "contacts" to "com.google.android.contacts",
+        "phone" to "com.google.android.dialer",
+        "camera" to "com.oplus.camera",
         "gboard" to "com.google.android.inputmethod.latin",
         "play store" to "com.android.vending",
         "telegram" to "org.telegram.messenger",
@@ -440,6 +459,13 @@ object PhoneControlManager {
                     isFollowUpStep = isFollowUpStep,
                 )
                 "media_control" -> controlMedia(context, args["command"] ?: "play_pause")
+                "play_music" -> playMusic(
+                    context = context,
+                    query = args["query"].orEmpty(),
+                    appName = args["app"].orEmpty(),
+                    isFollowUpStep = isFollowUpStep,
+                )
+                "now_playing" -> withContext(Dispatchers.IO) { nowPlaying(context) }
                 "open_settings" -> openSettingsPanel(context, args["panel"] ?: "settings", isFollowUpStep)
                 "set_alarm" -> {
                     val hour = args["hour"]?.toIntOrNull()
@@ -479,10 +505,18 @@ object PhoneControlManager {
                             hour = hour,
                             minutes = args["minute"]?.toIntOrNull() ?: 0,
                             daysFromToday = args["days_from_today"]?.toIntOrNull() ?: 0,
+                            durationMinutes = args["duration_minutes"]?.toIntOrNull() ?: 60,
                             description = args["description"].orEmpty(),
                             isFollowUpStep = isFollowUpStep,
                         )
                     }
+                }
+                "query_calendar" -> withContext(Dispatchers.IO) {
+                    queryCalendar(
+                        context = context,
+                        days = args["days"]?.toIntOrNull() ?: 7,
+                        query = args["query"].orEmpty(),
+                    )
                 }
                 "set_reminder" -> setReminder(
                     context = context,
@@ -512,6 +546,22 @@ object PhoneControlManager {
                 "find_contact" -> withContext(Dispatchers.IO) {
                     findContact(context, args["name"].orEmpty())
                 }
+                "add_contact" -> withContext(Dispatchers.IO) {
+                    addContact(
+                        context = context,
+                        name = args["name"].orEmpty(),
+                        phone = args["phone"].orEmpty(),
+                        email = args["email"].orEmpty(),
+                    )
+                }
+                "compose_email" -> composeEmail(
+                    context = context,
+                    to = args["to"].orEmpty(),
+                    contactName = args["name"].orEmpty(),
+                    subject = args["subject"].orEmpty(),
+                    body = args["body"].orEmpty(),
+                    isFollowUpStep = isFollowUpStep,
+                )
                 "read_clipboard" -> readClipboard(context)
                 "device_status" -> withContext(Dispatchers.IO) {
                     getDeviceStatus(context)
@@ -520,6 +570,13 @@ object PhoneControlManager {
                     getBatteryInfo(context)
                 }
                 "open_url" -> openUrlOrSearch(context, args["url"] ?: args["query"].orEmpty(), isFollowUpStep)
+                "find_files" -> withContext(Dispatchers.IO) {
+                    findFiles(
+                        context = context,
+                        query = args["query"].orEmpty(),
+                        type = args["type"].orEmpty(),
+                    )
+                }
                 "remember_fact" -> withContext(Dispatchers.IO) {
                     rememberFact(
                         context = context,
@@ -609,8 +666,36 @@ object PhoneControlManager {
                 ToolOutcome(true, "Settings khol diya.")
             }
             key.contains("camera") -> {
-                startSafeActivity(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), isFollowUpStep)
-                ToolOutcome(true, "Camera khol diya.")
+                try {
+                    startSafeActivity(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), isFollowUpStep)
+                    ToolOutcome(true, "Camera khol diya.")
+                } catch (b: BackgroundLaunchBlockedException) {
+                    throw b
+                } catch (_: ActivityNotFoundException) {
+                    startSafeActivity(context, Intent(MediaStore.ACTION_IMAGE_CAPTURE), isFollowUpStep)
+                    ToolOutcome(true, "Camera capture khol diya.")
+                }
+            }
+            key == "music" || key == "music app" || key == "gaana" || key == "songs" -> {
+                if (openDefaultMusicApp(context, isFollowUpStep)) {
+                    ToolOutcome(true, "Music app khol diya.")
+                } else {
+                    ToolOutcome(false, "Phone me koi music app installed nahi mila.")
+                }
+            }
+            key == "files" || key == "file manager" || key == "documents" || key == "my files" -> {
+                val filesIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                try {
+                    startSafeActivity(context, filesIntent, isFollowUpStep)
+                    ToolOutcome(true, "Files picker khol diya.")
+                } catch (b: BackgroundLaunchBlockedException) {
+                    throw b
+                } catch (_: ActivityNotFoundException) {
+                    ToolOutcome(false, "Phone me Files app/picker nahi mila.")
+                }
             }
             else -> {
                 val (label, targetPkg, launch) = withContext(Dispatchers.IO) {
@@ -834,9 +919,173 @@ object PhoneControlManager {
             clean.contains("play") || clean.contains("resume") -> KeyEvent.KEYCODE_MEDIA_PLAY to "Media play"
             else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to "Media play/pause"
         }
+        // Prefer the real active MediaSession when Notification access is enabled.
+        val sessionResult = runCatching { MediaSessionBridge.control(context, clean) }.getOrNull()
+        if (sessionResult != null && sessionResult.transportWorked) {
+            val info = sessionResult.session
+            val appLabel = info.packageName.substringAfterLast('.').ifBlank { "Media app" }
+            return ToolOutcome(true, "$label kar diya — ${info.displayLine} ($appLabel).")
+        }
         audioMgr.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         audioMgr.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
         return ToolOutcome(true, "$label kar diya.")
+    }
+
+    private fun nowPlaying(context: Context): ToolOutcome {
+        if (!MediaSessionBridge.isListenerEnabled(context)) {
+            return ToolOutcome(
+                ok = false,
+                message = "Abhi kaunsa gaana chal raha hai ye padhne ke liye Notification access ON karo (Permissions → Media session access).",
+                missingPermission = "NOTIFICATION_LISTENER",
+            )
+        }
+        val info = MediaSessionBridge.currentInfo(context)
+        return if (info == null) {
+            ToolOutcome(true, "Abhi koi active media session nahi hai.")
+        } else {
+            ToolOutcome(
+                true,
+                "Abhi chal raha hai: ${info.displayLine} — ${info.stateLabel} (${info.packageName}).",
+            )
+        }
+    }
+
+    private data class LocalAudioMatch(val id: Long, val title: String, val artist: String)
+
+    private fun hasAudioReadPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return PermissionHub.hasPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
+        }
+        return PermissionHub.hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    private fun findLocalAudio(context: Context, query: String): LocalAudioMatch? {
+        if (!hasAudioReadPermission(context)) return null
+        val needle = query.replace(
+            Regex("""\b(?:song|gaana|gana|music|play|karo|chalao|chala|bajao|lagao|please)\b""", RegexOption.IGNORE_CASE),
+            " ",
+        ).replace(Regex("""\s+"""), " ").trim().ifBlank { query.trim() }
+        if (needle.isBlank()) return null
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+        )
+        val selection = "${MediaStore.Audio.Media.TITLE} LIKE ? OR " +
+            "${MediaStore.Audio.Media.ARTIST} LIKE ? OR " +
+            "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?"
+        val args = arrayOf("%$needle%", "%$needle%", "%$needle%")
+        return runCatching {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                args,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    LocalAudioMatch(
+                        id = cursor.getLong(0),
+                        title = cursor.getString(1)?.trim().orEmpty().ifBlank { needle },
+                        artist = cursor.getString(2)?.trim().orEmpty(),
+                    )
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun openDefaultMusicApp(context: Context, isFollowUpStep: Boolean): Boolean {
+        val intents = buildList {
+            add(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MUSIC))
+            listOf(
+                "com.google.android.apps.youtube.music",
+                "com.spotify.music",
+                "com.coloros.music",
+                "com.heytap.music",
+                "com.oplus.music",
+                "com.android.music",
+            ).forEach { pkg ->
+                context.packageManager.getLaunchIntentForPackage(pkg)?.let { add(it) }
+            }
+        }
+        for (intent in intents) {
+            val resolved = intent.resolveActivity(context.packageManager) ?: continue
+            try {
+                startSafeActivity(context, intent, isFollowUpStep)
+                return true
+            } catch (b: BackgroundLaunchBlockedException) {
+                throw b
+            } catch (_: Exception) {
+                // try next candidate
+            }
+        }
+        return false
+    }
+
+    private suspend fun playMusic(
+        context: Context,
+        query: String,
+        appName: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
+        val clean = query.trim()
+        val appKey = appName.trim().lowercase(Locale.ROOT)
+        if (appKey.contains("spotify")) return openSpotifySearch(context, clean, isFollowUpStep)
+
+        if (clean.isBlank()) {
+            val session = runCatching { MediaSessionBridge.control(context, "play") }.getOrNull()
+            if (session != null && session.transportWorked) {
+                return ToolOutcome(true, "Music resume kar diya: ${session.session.displayLine} (${session.session.stateLabel}).")
+            }
+            return if (openDefaultMusicApp(context, isFollowUpStep)) {
+                ToolOutcome(true, "Music app khol diya — song choose karke play dabao.", guided = true)
+            } else {
+                ToolOutcome(false, "Koi music app ya active media session nahi mila.")
+            }
+        }
+
+        // 1) Match local audio library and hand the exact track to the default player.
+        val match = withContext(Dispatchers.IO) { findLocalAudio(context, clean) }
+        if (match != null) {
+            val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, match.id)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "audio/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val opened = try {
+                startSafeActivity(context, intent, isFollowUpStep)
+                true
+            } catch (b: BackgroundLaunchBlockedException) {
+                throw b
+            } catch (_: Exception) {
+                false
+            }
+            if (opened) {
+                val artistNote = match.artist.takeIf { it.isNotBlank() && it != "<unknown>" }?.let { " — $it" }.orEmpty()
+                return ToolOutcome(true, "Music player me '${match.title}'$artistNote khol diya — play dabao.", guided = true)
+            }
+        }
+
+        // 2) Android's standard media play-from-search routes to the user's default music app.
+        val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, clean)
+        }
+        val sent = try {
+            startSafeActivity(context, searchIntent, isFollowUpStep)
+            true
+        } catch (b: BackgroundLaunchBlockedException) {
+            throw b
+        } catch (_: Exception) {
+            false
+        }
+        if (sent) {
+            return ToolOutcome(true, "'$clean' ke liye music app ko play-from-search bheja.", guided = true)
+        }
+
+        // 3) Honest fallback: YouTube search.
+        return playYouTubeDirect(context, clean, autoTapWithAccessibility = true, isFollowUpStep = isFollowUpStep)
     }
 
     private fun adjustVolume(
@@ -1379,12 +1628,13 @@ object PhoneControlManager {
         }
     }
 
-    private fun createCalendarEvent(
+    private suspend fun createCalendarEvent(
         context: Context,
         title: String,
         hour: Int,
         minutes: Int,
         daysFromToday: Int,
+        durationMinutes: Int,
         description: String,
         isFollowUpStep: Boolean,
     ): ToolOutcome {
@@ -1393,21 +1643,141 @@ object PhoneControlManager {
             set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
             set(Calendar.MINUTE, minutes.coerceIn(0, 59))
             set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }
         val startMillis = cal.timeInMillis
+        val endMillis = startMillis + durationMinutes.coerceIn(5, 24 * 60) * 60_000L
         val finalTitle = title.ifBlank { "Reetu Event" }
+        val timeLabel = SimpleDateFormat("EEE, dd MMM · hh:mm a", Locale.getDefault()).format(Date(startMillis))
+
+        val canWriteDirectly = PermissionHub.hasPermission(context, Manifest.permission.READ_CALENDAR) &&
+            PermissionHub.hasPermission(context, Manifest.permission.WRITE_CALENDAR)
+        if (canWriteDirectly) {
+            val inserted = withContext(Dispatchers.IO) {
+                insertCalendarEvent(
+                    context = context,
+                    title = finalTitle,
+                    description = description,
+                    startMillis = startMillis,
+                    endMillis = endMillis,
+                )
+            }
+            if (inserted != null) {
+                return ToolOutcome(true, "Calendar me '$finalTitle' ($timeLabel) save kar diya.")
+            }
+        }
+
         val intent = Intent(Intent.ACTION_INSERT).apply {
             data = CalendarContract.Events.CONTENT_URI
             putExtra(CalendarContract.Events.TITLE, finalTitle)
             putExtra(CalendarContract.Events.DESCRIPTION, description)
             putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
-            putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMillis + 60 * 60 * 1000L)
+            putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis)
         }
         return try {
             startSafeActivity(context, intent, isFollowUpStep)
-            ToolOutcome(true, "Calendar me '$finalTitle' event prefill kar diya — save aap kar do.", guided = true)
+            val reason = if (canWriteDirectly) "direct save nahi hua" else "Calendar write permission OFF hai"
+            ToolOutcome(
+                ok = true,
+                message = "Calendar me '$finalTitle' ($timeLabel) prefill kar diya — save aap kar do ($reason).",
+                guided = true,
+                missingPermission = if (canWriteDirectly) null else "CALENDAR",
+            )
         } catch (_: ActivityNotFoundException) {
-            ToolOutcome(false, "Phone me Calendar app nahi mila.")
+            ToolOutcome(
+                ok = false,
+                message = "Calendar app nahi mila aur direct save ke liye Calendar permission (read+write) chahiye.",
+                missingPermission = "CALENDAR",
+            )
+        }
+    }
+
+    private fun insertCalendarEvent(
+        context: Context,
+        title: String,
+        description: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Long? = runCatching {
+        val calendarId = context.contentResolver.query(
+            CalendarContract.Calendars.CONTENT_URI,
+            arrayOf(CalendarContract.Calendars._ID),
+            "${CalendarContract.Calendars.VISIBLE} = 1 AND " +
+                "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
+            arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString()),
+            "${CalendarContract.Calendars.IS_PRIMARY} DESC, ${CalendarContract.Calendars._ID} ASC",
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else null
+        }
+        if (calendarId != null) {
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.CALENDAR_ID, calendarId)
+                put(CalendarContract.Events.TITLE, title)
+                put(CalendarContract.Events.DESCRIPTION, description)
+                put(CalendarContract.Events.DTSTART, startMillis)
+                put(CalendarContract.Events.DTEND, endMillis)
+                put(CalendarContract.Events.EVENT_TIMEZONE, java.util.TimeZone.getDefault().id)
+                put(CalendarContract.Events.HAS_ALARM, 1)
+            }
+            val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
+            uri?.lastPathSegment?.toLongOrNull()
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    private fun queryCalendar(context: Context, days: Int, query: String): ToolOutcome {
+        if (!PermissionHub.hasPermission(context, Manifest.permission.READ_CALENDAR)) {
+            return ToolOutcome(
+                ok = false,
+                message = "Calendar events padhne ke liye Calendar permission chahiye — Permissions Center me allow karo.",
+                missingPermission = "CALENDAR",
+            )
+        }
+        val safeDays = days.coerceIn(1, 90)
+        val now = System.currentTimeMillis()
+        val end = now + safeDays * 86_400_000L
+        val uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(uriBuilder, now)
+        ContentUris.appendId(uriBuilder, end)
+        val projection = arrayOf(
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.EVENT_LOCATION,
+            CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+        )
+        val cleanQuery = query.trim()
+        val selection = if (cleanQuery.isBlank()) null else "${CalendarContract.Instances.TITLE} LIKE ?"
+        val selectionArgs = if (cleanQuery.isBlank()) null else arrayOf("%$cleanQuery%")
+        val formatter = SimpleDateFormat("EEE, dd MMM · hh:mm a", Locale.getDefault())
+        val lines = mutableListOf<String>()
+        runCatching {
+            context.contentResolver.query(
+                uriBuilder.build(),
+                projection,
+                selection,
+                selectionArgs,
+                "${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { cursor ->
+                while (cursor.moveToNext() && lines.size < 15) {
+                    val eventTitle = cursor.getString(0)?.trim().orEmpty().ifBlank { "(No title)" }
+                    val begin = cursor.getLong(1)
+                    val location = cursor.getString(2)?.trim().orEmpty()
+                    val calendarName = cursor.getString(3)?.trim().orEmpty()
+                    val extras = buildList {
+                        if (location.isNotBlank()) add("@ $location")
+                        if (calendarName.isNotBlank()) add("[$calendarName]")
+                    }.joinToString(" ")
+                    lines.add("${formatter.format(Date(begin))} — $eventTitle${if (extras.isNotBlank()) " $extras" else ""}")
+                }
+            }
+        }.onFailure { err ->
+            return ToolOutcome(false, "Calendar read fail hua: ${err.message ?: "permission/calendar error"}.")
+        }
+        return if (lines.isEmpty()) {
+            ToolOutcome(true, "Agle $safeDays din me koi calendar event nahi mila.")
+        } else {
+            ToolOutcome(true, "Upcoming events (next ${safeDays}d):\n" + lines.joinToString("\n"))
         }
     }
 
@@ -1644,10 +2014,298 @@ object PhoneControlManager {
         val query = nameQuery.trim()
         if (query.isEmpty()) return ToolOutcome(false, "Contact ka naam batao.")
         val matches = queryContacts(context, query)
-        return if (matches.isEmpty()) {
-            ToolOutcome(false, "'$query' naam ka koi contact nahi mila.")
+        val emails = queryContactEmails(context, query)
+        if (matches.isEmpty() && emails.isEmpty()) {
+            return ToolOutcome(false, "'$query' naam ka koi contact nahi mila.")
+        }
+        val lines = buildList {
+            matches.forEach { add("${it.first}: ${it.second}") }
+            emails.forEach { add("${it.first}: ${it.second}") }
+        }
+        return ToolOutcome(true, lines.joinToString("\n"))
+    }
+
+    private fun queryContactEmails(context: Context, query: String, limit: Int = 6): List<Pair<String, String>> {
+        val matches = linkedMapOf<String, Pair<String, String>>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Email.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Email.ADDRESS,
+                ),
+                "${ContactsContract.CommonDataKinds.Email.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$query%"),
+                "${ContactsContract.CommonDataKinds.Email.DISPLAY_NAME} ASC",
+            )?.use { cursor ->
+                while (cursor.moveToNext() && matches.size < limit) {
+                    val name = cursor.getString(0)?.trim().orEmpty()
+                    val mail = cursor.getString(1)?.trim().orEmpty()
+                    if (name.isNotEmpty() && mail.contains("@")) {
+                        matches.putIfAbsent("$name|$mail", name to mail)
+                    }
+                }
+            }
+        }
+        return matches.values.toList()
+    }
+
+    private fun addContact(
+        context: Context,
+        name: String,
+        phone: String,
+        email: String,
+    ): ToolOutcome {
+        if (!PermissionHub.hasPermission(context, Manifest.permission.WRITE_CONTACTS)) {
+            return ToolOutcome(
+                ok = false,
+                message = "Contact save karne ke liye Contacts write permission chahiye — Permissions Center me allow karo.",
+                missingPermission = "CONTACTS_WRITE",
+            )
+        }
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
+        val cleanEmail = email.trim()
+        if (cleanName.isBlank()) return ToolOutcome(false, "Contact ka naam batao.")
+        if (cleanPhone.isBlank() && cleanEmail.isBlank()) {
+            return ToolOutcome(false, "Contact ka phone number ya email batao.")
+        }
+        if (cleanEmail.isNotBlank() && !cleanEmail.contains('@')) {
+            return ToolOutcome(false, "Email address sahi nahi lag raha: $cleanEmail")
+        }
+        return try {
+            val ops = ArrayList<ContentProviderOperation>()
+            ops.add(
+                ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                    .build(),
+            )
+            ops.add(
+                ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                    .withValue(
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+                    )
+                    .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                    .build(),
+            )
+            if (cleanPhone.isNotBlank()) {
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+                        )
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, cleanPhone)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                        .build(),
+                )
+            }
+            if (cleanEmail.isNotBlank()) {
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+                        )
+                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, cleanEmail)
+                        .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_HOME)
+                        .build(),
+                )
+            }
+            val results = context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            val rawId = results.firstOrNull()?.uri?.lastPathSegment
+            if (rawId.isNullOrBlank()) {
+                ToolOutcome(false, "Contact save nahi hua — phone me koi writable contacts account nahi mila.")
+            } else {
+                val parts = buildList {
+                    if (cleanPhone.isNotBlank()) add(cleanPhone)
+                    if (cleanEmail.isNotBlank()) add(cleanEmail)
+                }.joinToString(", ")
+                ToolOutcome(true, "Contact save kar diya: $cleanName ($parts).")
+            }
+        } catch (_: SecurityException) {
+            ToolOutcome(
+                ok = false,
+                message = "Contacts write permission missing hai — Permissions Center me allow karo.",
+                missingPermission = "CONTACTS_WRITE",
+            )
+        } catch (err: Exception) {
+            ToolOutcome(false, "Contact save nahi hua: ${err.message ?: "contacts provider error"}.")
+        }
+    }
+
+    private suspend fun composeEmail(
+        context: Context,
+        to: String,
+        contactName: String,
+        subject: String,
+        body: String,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
+        val rawTo = to.trim()
+        var recipient = if (rawTo.contains('@')) rawTo else ""
+        val lookupName = contactName.trim().ifBlank {
+            if (rawTo.isNotBlank() && !rawTo.contains('@')) rawTo else ""
+        }
+        if (recipient.isBlank() && lookupName.isNotBlank()) {
+            if (!PermissionHub.hasPermission(context, Manifest.permission.READ_CONTACTS)) {
+                return ToolOutcome(
+                    ok = false,
+                    message = "Contact se email dhundhne ke liye Contacts permission chahiye — ya direct email address bolo.",
+                    missingPermission = "CONTACTS",
+                )
+            }
+            val emails = withContext(Dispatchers.IO) { queryContactEmails(context, lookupName) }
+            when {
+                emails.isEmpty() -> return ToolOutcome(
+                    false,
+                    "'$lookupName' ka email nahi mila — email address bolo.",
+                )
+                emails.size > 1 -> return ToolOutcome(
+                    false,
+                    "Kai emails mile: ${emails.joinToString(", ") { "${it.first} <${it.second}>" }} — kaunsa use karun?",
+                    guided = true,
+                )
+                else -> recipient = emails.first().second
+            }
+        }
+        if (recipient.isBlank()) {
+            return ToolOutcome(false, "Kisko email bhejna hai? Email address ya contact ka naam batao.")
+        }
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$recipient")).apply {
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(recipient))
+            if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+            if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+        }
+        return try {
+            startSafeActivity(context, intent, isFollowUpStep)
+            ToolOutcome(true, "Email composer khol diya ($recipient) — review karke Send dabao.", guided = true)
+        } catch (b: BackgroundLaunchBlockedException) {
+            throw b
+        } catch (_: ActivityNotFoundException) {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "message/rfc822"
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(recipient))
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+            }
+            try {
+                startSafeActivity(context, fallback, isFollowUpStep)
+                ToolOutcome(true, "Email app composer khol diya ($recipient) — review karke Send dabao.", guided = true)
+            } catch (_: ActivityNotFoundException) {
+                ToolOutcome(false, "Phone me koi email app nahi mila — Gmail install/configure karo.")
+            }
+        }
+    }
+
+    private fun matchesFileType(mime: String, name: String, type: String): Boolean {
+        val clean = type.trim().lowercase(Locale.ROOT)
+        if (clean.isBlank() || clean == "any" || clean == "all") return true
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (clean) {
+            "image", "photo", "photos", "picture", "pictures" ->
+                mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+            "audio", "music", "song", "songs" ->
+                mime.startsWith("audio/") || ext in setOf("mp3", "wav", "m4a", "aac", "flac", "ogg", "opus")
+            "video", "videos" ->
+                mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "webm", "3gp", "avi")
+            "document", "documents", "doc", "docs", "pdf", "file", "files" ->
+                mime.startsWith("text/") ||
+                    mime in setOf(
+                        "application/pdf",
+                        "application/msword",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/vnd.ms-excel",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.ms-powerpoint",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    ) ||
+                    ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md")
+            else -> true
+        }
+    }
+
+    private fun hasAnyMediaReadPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return PermissionHub.hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ||
+                PermissionHub.hasPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
+        }
+        return PermissionHub.hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    private fun findFiles(context: Context, query: String, type: String): ToolOutcome {
+        val cleanQuery = query.trim()
+        val allFiles = Environment.isExternalStorageManager()
+        val mediaRead = hasAnyMediaReadPermission(context)
+        if (!allFiles && !mediaRead) {
+            return ToolOutcome(
+                ok = false,
+                message = "Files search karne ke liye Permissions Center me Media ya All files access ON karo.",
+                missingPermission = "MEDIA",
+            )
+        }
+        val uri = MediaStore.Files.getContentUri("external")
+        val projection = buildList {
+            add(MediaStore.Files.FileColumns._ID)
+            add(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            add(MediaStore.Files.FileColumns.SIZE)
+            add(MediaStore.Files.FileColumns.MIME_TYPE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Files.FileColumns.RELATIVE_PATH)
+            }
+        }.toTypedArray()
+        val selection = if (cleanQuery.isBlank()) null else "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?"
+        val selectionArgs = if (cleanQuery.isBlank()) null else arrayOf("%$cleanQuery%")
+        val lines = mutableListOf<String>()
+        try {
+            context.contentResolver.query(
+                uri,
+                projection,
+                selection,
+                selectionArgs,
+                "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC",
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
+                val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                } else {
+                    -1
+                }
+                while (cursor.moveToNext() && lines.size < 15) {
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim().orEmpty() else ""
+                    if (name.isBlank() || name.startsWith(".")) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                    if (!matchesFileType(mime, name, type)) continue
+                    val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                    val rel = if (relIdx >= 0) cursor.getString(relIdx)?.trim().orEmpty() else ""
+                    val sizeText = if (size > 0L) Formatter.formatShortFileSize(context, size) else "size ?"
+                    lines.add("$name ($sizeText)" + if (rel.isNotBlank()) " — $rel" else "")
+                }
+            }
+        } catch (_: SecurityException) {
+            return ToolOutcome(
+                ok = false,
+                message = "Files search karne ke liye storage/media permission chahiye — Permissions Center me Media ya All files access ON karo.",
+                missingPermission = "MEDIA",
+            )
+        }
+        val limitedNote = if (!allFiles) {
+            "\nNote: Downloads/documents dikhane ke liye Permissions Center me All files access ON karo."
         } else {
-            ToolOutcome(true, matches.joinToString("\n") { "${it.first}: ${it.second}" })
+            ""
+        }
+        return if (lines.isEmpty()) {
+            val hint = if (cleanQuery.isBlank()) "Koi file nahi mili." else "'$cleanQuery' naam ki file nahi mili."
+            ToolOutcome(false, hint + limitedNote)
+        } else {
+            ToolOutcome(true, "Files (${lines.size}):\n" + lines.joinToString("\n") + limitedNote)
         }
     }
 

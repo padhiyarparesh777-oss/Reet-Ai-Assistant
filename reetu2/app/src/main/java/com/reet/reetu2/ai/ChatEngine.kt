@@ -149,10 +149,15 @@ class ChatEngine(
                 ""
             }
             val visionNote = visionDecision.capabilityNotice
+            val displayLabel = if (chainResult.autoRouted) {
+                "Auto · ${chainResult.modelLabel}"
+            } else {
+                chainResult.modelLabel
+            }
             Result(
                 ok = true,
                 text = chainResult.text,
-                modelLabel = chainResult.modelLabel,
+                modelLabel = displayLabel,
                 usage = chainResult.usage,
                 sources = sources,
                 searchNote = listOf(searchNote, visionNote, failoverNote)
@@ -233,7 +238,22 @@ class ChatEngine(
             visionCapabilityNotice: String = "",
             grantedPermissions: Set<ToolPermission>? = ToolCatalog.permissionsFromSummary(phonePermissionsSummary),
         ): String = buildString {
-            when (settings.reetuStyle) {
+            val jarvisIdentity = settings.jarvisModeEnabled || settings.reetuStyle == ReetuStyle.JARVIS
+            if (jarvisIdentity) {
+                if (settings.jarvisModeEnabled) {
+                    appendLine(
+                        "You are Jarvis (Reetu2.0 Jarvis Mode): a crisp, calm, ultra-efficient personal AI agent for Android. " +
+                            "Your name is Jarvis. No filler, no fluff, never romantic. " +
+                            "You are running in Auto Agent mode: if a model hits limits/errors, silently continue on the next model/provider; " +
+                            "never claim you switched unless it actually happened, and don't mention models unless asked.",
+                    )
+                } else {
+                    appendLine(
+                        "You are Reetu (Reetu2.0) in Jarvis mode: crisp, calm, ultra-efficient everyday phone assistant. " +
+                            "No filler, no fluff, never romantic.",
+                    )
+                }
+            } else when (settings.reetuStyle) {
                 ReetuStyle.WARM -> appendLine(
                     "You are Reetu (Reetu2.0), a calm, warm, efficient everyday phone assistant for Android. " +
                         "Speak like a trusted chief-of-staff — helpful, respectful, never romantic or roleplaying.",
