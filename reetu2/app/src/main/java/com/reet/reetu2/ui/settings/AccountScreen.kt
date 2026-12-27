@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -80,9 +81,17 @@ fun AccountScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val type = LocalReetuTypography.current
     val settings = state.settings
     val scope = rememberCoroutineScope()
+    val openCloudUrl: (String) -> Unit = { url ->
+        val opened = runCatching {
+            uriHandler.openUri(url)
+            true
+        }.getOrDefault(false)
+        if (!opened) viewModel.notify("Unable to open browser for Google Cloud Console.")
+    }
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val effectiveWebClientId = GmailRepository.effectiveGoogleWebClientId(
         BuildConfig.GOOGLE_WEB_CLIENT_ID,
@@ -283,18 +292,19 @@ fun AccountScreen(
                                 color = ReetuColors.accentInk,
                             )
                         }
-                        if (settings.customGoogleWebClientId.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.updateSettings { it.copy(customGoogleWebClientId = "") }
-                                    webClientIdDraft = ""
-                                    viewModel.notify("Custom Web Client ID cleared.")
-                                },
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                border = BorderStroke(1.dp, ReetuColors.hairline),
-                            ) {
-                                Text("Clear custom Web Client ID", style = type.label, color = ReetuColors.textSecondary)
-                            }
+                    }
+                    if (settings.customGoogleWebClientId.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                googleError = null
+                                viewModel.updateSettings { it.copy(customGoogleWebClientId = "") }
+                                webClientIdDraft = ""
+                                viewModel.notify("Custom Web Client ID cleared.")
+                            },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("Clear custom Web Client ID", style = type.label, color = ReetuColors.textSecondary)
                         }
                     }
                 }
@@ -474,6 +484,34 @@ fun AccountScreen(
                             border = BorderStroke(1.dp, ReetuColors.hairline),
                         ) {
                             Text("Copy Package", style = type.label, color = ReetuColors.textPrimary)
+                        }
+                    }
+                    if (!gmailState.oauthConnected) {
+                        Text(
+                            text = "One-time Google Cloud setup (no GitHub secret or app rebuild needed):\n" +
+                                "1. Enable the Gmail API.\n" +
+                                "2. Configure Google Auth Platform (External → Testing), add your Gmail as a test user, " +
+                                "and add gmail.metadata + userinfo.email under Data Access.\n" +
+                                "3. Create an OAuth client ID → Android with the exact package + SHA-1 above.\n" +
+                                "Then tap Connect Gmail.",
+                            style = type.meta,
+                            color = ReetuColors.textSecondary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { openCloudUrl("https://console.cloud.google.com/apis/library/gmail.googleapis.com") },
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                border = BorderStroke(1.dp, ReetuColors.hairline),
+                            ) {
+                                Text("Enable Gmail API", style = type.label, color = ReetuColors.textPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = { openCloudUrl("https://console.cloud.google.com/auth/clients") },
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                border = BorderStroke(1.dp, ReetuColors.hairline),
+                            ) {
+                                Text("OAuth clients", style = type.label, color = ReetuColors.textPrimary)
+                            }
                         }
                     }
                 }

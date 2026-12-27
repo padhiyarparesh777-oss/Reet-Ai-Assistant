@@ -15,14 +15,15 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
-import com.reet.reetu2.BuildConfig
 import kotlinx.coroutines.launch
 
 /**
  * Reusable Compose launcher for Google OAuth (`gmail.metadata` + `userinfo.email` only)
  * using Play Services [com.google.android.gms.auth.api.identity.AuthorizationClient].
- * Gated on a valid OAuth Web Client ID baked into BuildConfig; otherwise shows honest
- * NOT_CONFIGURED guidance and falls back to notification-based Gmail alerts.
+ * Authorization uses the Android OAuth client registered for this package + APK signing
+ * SHA-1 in Google Cloud Console (no Web Client ID required). On DEVELOPER_ERROR it
+ * reports the exact package/SHA-1 to register; notification-based Gmail alerts remain
+ * available as a fallback while authorization is not set up.
  */
 @Composable
 fun rememberGmailAuthConnector(

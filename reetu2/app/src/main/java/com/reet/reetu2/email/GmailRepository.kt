@@ -4,7 +4,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.notifications.LiveNotificationItem
 import com.reet.reetu2.notifications.NotificationCategory
 import com.reet.reetu2.notifications.NotificationFeedState
@@ -41,7 +40,6 @@ data class GmailPanelState(
     val loading: Boolean = false,
     val statusError: String? = null,
     val lastSyncMs: Long = 0L,
-    val oauthConfigured: Boolean = false,
 )
 
 /**
@@ -198,15 +196,16 @@ object GmailRepository {
 
     const val GMAIL_METADATA_SCOPE = "https://www.googleapis.com/auth/gmail.metadata"
     const val USERINFO_EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
-    const val NOT_CONFIGURED_MESSAGE =
-        "Gmail OAuth is not configured in this build. Add REET_GOOGLE_WEB_CLIENT_ID as a GitHub Actions secret, " +
-            "register an Android OAuth client for com.reet.reetu2 with the APK signing SHA-1, and enable the Gmail API. " +
-            "Meanwhile use Notification Access for Gmail alerts."
 
     private const val GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
     private const val USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v3/userinfo"
 
-    /** Pure validation shared with tests: requires a Google OAuth Web Client ID. */
+    /**
+     * Pure validation shared with tests for a Google OAuth Web Client ID.
+     * Gmail OAuth via Play Services AuthorizationClient does not need this ID
+     * (it authorizes against the Android OAuth client + package + signing SHA-1);
+     * the Web Client ID is only for optional Google profile Sign-In.
+     */
     fun isOAuthConfigured(webClientId: String): Boolean {
         val clean = webClientId.trim()
         return clean.isNotBlank() &&
@@ -218,9 +217,7 @@ object GmailRepository {
     @Volatile
     private var accessToken: String = ""
 
-    private val _state = MutableStateFlow(
-        GmailPanelState(oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID)),
-    )
+    private val _state = MutableStateFlow(GmailPanelState())
     val state: StateFlow<GmailPanelState> = _state.asStateFlow()
 
     @Volatile
@@ -288,7 +285,6 @@ object GmailRepository {
         if (clean.isBlank()) return
         this.accessToken = clean
         _state.value = _state.value.copy(
-            oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
             oauthConnected = true,
             statusError = null,
         )
@@ -302,21 +298,10 @@ object GmailRepository {
         )
     }
 
-    fun reportNotConfigured() {
-        _state.value = _state.value.copy(
-            loading = false,
-            oauthConnected = false,
-            oauthConfigured = false,
-            statusError = NOT_CONFIGURED_MESSAGE,
-        )
-    }
-
     suspend fun disconnect(onClearEmail: suspend () -> Unit) {
         accessToken = ""
         onClearEmail()
-        _state.value = GmailPanelState(
-            oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
-        )
+        _state.value = GmailPanelState()
     }
 
     suspend fun refreshEmails(
@@ -327,7 +312,6 @@ object GmailRepository {
             _state.value = _state.value.copy(
                 oauthConnected = false,
                 loading = false,
-                oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
             )
             return
         }
@@ -346,7 +330,6 @@ object GmailRepository {
                     loading = false,
                     statusError = null,
                     lastSyncMs = System.currentTimeMillis(),
-                    oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
                 )
             }
             is FetchOutcome.Unauthorized -> {
