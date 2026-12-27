@@ -1111,6 +1111,7 @@ fun VoiceHudScreen(
                 )
             }
         }
+        }
     }
 
     if (showRecentSheet) {
