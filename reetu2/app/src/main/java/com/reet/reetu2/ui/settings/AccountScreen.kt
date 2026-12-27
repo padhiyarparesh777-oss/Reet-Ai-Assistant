@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +45,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
@@ -54,6 +58,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.cloud.ProfileIdentity
+import com.reet.reetu2.email.GmailAuthMode
 import com.reet.reetu2.email.GmailRepository
 import com.reet.reetu2.email.rememberGmailAuthConnector
 import com.reet.reetu2.ui.components.Avatar
@@ -90,7 +95,7 @@ fun AccountScreen(
             uriHandler.openUri(url)
             true
         }.getOrDefault(false)
-        if (!opened) viewModel.notify("Unable to open browser for Google Cloud Console.")
+        if (!opened) viewModel.notify("Unable to open browser link.")
     }
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val effectiveWebClientId = GmailRepository.effectiveGoogleWebClientId(
@@ -107,6 +112,9 @@ fun AccountScreen(
     var webClientIdDraft by remember { mutableStateOf(settings.customGoogleWebClientId) }
     var nameDraft by remember { mutableStateOf(settings.userName) }
     var emailDraft by remember { mutableStateOf(settings.userEmail) }
+    var gmailEmailDraft by remember { mutableStateOf(settings.gmailConnectedEmail) }
+    var gmailAppPasswordDraft by remember { mutableStateOf("") }
+    var gmailAppPasswordBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(settings.customGoogleWebClientId) {
         if (webClientIdDraft != settings.customGoogleWebClientId) {
@@ -121,7 +129,14 @@ fun AccountScreen(
         if (emailDraft != settings.userEmail) emailDraft = settings.userEmail
     }
     LaunchedEffect(settings.gmailConnectedEmail) {
-        GmailRepository.loadInitialSession(settings.gmailConnectedEmail)
+        if (gmailEmailDraft != settings.gmailConnectedEmail) {
+            gmailEmailDraft = settings.gmailConnectedEmail
+        }
+        GmailRepository.restoreSession(
+            context = context,
+            savedEmail = settings.gmailConnectedEmail,
+            onPersistEmail = { email -> viewModel.updateSettings { it.copy(gmailConnectedEmail = email) } },
+        )
     }
 
     val googleConnected = settings.googleAccountId.isNotBlank()
@@ -367,7 +382,7 @@ fun AccountScreen(
             }
         }
 
-        SectionHeader("Gmail integration (Google OAuth)")
+        SectionHeader("Gmail integration")
         val gmailState by GmailRepository.state.collectAsStateWithLifecycle()
         val connectGmail = rememberGmailAuthConnector(
             onPersistEmail = { email ->
@@ -381,9 +396,9 @@ fun AccountScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Connect Gmail via Google Play Services Android OAuth (metadata-only: sender, subject, time, unread count). " +
-                        "Passwords and email bodies are never requested, stored or exposed. " +
-                        "The access token stays in memory only and clears when the app closes.",
+                    text = "Connect Gmail metadata-only (sender, subject, time, unread count). " +
+                        "Message bodies and attachments are never requested, stored or exposed. " +
+                        "Two options: App Password (no Google Cloud setup) or Google OAuth.",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                 )
@@ -395,8 +410,13 @@ fun AccountScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val methodLabel = when (gmailState.authMode) {
+                            GmailAuthMode.APP_PASSWORD -> "App Password"
+                            GmailAuthMode.OAUTH -> "Google OAuth"
+                            GmailAuthMode.NONE -> "Gmail"
+                        }
                         StatusPill(
-                            text = gmailState.accountEmail.ifBlank { "Gmail connected" },
+                            text = "$methodLabel: ${gmailState.accountEmail.ifBlank { "connected" }}",
                             tone = StatusTone.SUCCESS,
                             showDot = true,
                         )
@@ -428,6 +448,7 @@ fun AccountScreen(
                                     GmailRepository.disconnect {
                                         viewModel.updateSettings { it.copy(gmailConnectedEmail = "") }
                                     }
+                                    gmailAppPasswordDraft = ""
                                 }
                             },
                             shape = RoundedCornerShape(ReetuRadius.sm),
@@ -436,7 +457,130 @@ fun AccountScreen(
                             Text("Disconnect", style = type.label, color = ReetuColors.danger)
                         }
                     }
+                    Text(
+                        text = if (gmailState.authMode == GmailAuthMode.APP_PASSWORD) {
+                            "Connected with a Google App Password over IMAP/TLS. The App Password is stored encrypted on this device with Android Keystore and removed by Disconnect."
+                        } else {
+                            "Connected with Google OAuth (gmail.metadata + userinfo.email). The access token stays in memory only and clears when the app closes."
+                        },
+                        style = type.meta,
+                        color = ReetuColors.textMuted,
+                    )
                 } else {
+                    Text(
+                        text = "Option 1 — Gmail App Password (no Google Cloud setup needed)",
+                        style = type.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = ReetuColors.textPrimary,
+                    )
+                    Text(
+                        text = "Uses Gmail IMAP over TLS (imap.gmail.com:993) and requests only headers + unread count. " +
+                            "Requires 2-Step Verification on your Google account; Workspace admins may disable App Passwords.",
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
+                    )
+                    OutlinedTextField(
+                        value = gmailEmailDraft,
+                        onValueChange = { gmailEmailDraft = it },
+                        label = { Text("Gmail address") },
+                        placeholder = { Text("you@gmail.com") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = reetuTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = gmailAppPasswordDraft,
+                        onValueChange = { gmailAppPasswordDraft = it },
+                        label = { Text("16-character App Password") },
+                        placeholder = { Text("xxxx xxxx xxxx xxxx") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = reetuTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            if (!gmailAppPasswordBusy) {
+                                gmailAppPasswordBusy = true
+                                scope.launch {
+                                    try {
+                                        val connected = GmailRepository.connectWithAppPassword(
+                                            context = context,
+                                            email = gmailEmailDraft,
+                                            rawAppPassword = gmailAppPasswordDraft,
+                                            onPersistEmail = { email ->
+                                                viewModel.updateSettings { it.copy(gmailConnectedEmail = email) }
+                                            },
+                                        )
+                                        if (connected) {
+                                            gmailAppPasswordDraft = ""
+                                            viewModel.notify("Gmail connected via App Password (metadata only).")
+                                        }
+                                    } finally {
+                                        gmailAppPasswordBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !gmailAppPasswordBusy && !gmailState.loading,
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ReetuColors.accent,
+                            contentColor = ReetuColors.accentInk,
+                        ),
+                        modifier = Modifier.sizeIn(minHeight = ReetuSpacing.minTouchTarget),
+                    ) {
+                        Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (gmailAppPasswordBusy || gmailState.loading) "Connecting…" else "Connect with App Password",
+                            style = type.label,
+                            color = ReetuColors.accentInk,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { openCloudUrl("https://myaccount.google.com/apppasswords") },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("Create App Password", style = type.label, color = ReetuColors.textPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { openCloudUrl("https://mail.google.com/mail/u/0/#settings/fwdandpop") },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("Enable IMAP", style = type.label, color = ReetuColors.textPrimary)
+                        }
+                    }
+                    Text(
+                        text = "Steps: 1) Turn on 2-Step Verification. 2) Tap Create App Password and generate a 16-character password. " +
+                            "3) Make sure IMAP is enabled in Gmail settings. 4) Paste it above (spaces allowed) and connect. " +
+                            "The App Password is encrypted on this device (Android Keystore) and removed by Disconnect. " +
+                            "No Google Cloud Console needed; Notification Access Gmail alerts also work without any Gmail login.",
+                        style = type.meta,
+                        color = ReetuColors.textMuted,
+                    )
+
+                    HorizontalDivider(color = ReetuColors.hairline)
+
+                    Text(
+                        text = "Option 2 — Google OAuth (requires Google Cloud Console setup)",
+                        style = type.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = ReetuColors.textPrimary,
+                    )
+                    Text(
+                        text = "Play Services Android OAuth uses gmail.metadata + userinfo.email only. " +
+                            "The access token stays in memory only and clears when the app closes.",
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
+                    )
                     Button(
                         onClick = connectGmail,
                         shape = RoundedCornerShape(ReetuRadius.sm),
@@ -449,7 +593,7 @@ fun AccountScreen(
                         Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Connect Gmail (metadata only)",
+                            "Connect Gmail with Google OAuth",
                             style = type.label,
                             color = ReetuColors.accentInk,
                         )
@@ -486,32 +630,30 @@ fun AccountScreen(
                             Text("Copy Package", style = type.label, color = ReetuColors.textPrimary)
                         }
                     }
-                    if (!gmailState.oauthConnected) {
-                        Text(
-                            text = "One-time Google Cloud setup (no GitHub secret or app rebuild needed):\n" +
-                                "1. Enable the Gmail API.\n" +
-                                "2. Configure Google Auth Platform (External → Testing), add your Gmail as a test user, " +
-                                "and add gmail.metadata + userinfo.email under Data Access.\n" +
-                                "3. Create an OAuth client ID → Android with the exact package + SHA-1 above.\n" +
-                                "Then tap Connect Gmail.",
-                            style = type.meta,
-                            color = ReetuColors.textSecondary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { openCloudUrl("https://console.cloud.google.com/apis/library/gmail.googleapis.com") },
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                border = BorderStroke(1.dp, ReetuColors.hairline),
-                            ) {
-                                Text("Enable Gmail API", style = type.label, color = ReetuColors.textPrimary)
-                            }
-                            OutlinedButton(
-                                onClick = { openCloudUrl("https://console.cloud.google.com/auth/clients") },
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                border = BorderStroke(1.dp, ReetuColors.hairline),
-                            ) {
-                                Text("OAuth clients", style = type.label, color = ReetuColors.textPrimary)
-                            }
+                    Text(
+                        text = "One-time Google Cloud setup (optional; no GitHub secret or app rebuild needed):\n" +
+                            "1. Enable the Gmail API.\n" +
+                            "2. Configure Google Auth Platform (External → Testing), add your Gmail as a test user, " +
+                            "and add gmail.metadata + userinfo.email under Data Access.\n" +
+                            "3. Create an OAuth client ID → Android with the exact package + SHA-1 above.\n" +
+                            "Then tap Connect Gmail with Google OAuth.",
+                        style = type.meta,
+                        color = ReetuColors.textSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { openCloudUrl("https://console.cloud.google.com/apis/library/gmail.googleapis.com") },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("Enable Gmail API", style = type.label, color = ReetuColors.textPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { openCloudUrl("https://console.cloud.google.com/auth/clients") },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("OAuth clients", style = type.label, color = ReetuColors.textPrimary)
                         }
                     }
                 }

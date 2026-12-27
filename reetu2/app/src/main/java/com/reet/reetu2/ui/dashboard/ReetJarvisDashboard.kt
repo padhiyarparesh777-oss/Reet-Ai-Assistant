@@ -61,7 +61,6 @@ import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.email.GmailRepository
-import com.reet.reetu2.email.rememberGmailAuthConnector
 import com.reet.reetu2.notifications.NotificationFeedBus
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
@@ -108,6 +107,7 @@ fun ReetJarvisDashboard(
     onOpenChat: () -> Unit,
     onShowRecent: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAccount: () -> Unit,
     onOpenProviders: () -> Unit,
     onToggleVision: () -> Unit,
     onStopVision: () -> Unit,
@@ -138,17 +138,17 @@ fun ReetJarvisDashboard(
     val notificationState by NotificationFeedBus.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(settings.gmailConnectedEmail) {
-        // OAuth tokens are memory-only; a saved email label never restores a silent session.
-        GmailRepository.loadInitialSession(settings.gmailConnectedEmail)
+        // Restores Keystore-encrypted App Password if remembered; OAuth tokens stay memory-only.
+        GmailRepository.restoreSession(
+            context = context,
+            savedEmail = settings.gmailConnectedEmail,
+            onPersistEmail = onPersistGmailEmail,
+        )
     }
     LaunchedEffect(settings.notificationFeedEnabled) {
         NotificationFeedBus.setFeedEnabled(settings.notificationFeedEnabled)
     }
 
-    val connectGmail = rememberGmailAuthConnector(
-        onPersistEmail = onPersistGmailEmail,
-        onResultMessage = onToast,
-    )
     val btPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { onRefreshPermissions() }
@@ -215,7 +215,7 @@ fun ReetJarvisDashboard(
                                     onOpenPermissions = onOpenPermissions,
                                     onStopAgent = onStopAgent,
                                     onClearQueue = onClearQueue,
-                                    onConnectGmail = connectGmail,
+                                    onConnectGmail = onOpenAccount,
                                     onRefreshGmail = {
                                         scope.launch {
                                             GmailRepository.refreshEmails(onPersistEmail = onPersistGmailEmail)
@@ -267,7 +267,7 @@ fun ReetJarvisDashboard(
                                     onOpenPermissions = onOpenPermissions,
                                     onStopAgent = onStopAgent,
                                     onClearQueue = onClearQueue,
-                                    onConnectGmail = connectGmail,
+                                    onConnectGmail = onOpenAccount,
                                     onRefreshGmail = {
                                         scope.launch {
                                             GmailRepository.refreshEmails(onPersistEmail = onPersistGmailEmail)

@@ -5,6 +5,7 @@ import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.email.EmailItemSource
 import com.reet.reetu2.email.GmailApiParser
+import com.reet.reetu2.email.GmailImapClient
 import com.reet.reetu2.email.GmailRepository
 import com.reet.reetu2.notifications.LiveNotificationItem
 import com.reet.reetu2.notifications.NotificationCategory
@@ -241,6 +242,56 @@ class JarvisDashboardAndTelemetryTests {
             GmailRepository.formatCertSha1(ByteArray(0)),
         )
         assertTrue(GmailRepository.state.value.statusError == null)
+    }
+
+    @Test
+    fun gmailImapMetadataPathParsesHeadersUnreadAndAppPasswordValidation() {
+        // App Password input accepts spaces as shown by Google, then requires exactly 16 alphanumerics.
+        assertEquals("abcd efgh ijkl mnop".filterNot { it.isWhitespace() }, GmailImapClient.normalizeAppPassword("abcd efgh ijkl mnop"))
+        assertEquals("abcdefghijklmnop", GmailImapClient.normalizeAppPassword("abcd efgh ijkl mnop"))
+        assertNull(GmailImapClient.validateCredentials("reet@gmail.com", "abcdefghijklmnop"))
+        assertNotNull(GmailImapClient.validateCredentials("not-an-email", "abcdefghijklmnop"))
+        assertNotNull(GmailImapClient.validateCredentials("reet@gmail.com", "short"))
+        assertNotNull(GmailImapClient.validateCredentials("reet@gmail.com", "abcdefghijklmno!"))
+        assertTrue(
+            GmailImapClient.fetchInboxMetadata("bad-email", "short") is GmailImapClient.ImapFetchResult.Failure,
+        )
+
+        // Only metadata/status responses are parsed; no body-related commands are used anywhere.
+        assertEquals(123, GmailImapClient.parseExists("* 123 EXISTS"))
+        assertEquals(7, GmailImapClient.parseStatusUnseen("* STATUS INBOX (UNSEEN 7)"))
+
+        val seenEnvelope = GmailImapClient.parseFetchEnvelope(
+            "* 12 FETCH (UID 9001 X-GM-THRID 777888 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] {245}",
+        )
+        assertNotNull(seenEnvelope)
+        assertEquals(12, seenEnvelope!!.sequence)
+        assertEquals("9001", seenEnvelope.uid)
+        assertEquals("777888", seenEnvelope.threadId)
+        assertTrue(seenEnvelope.seen)
+        val unreadEnvelope = GmailImapClient.parseFetchEnvelope("* 1 FETCH (UID 42 FLAGS ())")!!
+        assertFalse(unreadEnvelope.seen)
+
+        // RFC 2047 encoded sender/subject and folded headers are decoded from metadata headers only.
+        assertEquals("Project Review", GmailImapClient.decodeEncodedWords("=?UTF-8?B?UHJvamVjdCBSZXZpZXc=?="))
+        assertEquals("HelloWorld", GmailImapClient.decodeEncodedWords("=?UTF-8?B?SGVsbG8=?= =?UTF-8?B?V29ybGQ=?="))
+        assertEquals("Café meeting", GmailImapClient.decodeEncodedWords("=?UTF-8?Q?Caf=C3=A9_meeting?="))
+        val rawHeaders = "From: =?UTF-8?B?QWFyYXYgUGF0ZWw=?= <aarav@example.com>\r\n" +
+            "Subject: =?UTF-8?B?UHJvamVjdCBSZXZpZXc=?=\r\n" +
+            "Date: Sun, 27 Dec 2026 16:00:00 +0530\r\n" +
+            "Message-ID: <abc123@mail.gmail.com>\r\n\r\n"
+        val item = GmailImapClient.buildEmailItem(
+            GmailImapClient.FetchEnvelope(sequence = 12, uid = "9001", threadId = "777888", seen = false),
+            rawHeaders,
+        )
+        assertNotNull(item)
+        assertEquals("Aarav Patel", item!!.sender)
+        assertEquals("Project Review", item.subject)
+        assertEquals("777888", item.threadId)
+        assertEquals("abc123@mail.gmail.com", item.messageId)
+        assertEquals(EmailItemSource.IMAP_API, item.source)
+        assertTrue(item.isUnread)
+        assertTrue(item.receivedAtMs > 0L)
     }
 
     @Test

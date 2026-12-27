@@ -554,6 +554,10 @@ private fun ReetuAppShell(
                             navigate(Screen.SETTINGS)
                         },
                         onOpenMemory = { navigate(Screen.MEMORY) },
+                        onOpenAccount = {
+                            settingsStart = SettingsStartPage.ACCOUNT
+                            navigate(Screen.SETTINGS)
+                        },
                         onOpenProviders = {
                             settingsStart = SettingsStartPage.PROVIDERS
                             navigate(Screen.SETTINGS)

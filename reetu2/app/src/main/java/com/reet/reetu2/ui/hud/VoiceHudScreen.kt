@@ -154,6 +154,7 @@ fun VoiceHudScreen(
     onOpenLibrary: () -> Unit = {},
     onOpenImageGen: () -> Unit = {},
     onOpenConversation: (Long) -> Unit = {},
+    onOpenAccount: () -> Unit = {},
     pendingJarvisIntro: Boolean = false,
     onJarvisIntroConsumed: () -> Unit = {},
 ) {
@@ -783,6 +784,10 @@ fun VoiceHudScreen(
                         onOpenSettings = {
                             onStopListeningOnly()
                             onOpenSettings()
+                        },
+                        onOpenAccount = {
+                            onStopListeningOnly()
+                            onOpenAccount()
                         },
                         onOpenProviders = onOpenProviders,
                         onToggleVision = {

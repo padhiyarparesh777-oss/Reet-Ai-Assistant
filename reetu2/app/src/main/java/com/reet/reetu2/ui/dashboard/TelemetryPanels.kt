@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reet.reetu2.email.GmailApiParser
+import com.reet.reetu2.email.GmailAuthMode
 import com.reet.reetu2.email.GmailEmailItem
 import com.reet.reetu2.email.GmailPanelState
 import com.reet.reetu2.email.GmailRepository
@@ -480,8 +481,13 @@ fun EmailsAndNotificationsPanel(
         }
 
         if (gmailState.oauthConnected && gmailState.accountEmail.isNotBlank()) {
+            val modeLabel = when (gmailState.authMode) {
+                GmailAuthMode.APP_PASSWORD -> "App Password"
+                GmailAuthMode.OAUTH -> "OAuth"
+                GmailAuthMode.NONE -> "Gmail"
+            }
             Text(
-                text = "OAuth: ${gmailState.accountEmail}",
+                text = "$modeLabel: ${gmailState.accountEmail}",
                 color = ReetuColors.hudGreen,
                 fontSize = 9.sp,
                 fontFamily = FontFamily.Monospace,
@@ -494,7 +500,7 @@ fun EmailsAndNotificationsPanel(
                 text = err,
                 color = ReetuColors.hudAmber,
                 fontSize = 9.sp,
-                maxLines = 4,
+                maxLines = 6,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -540,7 +546,7 @@ fun EmailsAndNotificationsPanel(
                 text = when {
                     gmailState.loading -> "Syncing Gmail metadata…"
                     notificationAccessGranted || gmailState.oauthConnected -> "No recent emails or notifications."
-                    else -> "Waiting for permission or Gmail OAuth."
+                    else -> "Waiting for notification access or Gmail connection."
                 },
                 color = ReetuColors.textMuted,
                 fontSize = 10.sp,

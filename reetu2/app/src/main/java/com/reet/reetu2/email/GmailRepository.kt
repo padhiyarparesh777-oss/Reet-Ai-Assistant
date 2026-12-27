@@ -7,6 +7,7 @@ import android.net.Uri
 import com.reet.reetu2.notifications.LiveNotificationItem
 import com.reet.reetu2.notifications.NotificationCategory
 import com.reet.reetu2.notifications.NotificationFeedState
+import com.reet.reetu2.security.SecretsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +20,9 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.abs
 
-enum class EmailItemSource { OAUTH_API, NOTIFICATION }
+enum class EmailItemSource { OAUTH_API, IMAP_API, NOTIFICATION }
+
+enum class GmailAuthMode { NONE, OAUTH, APP_PASSWORD }
 
 data class GmailEmailItem(
     val id: String,
@@ -30,6 +33,7 @@ data class GmailEmailItem(
     val isUnread: Boolean,
     val source: EmailItemSource,
     val pendingIntent: PendingIntent? = null,
+    val messageId: String = "",
 )
 
 data class GmailPanelState(
@@ -40,6 +44,7 @@ data class GmailPanelState(
     val loading: Boolean = false,
     val statusError: String? = null,
     val lastSyncMs: Long = 0L,
+    val authMode: GmailAuthMode = GmailAuthMode.NONE,
 )
 
 /**
@@ -214,8 +219,23 @@ object GmailRepository {
             !clean.contains('\n')
     }
 
+    private const val GMAIL_IMAP_APP_PASSWORD_KEY = "gmail_imap_app_password"
+    private const val OAUTH_EXPIRED_MESSAGE = "Gmail OAuth session expired — tap Connect to re-authorize."
+
     @Volatile
     private var accessToken: String = ""
+
+    @Volatile
+    private var appPassword: String = ""
+
+    @Volatile
+    private var appPasswordEmail: String = ""
+
+    @Volatile
+    private var authMode: GmailAuthMode = GmailAuthMode.NONE
+
+    @Volatile
+    private var appContext: Context? = null
 
     private val _state = MutableStateFlow(GmailPanelState())
     val state: StateFlow<GmailPanelState> = _state.asStateFlow()
@@ -267,14 +287,66 @@ object GmailRepository {
         return ""
     }
 
-    /** Restores only the saved email label; the OAuth token is never restored from disk. */
+    /** Restores only the saved email label; OAuth tokens are never restored from disk. */
     fun loadInitialSession(savedEmail: String) {
-        val connected = accessToken.isNotBlank()
+        val connected = accessToken.isNotBlank() ||
+            (appPassword.isNotBlank() && appPasswordEmail.isNotBlank())
+        val mode = when {
+            accessToken.isNotBlank() -> GmailAuthMode.OAUTH
+            appPassword.isNotBlank() && appPasswordEmail.isNotBlank() -> GmailAuthMode.APP_PASSWORD
+            else -> GmailAuthMode.NONE
+        }
+        authMode = mode
         _state.value = _state.value.copy(
             oauthConnected = connected,
+            authMode = mode,
             accountEmail = if (connected) _state.value.accountEmail.ifBlank { savedEmail } else savedEmail,
             statusError = null,
         )
+    }
+
+    /**
+     * Restores a remembered App Password (Android Keystore-encrypted) if one was saved,
+     * or falls back to the memory-only OAuth session state. OAuth access tokens are never persisted.
+     */
+    suspend fun restoreSession(
+        context: Context,
+        savedEmail: String,
+        onPersistEmail: (suspend (String) -> Unit)? = null,
+    ) {
+        appContext = context.applicationContext
+        val cleanEmail = savedEmail.trim()
+        if (authMode == GmailAuthMode.APP_PASSWORD &&
+            appPassword.isNotBlank() &&
+            appPasswordEmail == cleanEmail &&
+            _state.value.oauthConnected
+        ) {
+            return
+        }
+        if (accessToken.isNotBlank() && _state.value.oauthConnected) {
+            loadInitialSession(cleanEmail)
+            return
+        }
+        val storedPassword = withContext(Dispatchers.IO) {
+            runCatching {
+                SecretsStore(context.applicationContext).get(GMAIL_IMAP_APP_PASSWORD_KEY)
+            }.getOrDefault("")
+        }
+        if (storedPassword.isNotBlank() && cleanEmail.isNotBlank()) {
+            accessToken = ""
+            appPassword = storedPassword
+            appPasswordEmail = cleanEmail
+            authMode = GmailAuthMode.APP_PASSWORD
+            _state.value = _state.value.copy(
+                oauthConnected = true,
+                accountEmail = cleanEmail,
+                authMode = GmailAuthMode.APP_PASSWORD,
+                statusError = null,
+            )
+            refreshEmails(onPersistEmail = onPersistEmail)
+        } else {
+            loadInitialSession(cleanEmail)
+        }
     }
 
     suspend fun onAccessTokenGranted(
@@ -284,11 +356,95 @@ object GmailRepository {
         val clean = accessToken.trim()
         if (clean.isBlank()) return
         this.accessToken = clean
+        appPassword = ""
+        appPasswordEmail = ""
+        authMode = GmailAuthMode.OAUTH
+        appContext?.let { ctx ->
+            withContext(Dispatchers.IO) {
+                runCatching { SecretsStore(ctx).remove(GMAIL_IMAP_APP_PASSWORD_KEY) }
+            }
+        }
         _state.value = _state.value.copy(
             oauthConnected = true,
+            authMode = GmailAuthMode.OAUTH,
             statusError = null,
         )
         refreshEmails(onPersistEmail = onPersistEmail)
+    }
+
+    /**
+     * Connects Gmail using a 16-character Google App Password over IMAP/TLS (no Google Cloud
+     * Console setup). Metadata-only: only sender/subject/date/message-id headers, flags and
+     * unread count are requested. On success the app password is stored encrypted with
+     * Android Keystore via SecretsStore and removed by disconnect().
+     */
+    suspend fun connectWithAppPassword(
+        context: Context,
+        email: String,
+        rawAppPassword: String,
+        onPersistEmail: suspend (String) -> Unit,
+    ): Boolean {
+        val cleanEmail = email.trim()
+        val cleanPassword = GmailImapClient.normalizeAppPassword(rawAppPassword)
+        val validation = GmailImapClient.validateCredentials(cleanEmail, cleanPassword)
+        if (validation != null) {
+            reportAuthError(validation)
+            return false
+        }
+        appContext = context.applicationContext
+        _state.value = _state.value.copy(loading = true, statusError = null)
+        val result = withContext(Dispatchers.IO) {
+            GmailImapClient.fetchInboxMetadata(cleanEmail, cleanPassword)
+        }
+        return when (result) {
+            is GmailImapClient.ImapFetchResult.Success -> {
+                accessToken = ""
+                appPassword = cleanPassword
+                appPasswordEmail = cleanEmail
+                authMode = GmailAuthMode.APP_PASSWORD
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        SecretsStore(context.applicationContext).put(GMAIL_IMAP_APP_PASSWORD_KEY, cleanPassword)
+                    }
+                }
+                _state.value = GmailPanelState(
+                    oauthConnected = true,
+                    authMode = GmailAuthMode.APP_PASSWORD,
+                    accountEmail = cleanEmail,
+                    unreadCount = result.unreadCount,
+                    oauthEmails = result.items,
+                    loading = false,
+                    statusError = null,
+                    lastSyncMs = System.currentTimeMillis(),
+                )
+                onPersistEmail(cleanEmail)
+                true
+            }
+            is GmailImapClient.ImapFetchResult.AuthFailure -> {
+                appPassword = ""
+                appPasswordEmail = ""
+                authMode = GmailAuthMode.NONE
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        SecretsStore(context.applicationContext).remove(GMAIL_IMAP_APP_PASSWORD_KEY)
+                    }
+                }
+                _state.value = _state.value.copy(
+                    oauthConnected = false,
+                    authMode = GmailAuthMode.NONE,
+                    loading = false,
+                    statusError = result.message,
+                )
+                false
+            }
+            is GmailImapClient.ImapFetchResult.Failure -> {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    statusError = result.message,
+                )
+                false
+            }
+        }
     }
 
     fun reportAuthError(message: String) {
@@ -300,6 +456,15 @@ object GmailRepository {
 
     suspend fun disconnect(onClearEmail: suspend () -> Unit) {
         accessToken = ""
+        appPassword = ""
+        appPasswordEmail = ""
+        authMode = GmailAuthMode.NONE
+        val ctx = appContext
+        if (ctx != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { SecretsStore(ctx).remove(GMAIL_IMAP_APP_PASSWORD_KEY) }
+            }
+        }
         onClearEmail()
         _state.value = GmailPanelState()
     }
@@ -308,15 +473,35 @@ object GmailRepository {
         onPersistEmail: (suspend (String) -> Unit)? = null,
     ) {
         val token = accessToken
-        if (token.isBlank()) {
+        val imapEmail = appPasswordEmail
+        val imapPassword = appPassword
+        val usingOAuth = token.isNotBlank()
+        if (!usingOAuth && (imapPassword.isBlank() || imapEmail.isBlank())) {
             _state.value = _state.value.copy(
                 oauthConnected = false,
+                authMode = GmailAuthMode.NONE,
                 loading = false,
             )
             return
         }
         _state.value = _state.value.copy(loading = true, statusError = null)
-        val outcome = withContext(Dispatchers.IO) { fetchInboxMetadata(token) }
+        val outcome = withContext(Dispatchers.IO) {
+            if (usingOAuth) {
+                fetchInboxMetadata(token)
+            } else {
+                when (val result = GmailImapClient.fetchInboxMetadata(imapEmail, imapPassword)) {
+                    is GmailImapClient.ImapFetchResult.Success -> FetchOutcome.Success(
+                        email = result.email,
+                        unreadCount = result.unreadCount,
+                        items = result.items,
+                    )
+                    is GmailImapClient.ImapFetchResult.AuthFailure -> FetchOutcome.Unauthorized(
+                        "Gmail App Password was rejected or revoked — create a new App Password and reconnect.",
+                    )
+                    is GmailImapClient.ImapFetchResult.Failure -> FetchOutcome.Failure(result.message)
+                }
+            }
+        }
         when (outcome) {
             is FetchOutcome.Success -> {
                 if (outcome.email.isNotBlank() && onPersistEmail != null) {
@@ -324,6 +509,7 @@ object GmailRepository {
                 }
                 _state.value = GmailPanelState(
                     oauthConnected = true,
+                    authMode = if (usingOAuth) GmailAuthMode.OAUTH else GmailAuthMode.APP_PASSWORD,
                     accountEmail = outcome.email.ifBlank { _state.value.accountEmail },
                     unreadCount = outcome.unreadCount,
                     oauthEmails = outcome.items,
@@ -333,12 +519,32 @@ object GmailRepository {
                 )
             }
             is FetchOutcome.Unauthorized -> {
-                accessToken = ""
-                _state.value = _state.value.copy(
-                    oauthConnected = false,
-                    loading = false,
-                    statusError = "Gmail OAuth session expired — tap Connect to re-authorize.",
-                )
+                if (usingOAuth) {
+                    accessToken = ""
+                    authMode = GmailAuthMode.NONE
+                    _state.value = _state.value.copy(
+                        oauthConnected = false,
+                        authMode = GmailAuthMode.NONE,
+                        loading = false,
+                        statusError = outcome.message,
+                    )
+                } else {
+                    appPassword = ""
+                    appPasswordEmail = ""
+                    authMode = GmailAuthMode.NONE
+                    val ctx = appContext
+                    if (ctx != null) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { SecretsStore(ctx).remove(GMAIL_IMAP_APP_PASSWORD_KEY) }
+                        }
+                    }
+                    _state.value = _state.value.copy(
+                        oauthConnected = false,
+                        authMode = GmailAuthMode.NONE,
+                        loading = false,
+                        statusError = outcome.message,
+                    )
+                }
             }
             is FetchOutcome.Failure -> {
                 _state.value = _state.value.copy(
@@ -358,8 +564,16 @@ object GmailRepository {
             }.getOrDefault(false)
             if (sent) return true
         }
-        if (item.threadId.isNotBlank()) {
-            val uri = Uri.parse("https://mail.google.com/mail/u/0/#inbox/${Uri.encode(item.threadId)}")
+        val urls = buildList {
+            if (item.threadId.isNotBlank()) {
+                add("https://mail.google.com/mail/u/0/#inbox/${Uri.encode(item.threadId)}")
+            }
+            if (item.messageId.isNotBlank()) {
+                add("https://mail.google.com/mail/u/0/#search/${Uri.encode("rfc822msgid:${item.messageId}")}")
+            }
+        }
+        for (url in urls) {
+            val uri = Uri.parse(url)
             val gmailTargeted = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage("com.google.android.gm")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -383,14 +597,14 @@ object GmailRepository {
             val items: List<GmailEmailItem>,
         ) : FetchOutcome()
 
-        data object Unauthorized : FetchOutcome()
+        data class Unauthorized(val message: String) : FetchOutcome()
         data class Failure(val message: String) : FetchOutcome()
     }
 
     private fun fetchInboxMetadata(token: String): FetchOutcome {
         return try {
             val userRes = httpGet(USERINFO_ENDPOINT, token)
-            if (userRes.first == 401) return FetchOutcome.Unauthorized
+            if (userRes.first == 401) return FetchOutcome.Unauthorized(OAUTH_EXPIRED_MESSAGE)
             val email = if (userRes.first in 200..299) {
                 GmailApiParser.parseUserInfoEmail(userRes.second).orEmpty()
             } else {
@@ -398,7 +612,7 @@ object GmailRepository {
             }
 
             val labelRes = httpGet("$GMAIL_API_BASE/labels/INBOX", token)
-            if (labelRes.first == 401) return FetchOutcome.Unauthorized
+            if (labelRes.first == 401) return FetchOutcome.Unauthorized(OAUTH_EXPIRED_MESSAGE)
             val unreadCount = if (labelRes.first in 200..299) {
                 GmailApiParser.parseLabelUnreadCount(labelRes.second)
             } else {
@@ -407,7 +621,7 @@ object GmailRepository {
 
             // gmail.metadata scope does not allow `q`; filter by labelId + metadata format only.
             val listRes = httpGet("$GMAIL_API_BASE/messages?labelIds=INBOX&maxResults=6", token)
-            if (listRes.first == 401) return FetchOutcome.Unauthorized
+            if (listRes.first == 401) return FetchOutcome.Unauthorized(OAUTH_EXPIRED_MESSAGE)
             if (listRes.first !in 200..299) {
                 return FetchOutcome.Failure("Unable to list inbox metadata (HTTP ${listRes.first})")
             }
@@ -418,7 +632,7 @@ object GmailRepository {
                     "&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date"
                 val msgRes = httpGet(url, token)
                 when {
-                    msgRes.first == 401 -> return FetchOutcome.Unauthorized
+                    msgRes.first == 401 -> return FetchOutcome.Unauthorized(OAUTH_EXPIRED_MESSAGE)
                     msgRes.first in 200..299 -> GmailApiParser.parseMessageMetadata(msgRes.second)
                     else -> null
                 }
