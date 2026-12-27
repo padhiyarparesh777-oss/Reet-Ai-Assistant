@@ -4,11 +4,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
+import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.notifications.LiveNotificationItem
 import com.reet.reetu2.notifications.NotificationCategory
 import com.reet.reetu2.notifications.NotificationFeedState
-import com.reet.reetu2.security.SecretsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.abs
 
 enum class EmailItemSource { OAUTH_API, NOTIFICATION }
 
@@ -41,16 +41,22 @@ data class GmailPanelState(
     val loading: Boolean = false,
     val statusError: String? = null,
     val lastSyncMs: Long = 0L,
+    val oauthConfigured: Boolean = false,
 )
 
 /**
- * Pure Kotlin parser for Gmail REST API responses (`format=metadata` only;
- * email bodies are never requested or persisted). Unit-tested on JVM.
+ * Pure Kotlin parser for Gmail REST API `format=metadata` responses only
+ * (from/subject/date headers, labels and timestamps; bodies are never requested or persisted).
+ * Unit-tested on JVM.
  */
 object GmailApiParser {
 
-    fun parseProfileEmail(json: String): String? = runCatching {
-        JSONObject(json).optString("emailAddress").trim().takeIf { it.isNotBlank() }
+    private const val NOTIF_DEDUPE_WINDOW_MS = 20 * 60_000L
+
+    fun parseUserInfoEmail(json: String): String? = runCatching {
+        val obj = JSONObject(json)
+        val email = obj.optString("email").ifBlank { obj.optString("emailAddress") }
+        email.trim().takeIf { it.isNotBlank() }
     }.getOrNull()
 
     fun parseLabelUnreadCount(json: String): Int? = runCatching {
@@ -146,11 +152,15 @@ object GmailApiParser {
         return 0L
     }
 
+    /**
+     * Maps a privacy-safe notification (sender/title only, no body) to an inbox row.
+     * The actual Gmail subject/body is never available from the notification listener.
+     */
     fun mapNotificationToEmail(item: LiveNotificationItem): GmailEmailItem = GmailEmailItem(
         id = "notif:${item.key}",
         threadId = "",
         sender = item.title.ifBlank { "Gmail" },
-        subject = item.preview.ifBlank { item.title },
+        subject = "New Gmail notification",
         receivedAtMs = item.postTimeMs,
         isUnread = true,
         source = EmailItemSource.NOTIFICATION,
@@ -168,52 +178,74 @@ object GmailApiParser {
                 val mapped = mapNotificationToEmail(item)
                 if (showPreviews) mapped else mapped.copy(subject = "New Gmail notification (hidden)")
             }
-        if (oauthEmails.isEmpty()) return notifEmails
-        val existingTitles = oauthEmails.map { it.subject.lowercase(Locale.ROOT) }.toSet()
+        // Drop a generic notification row when the metadata sync already has the same sender nearby.
         val extraNotifs = notifEmails.filterNot { n ->
-            n.subject.lowercase(Locale.ROOT) in existingTitles
+            oauthEmails.any { o ->
+                o.sender.equals(n.sender, ignoreCase = true) &&
+                    abs(o.receivedAtMs - n.receivedAtMs) <= NOTIF_DEDUPE_WINDOW_MS
+            }
         }
         return (extraNotifs + oauthEmails).sortedByDescending { it.receivedAtMs }
     }
 }
 
 /**
- * Coordinates Gmail OAuth (`gmail.readonly` metadata-only queries) and real-time Gmail notifications.
- * Access tokens live only in AES-GCM encrypted [SecretsStore] and are wiped on disconnect.
+ * Coordinates Gmail OAuth (`gmail.metadata` + `userinfo.email` only) and real-time
+ * notification-derived Gmail alerts. Access tokens are kept strictly in memory and are
+ * wiped on disconnect or process death; nothing is written to disk.
  */
 object GmailRepository {
 
-    const val GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-    private const val GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+    const val GMAIL_METADATA_SCOPE = "https://www.googleapis.com/auth/gmail.metadata"
+    const val USERINFO_EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
+    const val NOT_CONFIGURED_MESSAGE =
+        "Gmail OAuth is not configured in this build. Add REET_GOOGLE_WEB_CLIENT_ID as a GitHub Actions secret, " +
+            "register an Android OAuth client for com.reet.reetu2 with the APK signing SHA-1, and enable the Gmail API. " +
+            "Meanwhile use Notification Access for Gmail alerts."
 
-    private val _state = MutableStateFlow(GmailPanelState())
+    private const val GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+    private const val USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v3/userinfo"
+
+    /** Pure validation shared with tests: requires a Google OAuth Web Client ID. */
+    fun isOAuthConfigured(webClientId: String): Boolean {
+        val clean = webClientId.trim()
+        return clean.isNotBlank() &&
+            clean.endsWith(".apps.googleusercontent.com") &&
+            !clean.contains(' ') &&
+            !clean.contains('\n')
+    }
+
+    @Volatile
+    private var accessToken: String = ""
+
+    private val _state = MutableStateFlow(
+        GmailPanelState(oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID)),
+    )
     val state: StateFlow<GmailPanelState> = _state.asStateFlow()
 
-    fun loadInitialSession(context: Context, savedEmail: String) {
-        val token = SecretsStore(context).get(SecretsStore.KEY_GMAIL_ACCESS_TOKEN)
-        if (token.isNotBlank() && savedEmail.isNotBlank()) {
-            _state.value = _state.value.copy(
-                oauthConnected = true,
-                accountEmail = savedEmail,
-            )
-        }
+    /** Restores only the saved email label; the OAuth token is never restored from disk. */
+    fun loadInitialSession(savedEmail: String) {
+        val connected = accessToken.isNotBlank()
+        _state.value = _state.value.copy(
+            oauthConnected = connected,
+            accountEmail = if (connected) _state.value.accountEmail.ifBlank { savedEmail } else savedEmail,
+            statusError = null,
+        )
     }
 
     suspend fun onAccessTokenGranted(
-        context: Context,
         accessToken: String,
         onPersistEmail: suspend (String) -> Unit,
     ) {
         val clean = accessToken.trim()
         if (clean.isBlank()) return
-        withContext(Dispatchers.IO) {
-            SecretsStore(context).put(SecretsStore.KEY_GMAIL_ACCESS_TOKEN, clean)
-        }
+        this.accessToken = clean
         _state.value = _state.value.copy(
+            oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
             oauthConnected = true,
             statusError = null,
         )
-        refreshEmails(context, onPersistEmail = onPersistEmail)
+        refreshEmails(onPersistEmail = onPersistEmail)
     }
 
     fun reportAuthError(message: String) {
@@ -223,23 +255,33 @@ object GmailRepository {
         )
     }
 
-    suspend fun disconnect(context: Context, onClearEmail: suspend () -> Unit) {
-        withContext(Dispatchers.IO) {
-            SecretsStore(context).remove(SecretsStore.KEY_GMAIL_ACCESS_TOKEN)
-        }
+    fun reportNotConfigured() {
+        _state.value = _state.value.copy(
+            loading = false,
+            oauthConnected = false,
+            oauthConfigured = false,
+            statusError = NOT_CONFIGURED_MESSAGE,
+        )
+    }
+
+    suspend fun disconnect(onClearEmail: suspend () -> Unit) {
+        accessToken = ""
         onClearEmail()
-        _state.value = GmailPanelState()
+        _state.value = GmailPanelState(
+            oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
+        )
     }
 
     suspend fun refreshEmails(
-        context: Context,
         onPersistEmail: (suspend (String) -> Unit)? = null,
     ) {
-        val token = withContext(Dispatchers.IO) {
-            SecretsStore(context).get(SecretsStore.KEY_GMAIL_ACCESS_TOKEN)
-        }
+        val token = accessToken
         if (token.isBlank()) {
-            _state.value = _state.value.copy(oauthConnected = false, loading = false)
+            _state.value = _state.value.copy(
+                oauthConnected = false,
+                loading = false,
+                oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
+            )
             return
         }
         _state.value = _state.value.copy(loading = true, statusError = null)
@@ -257,12 +299,11 @@ object GmailRepository {
                     loading = false,
                     statusError = null,
                     lastSyncMs = System.currentTimeMillis(),
+                    oauthConfigured = isOAuthConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID),
                 )
             }
             is FetchOutcome.Unauthorized -> {
-                withContext(Dispatchers.IO) {
-                    SecretsStore(context).remove(SecretsStore.KEY_GMAIL_ACCESS_TOKEN)
-                }
+                accessToken = ""
                 _state.value = _state.value.copy(
                     oauthConnected = false,
                     loading = false,
@@ -318,24 +359,27 @@ object GmailRepository {
 
     private fun fetchInboxMetadata(token: String): FetchOutcome {
         return try {
-            val profileRes = httpGet("$GMAIL_API_BASE/profile", token)
-            if (profileRes.first == 401) return FetchOutcome.Unauthorized
-            if (profileRes.first !in 200..299) {
-                return FetchOutcome.Failure("Gmail API error HTTP ${profileRes.first}")
+            val userRes = httpGet(USERINFO_ENDPOINT, token)
+            if (userRes.first == 401) return FetchOutcome.Unauthorized
+            val email = if (userRes.first in 200..299) {
+                GmailApiParser.parseUserInfoEmail(userRes.second).orEmpty()
+            } else {
+                ""
             }
-            val email = GmailApiParser.parseProfileEmail(profileRes.second).orEmpty()
 
             val labelRes = httpGet("$GMAIL_API_BASE/labels/INBOX", token)
+            if (labelRes.first == 401) return FetchOutcome.Unauthorized
             val unreadCount = if (labelRes.first in 200..299) {
                 GmailApiParser.parseLabelUnreadCount(labelRes.second)
             } else {
                 null
             }
 
-            val listRes = httpGet("$GMAIL_API_BASE/messages?q=in:inbox&maxResults=8", token)
+            // gmail.metadata scope does not allow `q`; filter by labelId + metadata format only.
+            val listRes = httpGet("$GMAIL_API_BASE/messages?labelIds=INBOX&maxResults=6", token)
             if (listRes.first == 401) return FetchOutcome.Unauthorized
             if (listRes.first !in 200..299) {
-                return FetchOutcome.Failure("Unable to list inbox messages (HTTP ${listRes.first})")
+                return FetchOutcome.Failure("Unable to list inbox metadata (HTTP ${listRes.first})")
             }
 
             val ids = GmailApiParser.parseMessageIds(listRes.second)
@@ -343,10 +387,10 @@ object GmailRepository {
                 val url = "$GMAIL_API_BASE/messages/$id?format=metadata" +
                     "&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date"
                 val msgRes = httpGet(url, token)
-                if (msgRes.first in 200..299) {
-                    GmailApiParser.parseMessageMetadata(msgRes.second)
-                } else {
-                    null
+                when {
+                    msgRes.first == 401 -> return FetchOutcome.Unauthorized
+                    msgRes.first in 200..299 -> GmailApiParser.parseMessageMetadata(msgRes.second)
+                    else -> null
                 }
             }
             FetchOutcome.Success(email = email, unreadCount = unreadCount, items = items)

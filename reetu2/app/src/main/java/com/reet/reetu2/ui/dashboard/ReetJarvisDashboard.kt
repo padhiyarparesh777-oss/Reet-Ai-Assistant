@@ -138,10 +138,8 @@ fun ReetJarvisDashboard(
     val notificationState by NotificationFeedBus.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(settings.gmailConnectedEmail) {
-        GmailRepository.loadInitialSession(context, settings.gmailConnectedEmail)
-        if (settings.gmailConnectedEmail.isNotBlank()) {
-            GmailRepository.refreshEmails(context, onPersistEmail = onPersistGmailEmail)
-        }
+        // OAuth tokens are memory-only; a saved email label never restores a silent session.
+        GmailRepository.loadInitialSession(settings.gmailConnectedEmail)
     }
     LaunchedEffect(settings.notificationFeedEnabled) {
         NotificationFeedBus.setFeedEnabled(settings.notificationFeedEnabled)
@@ -220,7 +218,7 @@ fun ReetJarvisDashboard(
                                     onConnectGmail = connectGmail,
                                     onRefreshGmail = {
                                         scope.launch {
-                                            GmailRepository.refreshEmails(context, onPersistEmail = onPersistGmailEmail)
+                                            GmailRepository.refreshEmails(onPersistEmail = onPersistGmailEmail)
                                         }
                                     },
                                     onOpenEmail = { email ->
@@ -272,7 +270,7 @@ fun ReetJarvisDashboard(
                                     onConnectGmail = connectGmail,
                                     onRefreshGmail = {
                                         scope.launch {
-                                            GmailRepository.refreshEmails(context, onPersistEmail = onPersistGmailEmail)
+                                            GmailRepository.refreshEmails(onPersistEmail = onPersistGmailEmail)
                                         }
                                     },
                                     onOpenEmail = { email ->

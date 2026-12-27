@@ -5,6 +5,7 @@ import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.email.EmailItemSource
 import com.reet.reetu2.email.GmailApiParser
+import com.reet.reetu2.email.GmailRepository
 import com.reet.reetu2.notifications.LiveNotificationItem
 import com.reet.reetu2.notifications.NotificationCategory
 import com.reet.reetu2.notifications.NotificationFeedMapper
@@ -97,7 +98,7 @@ class JarvisDashboardAndTelemetryTests {
     }
 
     @Test
-    fun notificationFeedMapperCategorizesAppsAndFiltersNoise() {
+    fun notificationFeedMapperCategorizesAppsFiltersNoiseAndRedactsSensitiveTitles() {
         assertEquals(NotificationCategory.GMAIL, NotificationFeedMapper.categorize("com.google.android.gm"))
         assertEquals(NotificationCategory.WHATSAPP, NotificationFeedMapper.categorize("com.whatsapp"))
         assertEquals(NotificationCategory.WHATSAPP, NotificationFeedMapper.categorize("com.whatsapp.w4b"))
@@ -112,7 +113,7 @@ class JarvisDashboardAndTelemetryTests {
                 isOngoing = false,
                 isGroupSummary = false,
                 title = "Reetu listening",
-                preview = "Tap to talk",
+                hasContentIntent = true,
             ),
         )
         assertTrue(
@@ -122,7 +123,27 @@ class JarvisDashboardAndTelemetryTests {
                 isOngoing = false,
                 isGroupSummary = true,
                 title = "WhatsApp",
-                preview = "3 messages",
+                hasContentIntent = true,
+            ),
+        )
+        assertTrue(
+            NotificationFeedMapper.shouldIgnore(
+                packageName = "com.spotify.music",
+                selfPackageName = "com.reet.reetu2",
+                isOngoing = true,
+                isGroupSummary = false,
+                title = "Now playing",
+                hasContentIntent = true,
+            ),
+        )
+        assertTrue(
+            NotificationFeedMapper.shouldIgnore(
+                packageName = "com.whatsapp",
+                selfPackageName = "com.reet.reetu2",
+                isOngoing = false,
+                isGroupSummary = false,
+                title = "Aarav",
+                hasContentIntent = false,
             ),
         )
         assertFalse(
@@ -132,23 +153,28 @@ class JarvisDashboardAndTelemetryTests {
                 isOngoing = false,
                 isGroupSummary = false,
                 title = "Aarav",
-                preview = "Meeting at 4 PM today",
+                hasContentIntent = true,
             ),
         )
 
-        val preview = NotificationFeedMapper.extractBestPreview(
-            text = "Fallback",
-            bigText = "Expanded message\nwith newline",
-            subText = null,
-            textLines = null,
-            messagingLine = "Aarav: See you at 4 PM",
+        // Sensitive OTP/password headings are redacted before display or storage.
+        assertEquals("Sensitive alert", NotificationFeedMapper.sanitizeTitle("Your OTP is 123456"))
+        assertEquals("Sensitive alert", NotificationFeedMapper.sanitizeTitle("Password reset requested"))
+        assertEquals("Sensitive alert", NotificationFeedMapper.sanitizeTitle("Bank verification code"))
+        assertEquals("Aarav", NotificationFeedMapper.sanitizeTitle("  Aarav \n "))
+        assertEquals("", NotificationFeedMapper.sanitizeTitle(null))
+        assertEquals(
+            NotificationFeedMapper.MAX_TITLE_LENGTH,
+            NotificationFeedMapper.sanitizeTitle("A".repeat(150)).length,
         )
-        assertEquals("Aarav: See you at 4 PM", preview)
     }
 
     @Test
     fun gmailApiParserReadsMetadataWithoutExposingBodiesAndMergesLiveNotifications() {
-        assertEquals("reet@example.com", GmailApiParser.parseProfileEmail("""{"emailAddress":"reet@example.com"}"""))
+        assertEquals(
+            "reet@example.com",
+            GmailApiParser.parseUserInfoEmail("""{"sub":"123","email":"reet@example.com","verified_email":true}"""),
+        )
         assertEquals(12, GmailApiParser.parseLabelUnreadCount("""{"id":"INBOX","messagesUnread":12}"""))
         assertEquals(listOf("m1", "m2"), GmailApiParser.parseMessageIds("""{"messages":[{"id":"m1"},{"id":"m2"}]}"""))
 
@@ -175,6 +201,7 @@ class JarvisDashboardAndTelemetryTests {
         assertTrue(parsed.isUnread)
         assertEquals(EmailItemSource.OAUTH_API, parsed.source)
 
+        // Notification-sourced rows only carry sender/title; body/subject are never read.
         val notifFeed = NotificationFeedState(
             listenerConnected = true,
             items = listOf(
@@ -184,17 +211,22 @@ class JarvisDashboardAndTelemetryTests {
                     category = NotificationCategory.GMAIL,
                     appName = "Gmail",
                     title = "Google Security",
-                    preview = "New sign-in detected",
                     postTimeMs = 1798389900000L,
                 ),
             ),
         )
         val mergedVisible = GmailApiParser.mergeEmails(listOf(parsed), notifFeed, showPreviews = true)
         assertEquals(2, mergedVisible.size)
-        assertEquals("New sign-in detected", mergedVisible.first().subject)
+        assertEquals("New Gmail notification", mergedVisible.first().subject)
+        assertEquals("Google Security", mergedVisible.first().sender)
 
         val mergedHidden = GmailApiParser.mergeEmails(emptyList(), notifFeed, showPreviews = false)
         assertEquals("New Gmail notification (hidden)", mergedHidden.first().subject)
+
+        // Gmail OAuth is gated on a valid Web Client ID baked at build time.
+        assertFalse(GmailRepository.isOAuthConfigured(""))
+        assertFalse(GmailRepository.isOAuthConfigured("not-a-client-id"))
+        assertTrue(GmailRepository.isOAuthConfigured("1234567890-abc.apps.googleusercontent.com"))
     }
 
     @Test

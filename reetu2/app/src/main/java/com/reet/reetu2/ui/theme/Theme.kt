@@ -178,7 +178,7 @@ fun ReetuTheme(
     fontScale: Float = 1.0f,
     animations: Boolean = true,
     pinkTheme: Boolean = ReetuColors.isPinkTheme,
-    jarvisCyberTheme: Boolean = ReetuColors.isJarvisCyberTheme,
+    jarvisCyberTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val effectivePink = pinkTheme && !jarvisCyberTheme

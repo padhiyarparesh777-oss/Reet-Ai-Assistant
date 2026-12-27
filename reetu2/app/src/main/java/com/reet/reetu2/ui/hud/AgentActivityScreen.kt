@@ -401,9 +401,7 @@ fun AgentActivityContent(
                     }
                 }
 
-                item { Spacer(Modifier.height(ReetuSpacing.lg)) }
-            }
-        }
+        item { Spacer(Modifier.height(ReetuSpacing.lg)) }
     }
 }
 

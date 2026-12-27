@@ -117,8 +117,8 @@ internal val JARVIS_CYBER_PALETTE = ReetuPalette(
 )
 
 object ReetuColors {
-    private val paletteState = mutableStateOf(JARVIS_CYBER_PALETTE)
-    private val jarvisCyberState = mutableStateOf(true)
+    private val paletteState = mutableStateOf(OBSIDIAN_PALETTE)
+    private val jarvisCyberState = mutableStateOf(false)
 
     var isPinkTheme: Boolean
         get() = paletteState.value.isPink

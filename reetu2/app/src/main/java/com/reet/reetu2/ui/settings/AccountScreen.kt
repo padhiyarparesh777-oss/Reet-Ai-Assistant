@@ -96,7 +96,7 @@ fun AccountScreen(
         if (emailDraft != settings.userEmail) emailDraft = settings.userEmail
     }
     LaunchedEffect(settings.gmailConnectedEmail) {
-        GmailRepository.loadInitialSession(context, settings.gmailConnectedEmail)
+        GmailRepository.loadInitialSession(settings.gmailConnectedEmail)
     }
 
     val googleConnected = settings.googleAccountId.isNotBlank()
@@ -311,10 +311,15 @@ fun AccountScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Connect Gmail via Google OAuth (read-only metadata: sender, subject, time, unread count). Passwords and full email bodies are never stored or exposed.",
+                    text = "Connect Gmail via Google OAuth (metadata-only: sender, subject, time, unread count). " +
+                        "Passwords and email bodies are never requested, stored or exposed. " +
+                        "The access token stays in memory only and clears when the app closes.",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                 )
+                if (!gmailState.oauthConfigured) {
+                    InlineBanner(message = GmailRepository.NOT_CONFIGURED_MESSAGE, tone = StatusTone.WARNING)
+                }
                 gmailState.statusError?.let { err ->
                     InlineBanner(message = err, tone = StatusTone.WARNING)
                 }
@@ -336,7 +341,7 @@ fun AccountScreen(
                         Button(
                             onClick = {
                                 scope.launch {
-                                    GmailRepository.refreshEmails(context) { email ->
+                                    GmailRepository.refreshEmails { email ->
                                         viewModel.updateSettings { it.copy(gmailConnectedEmail = email) }
                                     }
                                 }
@@ -353,7 +358,7 @@ fun AccountScreen(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    GmailRepository.disconnect(context) {
+                                    GmailRepository.disconnect {
                                         viewModel.updateSettings { it.copy(gmailConnectedEmail = "") }
                                     }
                                 }
@@ -376,7 +381,11 @@ fun AccountScreen(
                     ) {
                         Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Connect Gmail (OAuth)", style = type.label, color = ReetuColors.accentInk)
+                        Text(
+                            if (gmailState.oauthConfigured) "Connect Gmail (metadata only)" else "Gmail OAuth not configured",
+                            style = type.label,
+                            color = ReetuColors.accentInk,
+                        )
                     }
                 }
             }

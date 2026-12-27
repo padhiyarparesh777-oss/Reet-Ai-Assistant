@@ -488,13 +488,21 @@ fun EmailsAndNotificationsPanel(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        } else if (!gmailState.oauthConfigured) {
+            Text(
+                text = "Gmail OAuth not configured — using Notification Access.",
+                color = ReetuColors.hudAmber,
+                fontSize = 9.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         gmailState.statusError?.let { err ->
             Text(
                 text = err,
                 color = ReetuColors.hudAmber,
                 fontSize = 9.sp,
-                maxLines = 2,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -570,7 +578,8 @@ fun EmailsAndNotificationsPanel(
                         badge = tag,
                         badgeColor = color,
                         headline = "${item.appName} · ${item.title}",
-                        subline = if (showPreviews) item.preview else "Message preview hidden",
+                        // Privacy-safe: notification body/snippets are never stored or shown.
+                        subline = "Tap to open in ${item.appName}",
                         timeText = TelemetryFormatters.formatRelativeTime(item.postTimeMs),
                         unread = true,
                         onClick = { onOpenNotification(item) },

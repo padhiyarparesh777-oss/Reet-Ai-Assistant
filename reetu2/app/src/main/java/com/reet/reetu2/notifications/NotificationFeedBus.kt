@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,13 +21,17 @@ enum class NotificationCategory(val label: String) {
     OTHER("App"),
 }
 
+/**
+ * Privacy-safe live notification entry: only app/package, sender/title (sanitized),
+ * post time, keys and the original content PendingIntent are retained.
+ * Message bodies, snippets, OTPs and other notification content are never read or stored.
+ */
 data class LiveNotificationItem(
     val key: String,
     val packageName: String,
     val category: NotificationCategory,
     val appName: String,
     val title: String,
-    val preview: String,
     val postTimeMs: Long,
     val isOngoing: Boolean = false,
     val contentIntent: PendingIntent? = null,
@@ -44,7 +47,8 @@ data class NotificationFeedState(
 
 /**
  * Pure Kotlin mapper & filter for Android StatusBarNotification data so
- * categorization, noise filtering, and preview extraction are unit-tested on JVM.
+ * categorization, noise filtering and title sanitization are unit-tested on JVM.
+ * Never reads EXTRA_TEXT / EXTRA_BIG_TEXT / EXTRA_TEXT_LINES / EXTRA_MESSAGES.
  */
 object NotificationFeedMapper {
 
@@ -56,10 +60,16 @@ object NotificationFeedMapper {
         "org.telegram.messenger.web",
         "org.thunderdog.challegram",
     )
-    private val NOISE_PACKAGES = setOf(
-        "com.android.systemui",
-        "com.google.android.gms",
-        "com.android.providers.downloads",
+
+    const val SENSITIVE_ALERT_TITLE = "Sensitive alert"
+    const val MAX_TITLE_LENGTH = 80
+
+    private val SENSITIVE_TITLE_REGEX = Regex(
+        "(?i)\\b(" +
+            "otp|one[-\\s]?time\\s?(code|password|pin)?|password|passcode|pin|cvv|" +
+            "verification\\s?(code|link)?|verify|2fa|two[-\\s]?factor|" +
+            "login\\s?code|security\\s?code|recovery\\s?code|reset\\s?code" +
+            ")\\b",
     )
 
     fun categorize(packageName: String): NotificationCategory = when {
@@ -72,43 +82,33 @@ object NotificationFeedMapper {
         else -> NotificationCategory.OTHER
     }
 
+    /**
+     * Sanitizes notification title/sender text: collapses whitespace to a single line,
+     * redacts sensitive OTP/password/PIN style headings, and caps the display length.
+     */
+    fun sanitizeTitle(raw: CharSequence?): String {
+        val singleLine = raw?.toString().orEmpty()
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (singleLine.isEmpty()) return ""
+        if (SENSITIVE_TITLE_REGEX.containsMatchIn(singleLine)) return SENSITIVE_ALERT_TITLE
+        return singleLine.take(MAX_TITLE_LENGTH)
+    }
+
     fun shouldIgnore(
         packageName: String,
         selfPackageName: String,
         isOngoing: Boolean,
         isGroupSummary: Boolean,
         title: String,
-        preview: String,
+        hasContentIntent: Boolean,
     ): Boolean {
         if (packageName.isBlank() || packageName == selfPackageName) return true
         if (isGroupSummary) return true
-        if (isOngoing && packageName in NOISE_PACKAGES) return true
-        if (isOngoing && categorize(packageName) == NotificationCategory.OTHER) return true
-        if (title.isBlank() && preview.isBlank()) return true
+        if (isOngoing) return true
+        if (!hasContentIntent) return true
+        if (title.isBlank()) return true
         return false
-    }
-
-    fun extractBestPreview(
-        text: CharSequence?,
-        bigText: CharSequence?,
-        subText: CharSequence?,
-        textLines: Array<CharSequence>?,
-        messagingLine: String?,
-    ): String {
-        val candidates = listOf(
-            messagingLine,
-            textLines?.lastOrNull()?.toString(),
-            bigText?.toString(),
-            text?.toString(),
-            subText?.toString(),
-        )
-        return candidates
-            .firstOrNull { !it.isNullOrBlank() }
-            ?.trim()
-            ?.replace('\n', ' ')
-            ?.replace(Regex("""\s+"""), " ")
-            ?.take(220)
-            .orEmpty()
     }
 
     fun defaultAppName(packageName: String, resolvedLabel: String?): String {
@@ -239,24 +239,17 @@ object NotificationFeedBus {
     private fun toItem(context: Context, sbn: StatusBarNotification): LiveNotificationItem? {
         val pkg = sbn.packageName.orEmpty()
         val notif = sbn.notification ?: return null
-        val extras = notif.extras ?: Bundle.EMPTY
+        val extras = notif.extras
         val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
             (notif.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
         val isGroupSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
-            ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
-            ?: ""
-
-        val messagingLine = extractLatestMessagingLine(extras)
-        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-        val preview = NotificationFeedMapper.extractBestPreview(
-            text = extras.getCharSequence(Notification.EXTRA_TEXT),
-            bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT),
-            subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT),
-            textLines = textLines,
-            messagingLine = messagingLine,
-        )
+        // Strictly title/sender only — never read EXTRA_TEXT, EXTRA_BIG_TEXT,
+        // EXTRA_TEXT_LINES, EXTRA_MESSAGES or any body/snippet extras.
+        val rawTitle = extras?.getCharSequence(Notification.EXTRA_TITLE)
+            ?: extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+        val title = NotificationFeedMapper.sanitizeTitle(rawTitle)
+        val contentIntent = notif.contentIntent
 
         if (NotificationFeedMapper.shouldIgnore(
                 packageName = pkg,
@@ -264,7 +257,7 @@ object NotificationFeedBus {
                 isOngoing = isOngoing,
                 isGroupSummary = isGroupSummary,
                 title = title,
-                preview = preview,
+                hasContentIntent = contentIntent != null,
             )
         ) {
             return null
@@ -272,35 +265,16 @@ object NotificationFeedBus {
 
         val resolvedLabel = resolveAppLabel(context.packageManager, pkg)
         val appName = NotificationFeedMapper.defaultAppName(pkg, resolvedLabel)
-        val displayTitle = title.ifBlank { appName }
         return LiveNotificationItem(
             key = sbn.key,
             packageName = pkg,
             category = NotificationFeedMapper.categorize(pkg),
             appName = appName,
-            title = displayTitle,
-            preview = preview.ifBlank { displayTitle },
+            title = title,
             postTimeMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
             isOngoing = isOngoing,
-            contentIntent = notif.contentIntent,
+            contentIntent = contentIntent,
         )
-    }
-
-    @Suppress("DEPRECATION")
-    private fun extractLatestMessagingLine(extras: Bundle): String? {
-        val rawMsgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            extras.getParcelableArray(Notification.EXTRA_MESSAGES, Bundle::class.java)
-        } else {
-            extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.filterIsInstance<Bundle>()?.toTypedArray()
-        } ?: return null
-        val last = rawMsgs.lastOrNull() ?: return null
-        val sender = last.getCharSequence("sender")?.toString()?.trim().orEmpty()
-        val text = last.getCharSequence("text")?.toString()?.trim().orEmpty()
-        return when {
-            sender.isNotEmpty() && text.isNotEmpty() -> "$sender: $text"
-            text.isNotEmpty() -> text
-            else -> null
-        }
     }
 
     private fun resolveAppLabel(pm: PackageManager, packageName: String): String? = runCatching {

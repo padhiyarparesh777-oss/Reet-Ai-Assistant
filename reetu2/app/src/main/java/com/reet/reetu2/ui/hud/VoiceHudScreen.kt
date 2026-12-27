@@ -757,7 +757,7 @@ fun VoiceHudScreen(
             .navigationBarsPadding(),
     ) {
         when {
-            settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD -> {
+            settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD || settings.jarvisModeEnabled -> {
                 Box(modifier = Modifier.fillMaxSize()) {
                     ReetJarvisDashboard(
                         settings = settings,

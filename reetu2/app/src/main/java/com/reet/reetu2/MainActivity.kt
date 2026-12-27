@@ -494,11 +494,11 @@ private fun ReetuAppShell(
         }
     }
 
-    LaunchedEffect(screen, settings.hudDashboardMode, settings.dashboardOrientation) {
+    LaunchedEffect(screen, settings.hudDashboardMode, settings.dashboardOrientation, settings.jarvisModeEnabled) {
         val activity = context as? Activity ?: return@LaunchedEffect
         val targetOrientation = if (
             screen == Screen.HUD &&
-            settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD
+            (settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD || settings.jarvisModeEnabled)
         ) {
             when (settings.dashboardOrientation) {
                 DashboardOrientation.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -517,7 +517,7 @@ private fun ReetuAppShell(
         fontScale = settings.fontScale,
         animations = settings.animations,
         pinkTheme = settings.cutePinkThemeEnabled,
-        jarvisCyberTheme = settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD,
+        jarvisCyberTheme = settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD || settings.jarvisModeEnabled,
     ) {
         val animationsEnabled = LocalAnimationsEnabled.current
         Box(
