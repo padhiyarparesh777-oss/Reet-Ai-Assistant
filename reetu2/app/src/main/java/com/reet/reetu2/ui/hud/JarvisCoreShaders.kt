@@ -1,10 +1,12 @@
 package com.reet.reetu2.ui.hud
 
 /**
- * GLSL ES 3.00 shaders for the REET AI JARVIS RF Particle Energy Core:
- * Glowing emerald-green heart, neon cyan particle trails, connected RF links,
- * irregular tilted 3D orbital rings, dynamic Thinking pattern harmonics,
- * and audio-reactive Speaking/Listening expansion on pure #000000 black.
+ * GLSL ES 3.00 shaders for the upgraded Organic 3D Neural Particle Orbit Core:
+ * - Transparent RGBA premultiplied compositing (zero opaque square background)
+ * - Smooth `uThemeMix` morph between REET AI (0.0: Neon Pink + Magenta + Rose)
+ *   and JARVIS AI (1.0: Neon Cyan + Emerald Green + Mint)
+ * - Irregular multi-orbit 3D particle precession, connected synaptic filaments,
+ *   soft volumetric center aura, and voice/state wave harmonics.
  */
 internal object JarvisCoreShaders {
 
@@ -23,48 +25,64 @@ uniform float uGlow;
 uniform float uAlertTint;
 uniform float uScanPulse;
 uniform float uPattern;
+uniform float uThemeMix;
 uniform mat4 uViewProj;
 
 vec3 jarvisDisplace(vec3 p, float kind) {
     float t = uTime;
-    // Breathing + voice-synchronized rhythmic radial expansion
-    float voicePulse = 0.145 * uBass + 0.085 * uAmp - 0.032 * uAmp * sin(t * 9.0);
-    float breathe = 1.0 + 0.038 * sin(t * 0.95) + voicePulse;
+    // Organic breathing + fluid voice-synchronized radial expansion
+    float voicePulse = 0.145 * uBass + 0.088 * uAmp - 0.026 * uAmp * sin(t * 8.4);
+    float breathe = 1.0 + 0.036 * sin(t * 0.92 + p.x * 1.4) + voicePulse;
     vec3 q = p * breathe;
 
-    // Orbital trail particles swirl subtly along their tangent plane
+    // Orbital stream particles precess differentially in 3D space
     if (kind > 1.5) {
-        float ang = t * (0.32 + 0.45 * uEnergy) + length(p.xy) * 0.6;
-        float c = cos(ang * 0.18);
-        float s = sin(ang * 0.18);
+        float ang = t * (0.28 + 0.42 * uEnergy) + length(p.xy) * 0.72;
+        float c = cos(ang * 0.19);
+        float s = sin(ang * 0.19);
         q.xz = mat2(c, -s, s, c) * q.xz;
+        float tiltAng = sin(t * 0.35) * (0.06 + 0.08 * uPattern);
+        float ct = cos(tiltAng);
+        float st = sin(tiltAng);
+        q.yz = mat2(ct, -st, st, ct) * q.yz;
     }
 
-    // RF turbulence + complex Thinking interference harmonics
-    float rfAmp = 0.012 + 0.024 * uEnergy + 0.055 * uAmp + 0.038 * uMid + 0.060 * uPattern;
+    // Neural RF turbulence + intelligent harmonic traveling waves during Thinking/Processing
+    float rfAmp = 0.014 + 0.026 * uEnergy + 0.058 * uAmp + 0.040 * uMid + 0.065 * uPattern;
     q += rfAmp * vec3(
-        sin(p.y * (4.6 + 2.4 * uPattern) + t * (1.4 + 1.8 * uPattern)) + 0.45 * cos(p.z * 7.2 - t * 1.3),
-        sin(p.z * (4.9 + 2.2 * uPattern) + t * (1.2 + 1.6 * uPattern) + 1.5) + 0.45 * sin(p.x * 6.5 + t * 1.7),
-        cos(p.x * (4.4 + 2.5 * uPattern) - t * (1.1 + 1.5 * uPattern) + 2.7) + 0.45 * sin(p.y * 6.9 - t * 1.4)
+        sin(p.y * (4.4 + 2.6 * uPattern) + t * (1.35 + 1.85 * uPattern)) + 0.48 * cos(p.z * 7.0 - t * 1.25),
+        sin(p.z * (4.8 + 2.3 * uPattern) + t * (1.18 + 1.65 * uPattern) + 1.6) + 0.48 * sin(p.x * 6.4 + t * 1.62),
+        cos(p.x * (4.3 + 2.4 * uPattern) - t * (1.08 + 1.55 * uPattern) + 2.8) + 0.48 * sin(p.y * 6.8 - t * 1.38)
     );
     return q;
 }
 """
 
     private const val COLOR_RAMP_GLSL = """
-vec3 jarvisRamp(float h, float pattern, float alertTint, float scanPulse) {
-    vec3 deepCyan = vec3(0.00, 0.46, 0.64);
-    vec3 neonCyan = vec3(0.00, 0.92, 1.00);
-    vec3 emerald  = vec3(0.00, 1.00, 0.56);
-    vec3 mintCore = vec3(0.84, 1.00, 0.93);
-    vec3 c = mix(deepCyan, neonCyan, smoothstep(0.0, 0.34, h));
-    c = mix(c, emerald, smoothstep(0.32, 0.74, h));
-    c = mix(c, mintCore, smoothstep(0.72, 1.0, h) * 0.88);
-    // Subtle amber RF resonance during Thinking / Processing
-    vec3 amber = vec3(1.00, 0.74, 0.16);
-    c = mix(c, amber, clamp(pattern * 0.22 * (1.0 - h), 0.0, 0.25));
-    c = mix(c, vec3(0.78, 1.00, 0.96), clamp(scanPulse * 0.28, 0.0, 0.32));
-    c = mix(c, vec3(1.00, 0.32, 0.28), clamp(alertTint * 0.62, 0.0, 0.65));
+vec3 neuralRamp(float h, float pattern, float alertTint, float scanPulse, float themeMix) {
+    // REET AI (themeMix = 0.0): Wine Magenta -> Electric Magenta -> Neon Pink -> Rose Plasma Core
+    vec3 reetDeep = vec3(0.46, 0.04, 0.38);
+    vec3 reetMag  = vec3(0.88, 0.14, 0.85);
+    vec3 reetPink = vec3(1.00, 0.18, 0.58);
+    vec3 reetCore = vec3(1.00, 0.88, 0.96);
+    vec3 reetCol = mix(reetDeep, reetMag, smoothstep(0.0, 0.34, h));
+    reetCol = mix(reetCol, reetPink, smoothstep(0.32, 0.74, h));
+    reetCol = mix(reetCol, reetCore, smoothstep(0.72, 1.0, h) * 0.92);
+
+    // JARVIS AI (themeMix = 1.0): Deep Cyber Cyan -> Neon Cyan -> Emerald Green -> Mint Core
+    vec3 jDeep = vec3(0.00, 0.44, 0.65);
+    vec3 jCyan = vec3(0.00, 0.94, 1.00);
+    vec3 jGrn  = vec3(0.00, 1.00, 0.56);
+    vec3 jCore = vec3(0.86, 1.00, 0.94);
+    vec3 jCol = mix(jDeep, jCyan, smoothstep(0.0, 0.34, h));
+    jCol = mix(jCol, jGrn, smoothstep(0.32, 0.74, h));
+    jCol = mix(jCol, jCore, smoothstep(0.72, 1.0, h) * 0.92);
+
+    vec3 c = mix(reetCol, jCol, clamp(themeMix, 0.0, 1.0));
+    vec3 waveHighlight = mix(vec3(0.98, 0.58, 1.00), vec3(1.00, 0.74, 0.18), clamp(themeMix, 0.0, 1.0));
+    c = mix(c, waveHighlight, clamp(pattern * 0.24 * (1.0 - h * 0.35), 0.0, 0.26));
+    c = mix(c, vec3(0.94, 0.97, 1.00), clamp(scanPulse * 0.26, 0.0, 0.28));
+    c = mix(c, vec3(1.00, 0.28, 0.32), clamp(alertTint * 0.62, 0.0, 0.65));
     return c;
 }
 """
@@ -87,14 +105,14 @@ void main() {
     vec4 clip = uViewProj * vec4(p, 1.0);
     gl_Position = clip;
     float depth = max(0.65, clip.w);
-    float twinkle = 0.72 + 0.28 * sin(uTime * (1.8 + aPhase * 1.4) + aPhase * 6.2831853);
-    float pulse = 0.65 + 0.35 * sin(aPhase * 10.0 + uTime * 7.5);
-    float size = aSize * uSizeBoost * (0.85 + 0.38 * uEnergy + 0.58 * uAmp * pulse);
+    float twinkle = 0.72 + 0.28 * sin(uTime * (1.7 + aPhase * 1.5) + aPhase * 6.2831853);
+    float pulse = 0.65 + 0.35 * sin(aPhase * 10.0 + uTime * 7.2);
+    float size = aSize * uSizeBoost * (0.85 + 0.36 * uEnergy + 0.56 * uAmp * pulse);
     gl_PointSize = clamp(size * uPointScale * (4.1 / depth) * twinkle, 1.0, min(36.0, uMaxPointSize));
     vHeat = clamp(aHeat * (0.86 + 0.28 * uEnergy) + 0.14 * uBass, 0.0, 1.0);
     vPhase = aPhase;
     vKind = aKind;
-    vAlpha = (0.58 + 0.42 * twinkle) * (0.82 + 0.38 * uEnergy + 0.34 * uAmp);
+    vAlpha = (0.58 + 0.42 * twinkle) * (0.82 + 0.36 * uEnergy + 0.34 * uAmp);
 }
 """
 
@@ -107,6 +125,7 @@ uniform float uAmp;
 uniform float uAlertTint;
 uniform float uScanPulse;
 uniform float uPattern;
+uniform float uThemeMix;
 in float vHeat;
 in float vPhase;
 in float vKind;
@@ -118,26 +137,28 @@ void main() {
     float r = length(pc);
     if (r > 1.0) discard;
     float core = 1.0 - smoothstep(0.0, 1.0, r);
-    vec3 col = jarvisRamp(vHeat, uPattern, uAlertTint, uScanPulse);
+    vec3 col = neuralRamp(vHeat, uPattern, uAlertTint, uScanPulse, uThemeMix);
+    vec3 hotCore = mix(vec3(1.0, 0.90, 0.97), vec3(0.90, 1.0, 0.96), clamp(uThemeMix, 0.0, 1.0));
     float alpha;
     if (vKind < 0.5) {
-        float glow = pow(core, 2.0);
+        float glow = pow(core, 2.05);
         alpha = glow * (0.54 + 0.46 * core);
-        col = mix(col, vec3(0.88, 1.0, 0.94), pow(core, 3.8) * (0.32 + 0.46 * vHeat));
+        col = mix(col, hotCore, pow(core, 3.8) * (0.34 + 0.46 * vHeat));
     } else if (vKind < 1.5) {
         float d = abs(pc.x) + abs(pc.y);
         if (d > 0.94) discard;
         float dia = 1.0 - smoothstep(0.10, 0.94, d);
         alpha = dia * 0.94;
-        col = mix(col, vec3(0.92, 1.0, 0.98), 0.34 + 0.52 * core);
+        col = mix(col, hotCore, 0.32 + 0.52 * core);
     } else {
-        float trail = pow(core, 1.7);
-        alpha = trail * 0.86;
-        col = mix(col, vec3(0.0, 0.96, 1.0), 0.35);
+        float trail = pow(core, 1.72);
+        alpha = trail * 0.88;
+        vec3 outerEdge = mix(vec3(0.96, 0.32, 0.90), vec3(0.0, 0.96, 1.0), clamp(uThemeMix, 0.0, 1.0));
+        col = mix(col, outerEdge, 0.32);
     }
     float shimmer = 0.82 + 0.18 * sin(uTime * 2.5 + vPhase * 3.0);
     alpha *= vAlpha * shimmer * (0.84 + 0.32 * uEnergy);
-    fragColor = vec4(col * alpha, 1.0);
+    fragColor = vec4(col * alpha, alpha);
 }
 """
 
@@ -165,16 +186,18 @@ uniform float uLineAlpha;
 uniform float uAlertTint;
 uniform float uScanPulse;
 uniform float uPattern;
+uniform float uThemeMix;
 in float vHeat;
 in float vPhase;
 out vec4 fragColor;
 """ + COLOR_RAMP_GLSL + """
 void main() {
-    float flow = 0.68 + 0.32 * sin(vPhase * 6.0 - uTime * (2.2 + 1.4 * uEnergy));
-    float pulse = pow(clamp(0.5 + 0.5 * sin(vPhase * 6.2831853 - uTime * 2.8), 0.0, 1.0), 2.5);
-    vec3 col = jarvisRamp(0.24 + 0.62 * vHeat, uPattern, uAlertTint, uScanPulse);
-    float intensity = (0.36 + 0.40 * uEnergy + 0.32 * uAmp + 0.60 * pulse) * uLineAlpha * flow;
-    fragColor = vec4(col * intensity, 1.0);
+    float waveSpeed = 2.1 + 1.5 * uEnergy + 2.2 * uPattern;
+    float flow = 0.64 + 0.36 * sin(vPhase * 6.0 - uTime * waveSpeed);
+    float pulse = pow(clamp(0.5 + 0.5 * sin(vPhase * 6.2831853 - uTime * (waveSpeed * 1.2)), 0.0, 1.0), 2.4);
+    vec3 col = neuralRamp(0.22 + 0.64 * vHeat, uPattern, uAlertTint, uScanPulse, uThemeMix);
+    float intensity = (0.34 + 0.38 * uEnergy + 0.34 * uAmp + 0.62 * pulse) * uLineAlpha * flow;
+    fragColor = vec4(col * intensity, intensity);
 }
 """
 
@@ -214,6 +237,7 @@ uniform float uShardAlpha;
 uniform float uAlertTint;
 uniform float uScanPulse;
 uniform float uPattern;
+uniform float uThemeMix;
 in vec3 vBary;
 in float vHeat;
 in float vPhase;
@@ -223,9 +247,9 @@ void main() {
     float edge = min(vBary.x, min(vBary.y, vBary.z));
     float line = 1.0 - smoothstep(0.0, 0.10, edge);
     float shimmer = 0.58 + 0.42 * sin(uTime * 2.1 + vPhase * 3.0);
-    vec3 col = jarvisRamp(vHeat, uPattern, uAlertTint, uScanPulse);
+    vec3 col = neuralRamp(vHeat, uPattern, uAlertTint, uScanPulse, uThemeMix);
     float alpha = (0.14 + 0.86 * line) * shimmer * uShardAlpha * (0.65 + 0.55 * uEnergy + 0.40 * uAmp);
-    fragColor = vec4(col * alpha, 1.0);
+    fragColor = vec4(col * alpha, alpha);
 }
 """
 
@@ -236,23 +260,47 @@ uniform sampler2D uBloom;
 uniform float uExposure;
 uniform float uEnergy;
 uniform float uAmp;
+uniform float uBass;
 uniform float uGlow;
 uniform float uAlertTint;
 uniform float uScanPulse;
+uniform float uThemeMix;
 in vec2 vUv;
 out vec4 fragColor;
 void main() {
+    vec2 centered = vUv - 0.5;
+    float dist = length(centered);
+
+    // Soft volumetric central energy aura (zero geometric edge or solid box)
+    float k = 28.0 - 7.5 * clamp(uEnergy + uBass * 0.65, 0.0, 1.45);
+    float halo = exp(-dist * dist * k) * (0.16 + 0.14 * uEnergy + 0.22 * uBass + 0.08 * uGlow);
+    vec3 reetHalo = vec3(1.00, 0.22, 0.68);
+    vec3 jarvisHalo = vec3(0.00, 0.96, 0.68);
+    vec3 coreHalo = mix(reetHalo, jarvisHalo, clamp(uThemeMix, 0.0, 1.0)) * halo;
+
     vec3 scene = texture(uScene, vUv).rgb;
     vec3 bloom = texture(uBloom, vUv).rgb;
-    vec3 c = scene + bloom * (0.98 + 0.65 * uEnergy + 0.35 * uAmp);
-    c *= uExposure * (0.84 + 0.28 * uGlow) * (1.0 + 0.30 * uEnergy);
+    vec3 c = scene + bloom * (1.02 + 0.62 * uEnergy + 0.34 * uAmp) + coreHalo;
+    c *= uExposure * (0.85 + 0.26 * uGlow) * (1.0 + 0.28 * uEnergy);
     c = 1.0 - exp(-c * 1.28);
-    c *= mix(vec3(0.95, 1.02, 1.04), vec3(1.08, 0.68, 0.62), clamp(uAlertTint * 0.55, 0.0, 0.55));
+
+    vec3 tintReet = vec3(1.04, 0.92, 1.02);
+    vec3 tintJarvis = vec3(0.94, 1.02, 1.04);
+    vec3 baseTint = mix(tintReet, tintJarvis, clamp(uThemeMix, 0.0, 1.0));
+    c *= mix(baseTint, vec3(1.08, 0.64, 0.60), clamp(uAlertTint * 0.55, 0.0, 0.55));
     c *= 1.0 + clamp(uScanPulse * 0.14, 0.0, 0.14);
-    vec2 d = vUv - 0.5;
-    float vig = 1.0 - 0.28 * smoothstep(0.32, 0.78, length(d));
-    c *= vig;
-    fragColor = vec4(max(c, vec3(0.0)), 1.0);
+
+    // Smooth radial border falloff to exact 0.0 so the TextureView never shows square edges
+    float edgeFade = 1.0 - smoothstep(0.64, 0.98, dist * 2.0);
+    c = max(c, vec3(0.0)) * edgeFade;
+    float peak = max(c.r, max(c.g, c.b));
+    float luma = dot(c, vec3(0.299, 0.587, 0.114));
+    float alpha = clamp(peak * 1.42 + luma * 0.22, 0.0, 1.0) * edgeFade;
+    if (alpha < 0.003) {
+        fragColor = vec4(0.0);
+    } else {
+        fragColor = vec4(min(c, vec3(alpha)), alpha);
+    }
 }
 """
 }

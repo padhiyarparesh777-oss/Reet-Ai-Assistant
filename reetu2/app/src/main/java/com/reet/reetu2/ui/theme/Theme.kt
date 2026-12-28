@@ -2,6 +2,9 @@ package com.reet.reetu2.ui.theme
 
 import android.app.Activity
 import android.provider.Settings
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -12,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -24,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.reet.reetu2.core.AccentColor
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.ThemeMode
 
 @Immutable
@@ -179,10 +184,10 @@ fun ReetuTheme(
     animations: Boolean = true,
     pinkTheme: Boolean = ReetuColors.isPinkTheme,
     jarvisCyberTheme: Boolean = false,
+    activeAgent: AgentId = AgentId.REET,
     content: @Composable () -> Unit,
 ) {
     val effectivePink = pinkTheme && !jarvisCyberTheme
-    ReetuColors.applyTheme(pinkTheme = effectivePink, jarvisCyberTheme = jarvisCyberTheme)
     val context = LocalContext.current
     val systemAnimatorScale = remember(context) {
         runCatching {
@@ -194,8 +199,29 @@ fun ReetuTheme(
         }.getOrDefault(1f)
     }
     val effectiveAnimations = animations && systemAnimatorScale > 0f
-    val tokens = remember(fontScale, effectivePink, jarvisCyberTheme) { buildReetuTypography(fontScale) }
-    val colorScheme = remember(effectivePink, jarvisCyberTheme) { buildReetuColorScheme(effectivePink) }
+    val cyberMix by animateFloatAsState(
+        targetValue = if (activeAgent == AgentId.JARVIS) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (effectiveAnimations && jarvisCyberTheme) 560 else 0,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "agentPaletteMix",
+    )
+    if (jarvisCyberTheme) {
+        ReetuColors.applyCyberMix(
+            mix = cyberMix,
+            activeAgent = activeAgent,
+            jarvisCyberTheme = true,
+        )
+    } else {
+        ReetuColors.applyTheme(
+            pinkTheme = effectivePink,
+            jarvisCyberTheme = false,
+            activeAgent = activeAgent,
+        )
+    }
+    val tokens = remember(fontScale, effectivePink, jarvisCyberTheme, activeAgent) { buildReetuTypography(fontScale) }
+    val colorScheme = remember(effectivePink, jarvisCyberTheme, activeAgent) { buildReetuColorScheme(effectivePink) }
 
     val base = Typography()
     val materialTypography = Typography(

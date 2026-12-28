@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -58,6 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.BuildConfig
+import com.reet.reetu2.agent.AgentConfigPolicy
+import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.email.GmailRepository
@@ -121,6 +127,8 @@ fun ReetJarvisDashboard(
     onToggleFloatingOrb: () -> Unit,
     onClearQueue: () -> Unit,
     onCycleOrientation: (DashboardOrientation) -> Unit,
+    onSwitchAgent: (AgentId) -> Unit,
+    onSelectAgentMode: (AgentMode) -> Unit,
     onPersistGmailEmail: suspend (String) -> Unit,
     onRefreshPermissions: () -> Unit,
     onToast: (String) -> Unit,
@@ -163,6 +171,8 @@ fun ReetJarvisDashboard(
     ) { onRefreshPermissions() }
 
     val autoReady = perms.accessibilityOn && perms.overlayGranted
+    val activeAgent = AgentConfigPolicy.activeAgent(settings)
+    val activeAgentMode = AgentConfigPolicy.profileFor(settings, activeAgent).mode
 
     Box(
         modifier = modifier
@@ -175,8 +185,12 @@ fun ReetJarvisDashboard(
             JarvisTopStatusBar(
                 telemetry = telemetry,
                 orbState = orbState,
+                activeAgent = activeAgent,
+                activeAgentMode = activeAgentMode,
                 orientation = settings.dashboardOrientation,
                 conversationCount = conversationCount,
+                onSwitchAgent = onSwitchAgent,
+                onSelectAgentMode = onSelectAgentMode,
                 onCycleOrientation = {
                     val next = when (settings.dashboardOrientation) {
                         DashboardOrientation.AUTO -> DashboardOrientation.LANDSCAPE
@@ -366,8 +380,12 @@ fun ReetJarvisDashboard(
 private fun JarvisTopStatusBar(
     telemetry: TelemetrySnapshot,
     orbState: OrbState,
+    activeAgent: AgentId,
+    activeAgentMode: AgentMode,
     orientation: DashboardOrientation,
     conversationCount: Int,
+    onSwitchAgent: (AgentId) -> Unit,
+    onSelectAgentMode: (AgentMode) -> Unit,
     onCycleOrientation: () -> Unit,
     onOpenChat: () -> Unit,
     onShowRecent: () -> Unit,
@@ -384,188 +402,363 @@ private fun JarvisTopStatusBar(
         OrbState.THINKING -> "NEURAL PROCESSING"
         OrbState.ANALYZING_SCREEN, OrbState.ACTING -> "SYSTEM AUTOMATION"
         OrbState.SPEAKING -> "AUDIO OUTPUT LIVE"
-        else -> "ALL SYSTEMS OPERATIONAL"
+        else -> if (activeAgent == AgentId.JARVIS) "ALL SYSTEMS OPERATIONAL" else "COMPANION ONLINE"
     }
     val statusCol = when (orbState) {
         OrbState.ERROR -> ReetuColors.danger
         OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING -> ReetuColors.hudAmber
         else -> ReetuColors.hudGreen
     }
+    val brandTitle = if (activeAgent == AgentId.JARVIS) "JARVIS AI" else "REET AI"
+    val brandSubtitle = if (activeAgent == AgentId.JARVIS) "TACTICAL OPERATING SYSTEM" else "PERSONAL AI COMPANION"
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xDD02070D))
+            .background(ReetuColors.hudNavBg)
             .padding(horizontal = 12.dp, vertical = 5.dp),
     ) {
         val wide = maxWidth >= 560.dp
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpenChat)
-                    .padding(end = 6.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                HudHexMark(size = 24.dp)
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenChat)
+                        .padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    HudHexMark(size = 24.dp)
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = brandTitle,
+                                color = ReetuColors.hudCyan,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp,
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                color = ReetuColors.hudGreen,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
                         Text(
-                            text = "REET AI",
-                            color = ReetuColors.hudCyan,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 2.sp,
-                        )
-                        Text(
-                            text = "v${BuildConfig.VERSION_NAME}",
-                            color = ReetuColors.hudGreen,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
+                            text = brandSubtitle,
+                            color = ReetuColors.textMuted,
+                            fontSize = 7.sp,
+                            letterSpacing = 1.1.sp,
                         )
                     }
-                    Text(
-                        text = "ADVANCED INTELLIGENCE SYSTEM",
-                        color = ReetuColors.textMuted,
-                        fontSize = 7.sp,
-                        letterSpacing = 1.1.sp,
-                    )
                 }
-            }
 
-            if (wide) {
-                Spacer(Modifier.weight(1f))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "SYSTEM STATUS",
-                        color = ReetuColors.textMuted,
-                        fontSize = 8.sp,
-                        letterSpacing = 1.4.sp,
-                    )
+                if (wide) {
+                    Spacer(Modifier.weight(1f))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusCol),
+                        AgentIdentitySegmentedPill(
+                            activeAgent = activeAgent,
+                            compact = false,
+                            onSwitchAgent = onSwitchAgent,
                         )
-                        Text(
-                            text = statusText,
-                            color = statusCol,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            letterSpacing = 1.sp,
+                        AgentModeSelectorChip(
+                            mode = activeAgentMode,
+                            onSelectMode = onSelectAgentMode,
                         )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "SYSTEM STATUS",
+                                color = ReetuColors.textMuted,
+                                fontSize = 8.sp,
+                                letterSpacing = 1.4.sp,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(statusCol),
+                                )
+                                Text(
+                                    text = statusText,
+                                    color = statusCol,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = 1.sp,
+                                )
+                            }
+                        }
                     }
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
-                Spacer(Modifier.weight(1f))
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                SignalBarsIndicator(bars = telemetry.signalBars ?: 0)
-                Text(
-                    text = telemetry.activeTransportBadge,
-                    color = ReetuColors.hudCyan,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                )
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFF061622),
-                    border = BorderStroke(0.7.dp, ReetuColors.hudBorder),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    SignalBarsIndicator(bars = telemetry.signalBars ?: 0)
                     Text(
-                        text = telemetry.batteryPercent?.let { "$it%" } ?: "N/A",
-                        color = ReetuColors.hudGreen,
+                        text = telemetry.activeTransportBadge,
+                        color = ReetuColors.hudCyan,
                         fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                     )
-                }
-                if (wide) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = timeStr,
-                            color = ReetuColors.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Text(
-                            text = dateStr,
-                            color = ReetuColors.textMuted,
-                            fontSize = 8.sp,
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onCycleOrientation,
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xAA061622),
-                    border = BorderStroke(0.7.dp, ReetuColors.hudBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = ReetuColors.hudRowBg,
+                        border = BorderStroke(0.7.dp, ReetuColors.hudBorder),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ScreenRotation,
-                            contentDescription = "Orientation: ${orientation.label}",
-                            tint = ReetuColors.hudCyan,
-                            modifier = Modifier.size(13.dp),
-                        )
                         Text(
-                            text = when (orientation) {
-                                DashboardOrientation.AUTO -> "AUTO"
-                                DashboardOrientation.LANDSCAPE -> "LAND"
-                                DashboardOrientation.PORTRAIT -> "PORT"
-                            },
-                            color = ReetuColors.textSecondary,
-                            fontSize = 8.sp,
+                            text = telemetry.batteryPercent?.let { "$it%" } ?: "N/A",
+                            color = ReetuColors.hudGreen,
+                            fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                         )
                     }
-                }
-                if (conversationCount > 0) {
+                    if (wide) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = timeStr,
+                                color = ReetuColors.textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Text(
+                                text = dateStr,
+                                color = ReetuColors.textMuted,
+                                fontSize = 8.sp,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onCycleOrientation,
+                        shape = RoundedCornerShape(6.dp),
+                        color = ReetuColors.hudRowBg,
+                        border = BorderStroke(0.7.dp, ReetuColors.hudBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ScreenRotation,
+                                contentDescription = "Orientation: ${orientation.label}",
+                                tint = ReetuColors.hudCyan,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = when (orientation) {
+                                    DashboardOrientation.AUTO -> "AUTO"
+                                    DashboardOrientation.LANDSCAPE -> "LAND"
+                                    DashboardOrientation.PORTRAIT -> "PORT"
+                                },
+                                color = ReetuColors.textSecondary,
+                                fontSize = 8.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                    if (conversationCount > 0) {
+                        IconButton(
+                            onClick = onShowRecent,
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.History,
+                                contentDescription = "Recent conversations",
+                                tint = ReetuColors.hudCyan,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
                     IconButton(
-                        onClick = onShowRecent,
+                        onClick = onOpenChat,
                         modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.History,
-                            contentDescription = "Recent conversations",
-                            tint = ReetuColors.hudCyan,
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Open chat",
+                            tint = ReetuColors.hudGreen,
                             modifier = Modifier.size(17.dp),
                         )
                     }
                 }
-                IconButton(
-                    onClick = onOpenChat,
-                    modifier = Modifier.size(30.dp),
+            }
+
+            if (!wide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ChatBubbleOutline,
-                        contentDescription = "Open chat",
-                        tint = ReetuColors.hudGreen,
-                        modifier = Modifier.size(17.dp),
+                    AgentIdentitySegmentedPill(
+                        activeAgent = activeAgent,
+                        compact = true,
+                        onSwitchAgent = onSwitchAgent,
+                    )
+                    AgentModeSelectorChip(
+                        mode = activeAgentMode,
+                        onSelectMode = onSelectAgentMode,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(statusCol),
+                    )
+                    Text(
+                        text = if (orbState == OrbState.IDLE) activeAgentMode.shortLabel.uppercase(Locale.ROOT) else statusText,
+                        color = statusCol,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentIdentitySegmentedPill(
+    activeAgent: AgentId,
+    compact: Boolean,
+    onSwitchAgent: (AgentId) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = ReetuColors.hudRowBg,
+        border = BorderStroke(0.9.dp, ReetuColors.hudBorder),
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AgentId.entries.forEach { agent ->
+                val selected = activeAgent == agent
+                Surface(
+                    onClick = { onSwitchAgent(agent) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) ReetuColors.hudCyan.copy(alpha = 0.22f) else Color.Transparent,
+                    border = if (selected) BorderStroke(0.8.dp, ReetuColors.hudCyan.copy(alpha = 0.85f)) else null,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            horizontal = if (compact) 8.dp else 10.dp,
+                            vertical = if (compact) 4.dp else 5.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) ReetuColors.hudGreen else ReetuColors.textMuted.copy(alpha = 0.45f),
+                                ),
+                        )
+                        Text(
+                            text = if (compact) agent.shortBadge else agent.displayName,
+                            color = if (selected) ReetuColors.hudCyan else ReetuColors.textSecondary,
+                            fontSize = if (compact) 9.sp else 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.7.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentModeSelectorChip(
+    mode: AgentMode,
+    onSelectMode: (AgentMode) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(999.dp),
+            color = ReetuColors.hudRowBg,
+            border = BorderStroke(0.8.dp, ReetuColors.hudBorder),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = mode.shortLabel,
+                    color = ReetuColors.hudGreen,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ArrowDropDown,
+                    contentDescription = "Select agent mode",
+                    tint = ReetuColors.hudCyan,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = ReetuColors.surface1,
+        ) {
+            AgentMode.entries.forEach { candidate ->
+                val selected = candidate == mode
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = candidate.label,
+                                color = if (selected) ReetuColors.hudCyan else ReetuColors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                            Text(
+                                text = candidate.shortLabel,
+                                color = ReetuColors.textMuted,
+                                fontSize = 10.sp,
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectMode(candidate)
+                    },
+                )
             }
         }
     }
@@ -671,6 +864,7 @@ private fun LandscapeCockpitBody(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val activeAgent = AgentConfigPolicy.activeAgent(settings)
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -680,10 +874,12 @@ private fun LandscapeCockpitBody(
                             orbSize = coreSize,
                             rmsLevel = rmsLevel,
                             actingStepTick = actingStepTick,
+                            themeMix = ReetuColors.cyberThemeMix,
+                            agentLabel = activeAgent.displayName,
                             onClick = onPrimaryOrbOrMicTap,
                         )
                         Text(
-                            text = "REET AI",
+                            text = if (activeAgent == AgentId.JARVIS) "JARVIS AI" else "REET AI",
                             color = ReetuColors.textPrimary,
                             fontSize = if (compactHeight) 14.sp else 17.sp,
                             fontWeight = FontWeight.Bold,
@@ -691,7 +887,11 @@ private fun LandscapeCockpitBody(
                         )
                         if (!compactHeight) {
                             Text(
-                                text = "HOW CAN I HELP YOU TODAY?",
+                                text = if (activeAgent == AgentId.JARVIS) {
+                                    "TACTICAL CORE ONLINE · READY, SIR"
+                                } else {
+                                    "PERSONAL AI COMPANION · HERE FOR YOU"
+                                },
                                 color = ReetuColors.textSecondary,
                                 fontSize = 9.sp,
                                 letterSpacing = 1.6.sp,
@@ -801,24 +1001,31 @@ private fun PortraitAdaptiveBody(
                 onStopAgent = onStopAgent,
             )
 
+            val activeAgent = AgentConfigPolicy.activeAgent(settings)
             JarvisEnergyCore(
                 state = orbState,
                 orbSize = coreSize,
                 rmsLevel = rmsLevel,
                 actingStepTick = actingStepTick,
+                themeMix = ReetuColors.cyberThemeMix,
+                agentLabel = activeAgent.displayName,
                 onClick = onPrimaryOrbOrMicTap,
             )
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "REET AI",
+                    text = if (activeAgent == AgentId.JARVIS) "JARVIS AI" else "REET AI",
                     color = ReetuColors.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 5.sp,
                 )
                 Text(
-                    text = "HOW CAN I HELP YOU TODAY?",
+                    text = if (activeAgent == AgentId.JARVIS) {
+                        "TACTICAL CORE ONLINE · READY, SIR"
+                    } else {
+                        "PERSONAL AI COMPANION · HERE FOR YOU"
+                    },
                     color = ReetuColors.textSecondary,
                     fontSize = 10.sp,
                     letterSpacing = 1.6.sp,
@@ -1005,7 +1212,7 @@ private fun HudMicroChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = Color(0xCC040D16),
+        color = ReetuColors.hudCardBg,
         border = BorderStroke(0.7.dp, dotColor.copy(alpha = 0.45f)),
         modifier = Modifier.sizeIn(minHeight = 26.dp),
     ) {
@@ -1068,7 +1275,7 @@ private fun QueuedVoiceBanner(
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = Color(0xE6051624),
+        color = ReetuColors.hudCardBg,
         border = BorderStroke(0.8.dp, ReetuColors.hudCyan.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth(),
     ) {

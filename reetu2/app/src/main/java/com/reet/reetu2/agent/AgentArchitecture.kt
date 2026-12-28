@@ -1,5 +1,7 @@
 package com.reet.reetu2.agent
 
+import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AgentMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -273,10 +275,12 @@ data class AgentActivityEntry(
     val title: String,
     val detail: String,
     val ok: Boolean = true,
+    val agentId: AgentId = AgentId.REET,
+    val agentMode: AgentMode = AgentMode.PERSONAL_COMPANION,
 )
 
 /**
- * Process-local bounded ring buffer capturing Reet's real-time reasoning,
+ * Process-local bounded ring buffer capturing Reet's & Jarvis's real-time reasoning,
  * screen-vision privacy checks, tool executions, and state verifications.
  */
 object AgentActivityLog {
@@ -284,7 +288,18 @@ object AgentActivityLog {
     private val _entries = MutableStateFlow<List<AgentActivityEntry>>(emptyList())
     val entries: StateFlow<List<AgentActivityEntry>> = _entries.asStateFlow()
 
+    @Volatile
+    var currentAgent: AgentId = AgentId.REET
+
+    @Volatile
+    var currentMode: AgentMode = AgentMode.PERSONAL_COMPANION
+
     private val nextId = AtomicLong(1L)
+
+    fun setActiveAgentContext(agentId: AgentId, mode: AgentMode) {
+        currentAgent = agentId
+        currentMode = mode
+    }
 
     fun record(
         phase: AgentPhase,
@@ -292,6 +307,8 @@ object AgentActivityLog {
         detail: String = "",
         ok: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
+        agentId: AgentId = currentAgent,
+        agentMode: AgentMode = currentMode,
     ) {
         val entry = AgentActivityEntry(
             id = nextId.getAndIncrement(),
@@ -300,6 +317,8 @@ object AgentActivityLog {
             title = title.take(100),
             detail = detail.take(280),
             ok = ok,
+            agentId = agentId,
+            agentMode = agentMode,
         )
         _entries.update { current ->
             val appended = current + entry

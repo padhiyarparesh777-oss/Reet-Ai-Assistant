@@ -438,7 +438,7 @@ private fun ControlToggleTile(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
-        color = if (active) accent.copy(alpha = 0.16f) else Color(0x99040B12),
+        color = if (active) accent.copy(alpha = 0.16f) else ReetuColors.hudRowBg,
         border = BorderStroke(0.8.dp, if (active) accent else ReetuColors.hairline),
     ) {
         Row(

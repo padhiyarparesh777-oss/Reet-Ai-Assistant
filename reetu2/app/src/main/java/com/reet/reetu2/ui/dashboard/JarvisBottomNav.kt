@@ -67,7 +67,7 @@ fun JarvisBottomNavBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xF002070D))
+            .background(ReetuColors.hudNavBg)
             .drawBehind {
                 val w = size.width
                 val cut = 26.dp.toPx()

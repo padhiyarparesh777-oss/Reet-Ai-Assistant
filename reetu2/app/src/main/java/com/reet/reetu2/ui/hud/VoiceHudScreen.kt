@@ -829,6 +829,8 @@ fun VoiceHudScreen(
                                 app.settingsRepository.setDashboardOrientation(next)
                             }
                         },
+                        onSwitchAgent = chatViewModel::switchAgent,
+                        onSelectAgentMode = chatViewModel::setAgentMode,
                         onPersistGmailEmail = { email ->
                             app.settingsRepository.update { it.copy(gmailConnectedEmail = email) }
                         },

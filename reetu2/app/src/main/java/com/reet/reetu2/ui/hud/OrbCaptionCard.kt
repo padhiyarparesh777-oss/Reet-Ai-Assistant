@@ -88,19 +88,19 @@ fun OrbCaptionCard(
     if (!visible || caption.isEmpty) return
 
     val shape = RoundedCornerShape(18.dp)
-    val cardBg = if (darkJarvisStyle) Color(0xE6061524) else ReetuColors.surface1.copy(alpha = 0.94f)
+    val cardBg = if (darkJarvisStyle) ReetuColors.hudCardBg.copy(alpha = 0.94f) else ReetuColors.surface1.copy(alpha = 0.94f)
     val borderColor = when {
-        darkJarvisStyle -> Color(0x9938BDF8)
+        darkJarvisStyle -> ReetuColors.hudCyan.copy(alpha = 0.62f)
         ReetuColors.isPinkTheme -> ReetuColors.hairline
         else -> ReetuColors.energyGold.copy(alpha = 0.34f)
     }
     val utteranceColor = when {
-        darkJarvisStyle -> Color(0xFFFFD54A)
+        darkJarvisStyle -> ReetuColors.hudAmber
         ReetuColors.isPinkTheme -> ReetuColors.accent
         else -> ReetuColors.energyGold
     }
-    val replyColor = if (darkJarvisStyle) Color(0xFFE6F5FF) else ReetuColors.textPrimary
-    val statusColor = if (darkJarvisStyle) Color(0xFF9CC3DC) else ReetuColors.textSecondary
+    val replyColor = ReetuColors.textPrimary
+    val statusColor = if (darkJarvisStyle) ReetuColors.hudCyan.copy(alpha = 0.78f) else ReetuColors.textSecondary
     Column(
         modifier = modifier
             .widthIn(max = 460.dp)

@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.agent.AgentActivityEntry
 import com.reet.reetu2.agent.AgentActivityLog
 import com.reet.reetu2.agent.AgentPhase
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.phone.ReetAccessibilityService
 import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.StatusPill
@@ -443,6 +444,23 @@ private fun AgentActivityCard(entry: AgentActivityEntry) {
                             .clip(CircleShape)
                             .background(dotColor),
                     )
+                    val agentBadgeColor = if (entry.agentId == AgentId.JARVIS) {
+                        androidx.compose.ui.graphics.Color(0xFF00E5FF)
+                    } else {
+                        androidx.compose.ui.graphics.Color(0xFFFF2E93)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = agentBadgeColor.copy(alpha = 0.16f),
+                        border = BorderStroke(0.6.dp, agentBadgeColor.copy(alpha = 0.65f)),
+                    ) {
+                        Text(
+                            text = "${entry.agentId.shortBadge} · ${entry.agentMode.shortLabel}",
+                            style = type.mono,
+                            color = agentBadgeColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
                     Text(
                         text = entry.phase.label,
                         style = type.meta,

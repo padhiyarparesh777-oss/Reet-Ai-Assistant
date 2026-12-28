@@ -9,9 +9,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AccentColor
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
 import com.reet.reetu2.core.DashboardOrientation
@@ -50,11 +52,74 @@ class SettingsRepository(context: Context) {
     suspend fun current(): AppSettings = settings.first()
 
     suspend fun save(settings: AppSettings) {
-        dataStore.edit { prefs -> prefs.write(settings) }
+        val previous = dataStore.data.first().toSettings()
+        val reconciled = reconcileProfileFromFlat(previous, settings)
+        dataStore.edit { prefs -> prefs.write(reconciled) }
     }
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
-        dataStore.edit { prefs -> prefs.write(transform(prefs.toSettings())) }
+        dataStore.edit { prefs ->
+            val previous = prefs.toSettings()
+            val next = reconcileProfileFromFlat(previous, transform(previous))
+            prefs.write(next)
+        }
+    }
+
+    /**
+     * Keeps classic Settings-screen edits (voice, model, response style, tool toggles,
+     * custom instructions) in sync with the active agent's independent profile once
+     * multi-agent profiles are configured.
+     */
+    private fun reconcileProfileFromFlat(previous: AppSettings, next: AppSettings): AppSettings {
+        if (!next.agentProfilesConfigured) return next
+        val prev = AgentConfigPolicy.effectiveSettings(previous)
+        val flatChanged =
+            next.customInstructions != prev.customInstructions ||
+                next.responseStyle != prev.responseStyle ||
+                next.language != prev.language ||
+                next.ttsProvider != prev.ttsProvider ||
+                next.edgeVoice != prev.edgeVoice ||
+                next.elevenLabsVoiceId != prev.elevenLabsVoiceId ||
+                next.fishAudioReferenceId != prev.fishAudioReferenceId ||
+                next.voiceSpeed != prev.voiceSpeed ||
+                next.voicePitch != prev.voicePitch ||
+                next.speechLanguage != prev.speechLanguage ||
+                next.activeModelKey != prev.activeModelKey ||
+                next.fallbackModelKey != prev.fallbackModelKey ||
+                next.webSearchEnabled != prev.webSearchEnabled ||
+                next.phoneControlEnabled != prev.phoneControlEnabled ||
+                next.allowAiPhoneActions != prev.allowAiPhoneActions ||
+                next.multiStepAgent != prev.multiStepAgent ||
+                next.screenVisionContextEnabled != prev.screenVisionContextEnabled ||
+                next.autoSaveMemories != prev.autoSaveMemories ||
+                next.notificationFeedEnabled != prev.notificationFeedEnabled
+        if (!flatChanged) return next
+        val agent = AgentConfigPolicy.activeAgent(next)
+        return AgentConfigPolicy.updateProfile(next, agent) { profile ->
+            profile.copy(
+                customInstructions = next.customInstructions,
+                responseStyle = next.responseStyle,
+                language = next.language,
+                ttsProvider = next.ttsProvider,
+                edgeVoice = next.edgeVoice.ifBlank { profile.edgeVoice },
+                elevenLabsVoiceId = next.elevenLabsVoiceId,
+                fishAudioReferenceId = next.fishAudioReferenceId,
+                voiceSpeed = next.voiceSpeed,
+                voicePitch = next.voicePitch,
+                speechLanguage = next.speechLanguage,
+                modelKey = next.activeModelKey,
+                fallbackModelKey = next.fallbackModelKey,
+                permissions = profile.permissions.copy(
+                    phoneControlEnabled = next.phoneControlEnabled,
+                    aiPhoneActionsEnabled = next.allowAiPhoneActions,
+                    multiStepAutomationEnabled = next.multiStepAgent,
+                    screenVisionEnabled = next.screenVisionContextEnabled,
+                    webSearchEnabled = next.webSearchEnabled,
+                    memoryEnabled = next.autoSaveMemories,
+                    notificationsAndEmailEnabled = next.notificationFeedEnabled,
+                ),
+            )
+        }
     }
 
     /**
@@ -76,9 +141,41 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    /** Atomically persists Jarvis Mode so the HUD and background service pick it up immediately. */
+    /** Atomically persists Jarvis Mode (JARVIS AI agent) so the HUD and background service pick it up immediately. */
     suspend fun setJarvisModeEnabled(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[Keys.JARVIS_MODE_ENABLED] = enabled }
+        dataStore.edit { prefs ->
+            val current = prefs.toSettings()
+            prefs.write(AgentConfigPolicy.switchAgent(current, if (enabled) AgentId.JARVIS else AgentId.REET))
+        }
+    }
+
+    /** Atomically switches between REET AI and JARVIS AI while keeping independent profiles intact. */
+    suspend fun setActiveAgent(agentId: AgentId) {
+        dataStore.edit { prefs ->
+            val current = prefs.toSettings()
+            prefs.write(AgentConfigPolicy.switchAgent(current, agentId))
+        }
+    }
+
+    /** Atomically updates one agent's independent configuration (mode, voice, model, permissions, instructions). */
+    suspend fun updateAgentProfile(
+        agentId: AgentId,
+        transform: (com.reet.reetu2.core.AgentProfileConfig) -> com.reet.reetu2.core.AgentProfileConfig,
+    ) {
+        dataStore.edit { prefs ->
+            val current = prefs.toSettings()
+            prefs.write(AgentConfigPolicy.updateProfile(current, agentId, transform))
+        }
+    }
+
+    /** Atomically updates the currently active agent's independent profile. */
+    suspend fun updateActiveAgentProfile(
+        transform: (com.reet.reetu2.core.AgentProfileConfig) -> com.reet.reetu2.core.AgentProfileConfig,
+    ) {
+        dataStore.edit { prefs ->
+            val current = prefs.toSettings()
+            prefs.write(AgentConfigPolicy.updateActiveProfile(current, transform))
+        }
     }
 
     /** Atomically updates the Home HUD layout mode (REET AI Jarvis Dashboard vs Classic Companion). */
@@ -89,6 +186,30 @@ class SettingsRepository(context: Context) {
     /** Atomically updates dashboard orientation lock preference. */
     suspend fun setDashboardOrientation(orientation: DashboardOrientation) {
         dataStore.edit { prefs -> prefs[Keys.DASHBOARD_ORIENTATION] = orientation.name }
+    }
+
+    /** Atomically switches between REET AI and JARVIS AI while preserving each agent's own profile. */
+    suspend fun switchActiveAgent(target: AgentId) = setActiveAgent(target)
+
+    /** Updates the operating mode for a specific agent profile without overwriting the other agent. */
+    suspend fun setAgentMode(agentId: AgentId, mode: com.reet.reetu2.core.AgentMode) {
+        updateAgentProfile(agentId) { profile -> profile.copy(mode = mode) }
+    }
+
+    /** Persists the active conversation id scoped to [agentId]. */
+    suspend fun setAgentActiveConversation(agentId: AgentId, conversationId: Long?) {
+        dataStore.edit { prefs ->
+            val key = if (agentId == AgentId.JARVIS) {
+                Keys.JARVIS_ACTIVE_CONVERSATION_ID
+            } else {
+                Keys.REET_ACTIVE_CONVERSATION_ID
+            }
+            if (conversationId != null && conversationId > 0L) {
+                prefs[key] = conversationId
+            } else {
+                prefs.remove(key)
+            }
+        }
     }
 
     /** Atomically persists the floating-orb toggle without rewriting unrelated settings. */
@@ -255,7 +376,25 @@ class SettingsRepository(context: Context) {
         ecoTelemetryMode = this[Keys.ECO_TELEMETRY_MODE] ?: false,
         gmailConnectedEmail = this[Keys.GMAIL_CONNECTED_EMAIL].orEmpty(),
         customGoogleWebClientId = this[Keys.CUSTOM_GOOGLE_WEB_CLIENT_ID].orEmpty(),
-    )
+        activeAgent = if (this[Keys.ACTIVE_AGENT] == null && (this[Keys.JARVIS_MODE_ENABLED] == true)) {
+            AgentId.JARVIS
+        } else {
+            AgentId.fromStored(this[Keys.ACTIVE_AGENT])
+        },
+        agentProfilesConfigured = this[Keys.AGENT_PROFILES_CONFIGURED] ?: false,
+        reetProfile = AgentConfigPolicy.decodeProfileJson(
+            this[Keys.REET_PROFILE_JSON].orEmpty(),
+            AgentConfigPolicy.defaultReetProfile(),
+        ),
+        jarvisProfile = AgentConfigPolicy.decodeProfileJson(
+            this[Keys.JARVIS_PROFILE_JSON].orEmpty(),
+            AgentConfigPolicy.defaultJarvisProfile(),
+        ),
+        reetActiveConversationId = this[Keys.REET_ACTIVE_CONVERSATION_ID],
+        jarvisActiveConversationId = this[Keys.JARVIS_ACTIVE_CONVERSATION_ID],
+    ).let { raw ->
+        if (raw.agentProfilesConfigured) AgentConfigPolicy.effectiveSettings(raw) else raw
+    }
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {
         this[Keys.USER_NAME] = settings.userName
@@ -359,6 +498,22 @@ class SettingsRepository(context: Context) {
         this[Keys.ECO_TELEMETRY_MODE] = settings.ecoTelemetryMode
         this[Keys.GMAIL_CONNECTED_EMAIL] = settings.gmailConnectedEmail
         this[Keys.CUSTOM_GOOGLE_WEB_CLIENT_ID] = settings.customGoogleWebClientId
+        this[Keys.ACTIVE_AGENT] = settings.activeAgent.name
+        this[Keys.AGENT_PROFILES_CONFIGURED] = settings.agentProfilesConfigured
+        this[Keys.REET_PROFILE_JSON] = AgentConfigPolicy.encodeProfileJson(settings.reetProfile)
+        this[Keys.JARVIS_PROFILE_JSON] = AgentConfigPolicy.encodeProfileJson(settings.jarvisProfile)
+        val reetConvId = settings.reetActiveConversationId
+        if (reetConvId != null && reetConvId > 0L) {
+            this[Keys.REET_ACTIVE_CONVERSATION_ID] = reetConvId
+        } else {
+            this.remove(Keys.REET_ACTIVE_CONVERSATION_ID)
+        }
+        val jarvisConvId = settings.jarvisActiveConversationId
+        if (jarvisConvId != null && jarvisConvId > 0L) {
+            this[Keys.JARVIS_ACTIVE_CONVERSATION_ID] = jarvisConvId
+        } else {
+            this.remove(Keys.JARVIS_ACTIVE_CONVERSATION_ID)
+        }
     }
 
     private inline fun <reified T : Enum<T>> String?.toEnum(fallback: T): T =
@@ -465,5 +620,11 @@ class SettingsRepository(context: Context) {
         val ECO_TELEMETRY_MODE = booleanPreferencesKey("eco_telemetry_mode")
         val GMAIL_CONNECTED_EMAIL = stringPreferencesKey("gmail_connected_email")
         val CUSTOM_GOOGLE_WEB_CLIENT_ID = stringPreferencesKey("custom_google_web_client_id")
+        val ACTIVE_AGENT = stringPreferencesKey("active_agent")
+        val AGENT_PROFILES_CONFIGURED = booleanPreferencesKey("agent_profiles_configured")
+        val REET_PROFILE_JSON = stringPreferencesKey("reet_profile_json")
+        val JARVIS_PROFILE_JSON = stringPreferencesKey("jarvis_profile_json")
+        val REET_ACTIVE_CONVERSATION_ID = longPreferencesKey("reet_active_conversation_id")
+        val JARVIS_ACTIVE_CONVERSATION_ID = longPreferencesKey("jarvis_active_conversation_id")
     }
 }

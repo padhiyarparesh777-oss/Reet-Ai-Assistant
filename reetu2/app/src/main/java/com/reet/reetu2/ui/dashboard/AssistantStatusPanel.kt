@@ -141,7 +141,7 @@ fun AssistantStatusPanel(
                     stage == AssistantStatusStage.THINKING || stage == AssistantStatusStage.PROCESSING -> ReetuColors.hudAmber
                     else -> ReetuColors.hudCyan
                 }
-                val bg = if (selected) stageColor.copy(alpha = 0.16f) else Color(0x5506101B)
+                val bg = if (selected) stageColor.copy(alpha = 0.16f) else ReetuColors.hudRowBg
                 val border = if (selected) stageColor.copy(alpha = 0.85f) else ReetuColors.hairline.copy(alpha = 0.55f)
                 Surface(
                     shape = RoundedCornerShape(7.dp),

@@ -2,6 +2,7 @@ package com.reet.reetu2.data
 
 import com.reet.reetu2.ai.MemoryEngine
 import com.reet.reetu2.core.ActionStep
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.Assistant
 import com.reet.reetu2.core.Conversation
 import com.reet.reetu2.core.LibraryItem
@@ -18,11 +19,11 @@ import com.reet.reetu2.core.UsageSummary
 /** Conversation + message persistence and text export. */
 class ChatRepository(private val db: ReetDatabase) {
 
-    fun conversations(includeArchived: Boolean = false): List<Conversation> =
-        db.listConversations(includeArchived)
+    fun conversations(includeArchived: Boolean = false, agentId: AgentId? = null): List<Conversation> =
+        db.listConversations(includeArchived, agentId)
 
-    fun search(query: String): List<Conversation> =
-        if (query.isBlank()) emptyList() else db.searchConversations(query.trim())
+    fun search(query: String, agentId: AgentId? = null): List<Conversation> =
+        if (query.isBlank()) emptyList() else db.searchConversations(query.trim(), agentId)
 
     fun conversation(id: Long): Conversation? = db.getConversation(id)
 
@@ -31,7 +32,8 @@ class ChatRepository(private val db: ReetDatabase) {
         assistantId: Long?,
         modelKey: String,
         projectId: Long? = null,
-    ): Long = db.createConversation(title, assistantId, modelKey, projectId).also {
+        agentId: AgentId = AgentId.REET,
+    ): Long = db.createConversation(title, assistantId, modelKey, projectId, agentId).also {
         ChatSyncBus.notifyChanged()
     }
 

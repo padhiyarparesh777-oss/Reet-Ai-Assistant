@@ -1,6 +1,9 @@
 package com.reet.reetu2.ai
 
 import com.reet.reetu2.BuildConfig
+import com.reet.reetu2.agent.AgentConfigPolicy
+import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AgentProfileConfig
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.Assistant
 import com.reet.reetu2.core.MemoryItem
@@ -51,11 +54,13 @@ class ChatEngine(
         onDelta: suspend (String) -> Unit,
     ): Result {
         val configs = providers.list()
-        val proxy = ProxyConfig(settings.proxyEnabled, settings.proxyUrl, providers.proxyToken())
+        val effectiveSettings = AgentConfigPolicy.effectiveSettings(settings)
+        val agentProfile = AgentConfigPolicy.profileFor(settings, effectiveSettings.activeAgent)
+        val proxy = ProxyConfig(effectiveSettings.proxyEnabled, effectiveSettings.proxyUrl, providers.proxyToken())
 
         val rawCandidates = ProviderChain.buildCandidates(
             configs = configs,
-            settings = settings,
+            settings = effectiveSettings,
             proxy = proxy,
             apiKeyFor = { providers.apiKey(it) },
             presetGroqKey = BuildConfig.PRESET_GROQ_KEY,
@@ -69,12 +74,12 @@ class ChatEngine(
             )
         }
 
-        // Optional web context.
+        // Optional web context (honest: never runs when disabled for the active agent).
         var sources: List<SearchResult> = emptyList()
         var searchNote = ""
         val lastUserText = turns.lastOrNull { it.role == "user" }?.text.orEmpty()
-        if (settings.webSearchEnabled && lastUserText.isNotBlank()) {
-            when (val outcome = searchClient.search(settings, lastUserText)) {
+        if (effectiveSettings.webSearchEnabled && lastUserText.isNotBlank()) {
+            when (val outcome = searchClient.search(effectiveSettings, lastUserText)) {
                 is SearchOutcome.Success -> sources = outcome.results
                 is SearchOutcome.NotConfigured -> searchNote = outcome.message
                 is SearchOutcome.Failure -> searchNote = outcome.message
@@ -85,8 +90,16 @@ class ChatEngine(
         val visionDecision = ProviderRouter.routeForVision(rawCandidates, hasAnyVisualInput)
         val candidates = visionDecision.candidates
 
+        val toolSpecs = if (effectiveSettings.agentProfilesConfigured) {
+            AgentConfigPolicy.filterAllowedTools(agentProfile, grantedPermissions)
+        } else if (effectiveSettings.phoneControlEnabled && effectiveSettings.allowAiPhoneActions) {
+            ToolCatalog.llmAllowedTools(grantedPermissions)
+        } else {
+            emptyList()
+        }
+
         val systemPrompt = buildSystemPrompt(
-            settings = settings,
+            settings = effectiveSettings,
             assistant = assistant,
             project = project,
             projectFiles = projectFiles,
@@ -102,6 +115,8 @@ class ChatEngine(
                 ""
             },
             grantedPermissions = grantedPermissions,
+            agentProfile = agentProfile,
+            allowedToolsOverride = if (effectiveSettings.agentProfilesConfigured) toolSpecs else null,
         )
 
         val sanitizedBase = sanitizeTurns(turns)
@@ -110,10 +125,12 @@ class ChatEngine(
         } else {
             sanitizedBase
         }
-        val toolSpecs = if (settings.phoneControlEnabled && settings.allowAiPhoneActions) {
-            ToolCatalog.llmAllowedTools(grantedPermissions)
+        val temperature = if (effectiveSettings.activeAgent == AgentId.JARVIS ||
+            effectiveSettings.reetuStyle == ReetuStyle.JARVIS
+        ) {
+            0.45
         } else {
-            emptyList()
+            0.78
         }
 
         val chainResult = ProviderChain.execute(
@@ -127,7 +144,7 @@ class ChatEngine(
                     model = candidate.model.id,
                     systemPrompt = systemPrompt,
                     turns = modelTurns,
-                    temperature = 0.7,
+                    temperature = temperature,
                     maxTokens = 2048,
                     tools = if (candidate.model.supportsToolCalling) toolSpecs else emptyList(),
                 )
@@ -237,15 +254,19 @@ class ChatEngine(
             hasLiveScreenImage: Boolean = false,
             visionCapabilityNotice: String = "",
             grantedPermissions: Set<ToolPermission>? = ToolCatalog.permissionsFromSummary(phonePermissionsSummary),
+            agentProfile: AgentProfileConfig = AgentConfigPolicy.profileFor(settings),
+            allowedToolsOverride: List<ToolSpec>? = null,
         ): String = buildString {
-            val jarvisIdentity = settings.jarvisModeEnabled || settings.reetuStyle == ReetuStyle.JARVIS
+            val activeAgent = AgentConfigPolicy.activeAgent(settings)
+            val jarvisIdentity = activeAgent == AgentId.JARVIS || settings.jarvisModeEnabled || settings.reetuStyle == ReetuStyle.JARVIS
             if (jarvisIdentity) {
-                if (settings.jarvisModeEnabled) {
+                if (activeAgent == AgentId.JARVIS || settings.jarvisModeEnabled) {
                     appendLine(
-                        "You are Jarvis (Reetu2.0 Jarvis Mode): a crisp, calm, ultra-efficient personal AI agent for Android. " +
-                            "Your name is Jarvis. No filler, no fluff, never romantic. " +
-                            "You are running in Auto Agent mode: if a model hits limits/errors, silently continue on the next model/provider; " +
-                            "never claim you switched unless it actually happened, and don't mention models unless asked.",
+                        "You are JARVIS AI (Reet OS Tactical Assistant): a sophisticated, composed, analytical, and " +
+                            "precision-first personal AI operating system agent for Android. " +
+                            "Communicate clearly and concisely with calm confidence, zero filler, never romantic. " +
+                            "Focus on accurate technical analysis, device orchestration, telemetry interpretation, and verified execution. " +
+                            "Never claim an action or web lookup succeeded unless a real tool returned ok=true.",
                     )
                 } else {
                     appendLine(
@@ -253,6 +274,25 @@ class ChatEngine(
                             "No filler, no fluff, never romantic.",
                     )
                 }
+            } else if (settings.agentProfilesConfigured) {
+                val userName = settings.userName.trim()
+                val companionTone = when (settings.reetuStyle) {
+                    ReetuStyle.GIRLFRIEND -> {
+                        val petName = settings.petNameForUser.trim().ifBlank { "Babyyy" }
+                        "Warm, affectionate, caring companion calling the user \"$petName\"" +
+                            (if (userName.isNotBlank()) " ($userName)" else "") +
+                            " (${settings.girlfriendPersonality.label})."
+                    }
+                    else ->
+                        "Warm, supportive, emotionally expressive, intelligent personal companion" +
+                            (if (userName.isNotBlank()) " (talking with $userName)" else "") +
+                            " — conversational, attentive, never fake or misleading."
+                }
+                appendLine(
+                    "You are REET AI: $companionTone " +
+                        "Respond naturally, maintain conversational continuity using saved memories when enabled, " +
+                        "and stay completely honest about tool execution — never claim an action ran unless the tool returned ok=true.",
+                )
             } else when (settings.reetuStyle) {
                 ReetuStyle.WARM -> appendLine(
                     "You are Reetu (Reetu2.0), a calm, warm, efficient everyday phone assistant for Android. " +
@@ -278,9 +318,16 @@ class ChatEngine(
                     )
                 }
             }
+            if (settings.agentProfilesConfigured) {
+                appendLine("Active Agent Mode: ${agentProfile.mode.label} — ${agentProfile.mode.directive}")
+            }
             appendLine(
-                "Language: Hinglish-first (natural Hindi grammar in Latin script with English tech terms), " +
-                    "or match Hindi Devanagari, Gujarati, or Indian English depending on the user's message.",
+                if (activeAgent == AgentId.JARVIS) {
+                    "Language: Clear, natural Indian English or crisp Hinglish matching the user's message."
+                } else {
+                    "Language: Hinglish-first (natural Hindi grammar in Latin script with English tech terms), " +
+                        "or match Hindi Devanagari, Gujarati, or Indian English depending on the user's message."
+                },
             )
             appendLine(
                 "Spoken brevity: Keep voice and action replies short (1-2 sentences, <= 25 words) and lead with the outcome. " +
@@ -290,7 +337,12 @@ class ChatEngine(
             appendLine("Today is ${LocalDate.now()}.")
             appendLine("If you are unsure, say so plainly. Never invent facts, links, quotes, or citations.")
 
-            val relevantMemories = MemoryEngine.retrieveRelevant(query, memories, limit = 24)
+            val memoryEnabled = !settings.agentProfilesConfigured || agentProfile.permissions.memoryEnabled
+            val relevantMemories = if (memoryEnabled) {
+                MemoryEngine.retrieveRelevant(query, memories, limit = 24)
+            } else {
+                emptyList()
+            }
             if (relevantMemories.isNotEmpty()) {
                 appendLine()
                 appendLine("Local User Memories (saved on this device; do not invent extra facts):")
@@ -299,7 +351,7 @@ class ChatEngine(
                 }
             }
 
-            if (settings.autoSaveMemories) {
+            if (memoryEnabled && settings.autoSaveMemories) {
                 appendLine()
                 appendLine(
                     "Memory rule: Only when the user shares useful personal context (name, preferences, routines, people) " +
@@ -308,7 +360,19 @@ class ChatEngine(
                 )
             }
 
-            if (settings.phoneControlEnabled && settings.allowAiPhoneActions) {
+            val effectiveAllowed = allowedToolsOverride
+                ?: if (settings.agentProfilesConfigured) {
+                    AgentConfigPolicy.filterAllowedTools(agentProfile, grantedPermissions)
+                } else {
+                    null
+                }
+            val phoneBridgeAllowed = if (settings.agentProfilesConfigured) {
+                agentProfile.permissions.phoneControlEnabled && agentProfile.permissions.aiPhoneActionsEnabled &&
+                    (effectiveAllowed == null || effectiveAllowed.isNotEmpty())
+            } else {
+                settings.phoneControlEnabled && settings.allowAiPhoneActions
+            }
+            if (phoneBridgeAllowed) {
                 appendLine()
                 appendLine("Phone Control Tool Bridge:")
                 if (phonePermissionsSummary.isNotBlank()) {
@@ -322,7 +386,7 @@ class ChatEngine(
                 if (screenContext.isNotBlank()) {
                     appendLine("Current visible screen:\n$screenContext")
                 }
-                appendLine(ToolCatalog.buildPromptSection(grantedPermissions))
+                appendLine(ToolCatalog.buildPromptSection(grantedPermissions, effectiveAllowed))
             } else if (hasLiveScreenImage || screenContext.isNotBlank()) {
                 appendLine()
                 if (hasLiveScreenImage) {
@@ -330,6 +394,18 @@ class ChatEngine(
                 }
                 if (screenContext.isNotBlank()) {
                     appendLine("Current visible screen:\n$screenContext")
+                }
+            }
+            if (settings.agentProfilesConfigured) {
+                val unavailableNotice = AgentConfigPolicy.unavailableCapabilitiesNotice(
+                    agentConfig = agentProfile,
+                    settings = settings,
+                    grantedOsPermissions = grantedPermissions,
+                )
+                if (unavailableNotice.isNotBlank()) {
+                    appendLine()
+                    appendLine("Strict Capability Boundaries (truthfulness required):")
+                    appendLine(unavailableNotice)
                 }
             }
 

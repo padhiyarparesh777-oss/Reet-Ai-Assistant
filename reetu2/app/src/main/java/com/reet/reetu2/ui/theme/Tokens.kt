@@ -2,16 +2,19 @@ package com.reet.reetu2.ui.theme
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
+import com.reet.reetu2.core.AgentId
 
 /**
- * Reetu2.0 visual tokens — switchable between the default "Pink Cute" theme and
- * the original monochrome "Obsidian Gold" AMOLED theme.
+ * Reetu2.0 visual tokens — switchable across:
+ * - REET AI Cyber Neon Pink + Magenta + Pure AMOLED Black (default HUD)
+ * - JARVIS AI Cyber Cyan + Emerald Green + Pure AMOLED Black (tactical HUD)
+ * - Legacy Pink Cute & Obsidian Gold palettes for Classic Companion mode.
  *
  * All colors live in a [ReetuPalette] held in Compose snapshot state, so reading
- * any [ReetuColors] property inside composition recomposes automatically when
- * [ReetuColors.applyPinkTheme] switches palettes. Never hardcode hex colors in
- * feature screens.
+ * any [ReetuColors] property inside composition recomposes smoothly when
+ * [ReetuColors.applyTheme] or [ReetuColors.applyCyberMix] interpolates palettes.
  */
 internal data class ReetuPalette(
     val bg: Color,
@@ -36,9 +39,16 @@ internal data class ReetuPalette(
     val danger: Color,
     val scrim: Color,
     val isPink: Boolean,
+    val hudPrimary: Color,
+    val hudSecondary: Color,
+    val hudAmber: Color,
+    val hudBorder: Color,
+    val hudCardBg: Color,
+    val hudNavBg: Color,
+    val hudRowBg: Color,
 )
 
-/** Default "Pink Cute" palette: soft blossom pink, crisp white cards and berry-plum text. */
+/** Default "Pink Cute" classic palette: soft blossom pink, crisp white cards and berry-plum text. */
 internal val PINK_PALETTE = ReetuPalette(
     bg = Color(0xFFFFF4F8),
     bgOverlay = Color(0xF2FFF4F8),
@@ -62,6 +72,13 @@ internal val PINK_PALETTE = ReetuPalette(
     danger = Color(0xFFD93025),
     scrim = Color(0x882E0C1D),
     isPink = true,
+    hudPrimary = Color(0xFFFF2E93),
+    hudSecondary = Color(0xFFE879F9),
+    hudAmber = Color(0xFFFFB020),
+    hudBorder = Color(0x66FF2E93),
+    hudCardBg = Color(0xE6FFFFFF),
+    hudNavBg = Color(0xF0FFF4F8),
+    hudRowBg = Color(0x66FFE5F0),
 )
 
 /** Original "Obsidian Gold" palette: pure AMOLED black, white chrome, molten gold energy. */
@@ -88,9 +105,49 @@ internal val OBSIDIAN_PALETTE = ReetuPalette(
     danger = Color(0xFFFF5A52),
     scrim = Color(0xD9000000),
     isPink = false,
+    hudPrimary = Color(0xFF00F0FF),
+    hudSecondary = Color(0xFF00FF88),
+    hudAmber = Color(0xFFF59E0B),
+    hudBorder = Color(0x5500F0FF),
+    hudCardBg = Color(0xE6030910),
+    hudNavBg = Color(0xF002070D),
+    hudRowBg = Color(0x66081421),
 )
 
-/** Futuristic REET AI JARVIS palette: pure AMOLED black, neon cyan, electric green, subtle amber. */
+/** Futuristic REET AI default palette: pure AMOLED black, neon pink & vivid magenta accents. */
+internal val REET_NEON_PINK_PALETTE = ReetuPalette(
+    bg = Color(0xFF000000),
+    bgOverlay = Color(0xF2080106),
+    surface1 = Color(0xFF0C0209),
+    surface2 = Color(0xFF170412),
+    surface3 = Color(0xFF26081E),
+    hairline = Color(0xFF5A1642),
+    textPrimary = Color(0xFFFFF0F7),
+    textSecondary = Color(0xFFF6A8D5),
+    textMuted = Color(0xFFA8648D),
+    accent = Color(0xFFFF2E93),
+    accentSoft = Color(0xFF3E0927),
+    accentInk = Color(0xFF1C0011),
+    energyCore = Color(0xFFFFE5F4),
+    energyGold = Color(0xFFFF2E93),
+    energyAmber = Color(0xFFE879F9),
+    energyEmber = Color(0xFFA21CAF),
+    energyDeep = Color(0xFF2A041E),
+    success = Color(0xFFFF6AD5),
+    warning = Color(0xFFFFB020),
+    danger = Color(0xFFFF4D6D),
+    scrim = Color(0xD9000000),
+    isPink = false,
+    hudPrimary = Color(0xFFFF2E93),
+    hudSecondary = Color(0xFFE879F9),
+    hudAmber = Color(0xFFFFB020),
+    hudBorder = Color(0x66FF2E93),
+    hudCardBg = Color(0xE60B0208),
+    hudNavBg = Color(0xF0080106),
+    hudRowBg = Color(0x661C0615),
+)
+
+/** Futuristic JARVIS AI tactical palette: pure AMOLED black, neon cyan, electric emerald green. */
 internal val JARVIS_CYBER_PALETTE = ReetuPalette(
     bg = Color(0xFF000000),
     bgOverlay = Color(0xF2000409),
@@ -114,11 +171,57 @@ internal val JARVIS_CYBER_PALETTE = ReetuPalette(
     danger = Color(0xFFFF4D6D),
     scrim = Color(0xD9000000),
     isPink = false,
+    hudPrimary = Color(0xFF00F0FF),
+    hudSecondary = Color(0xFF00FF88),
+    hudAmber = Color(0xFFF59E0B),
+    hudBorder = Color(0x5500F0FF),
+    hudCardBg = Color(0xE6030910),
+    hudNavBg = Color(0xF002070D),
+    hudRowBg = Color(0x66081421),
 )
 
+internal fun lerpPalette(a: ReetuPalette, b: ReetuPalette, rawT: Float): ReetuPalette {
+    val t = rawT.coerceIn(0f, 1f)
+    if (t <= 0.001f) return a
+    if (t >= 0.999f) return b
+    return ReetuPalette(
+        bg = lerp(a.bg, b.bg, t),
+        bgOverlay = lerp(a.bgOverlay, b.bgOverlay, t),
+        surface1 = lerp(a.surface1, b.surface1, t),
+        surface2 = lerp(a.surface2, b.surface2, t),
+        surface3 = lerp(a.surface3, b.surface3, t),
+        hairline = lerp(a.hairline, b.hairline, t),
+        textPrimary = lerp(a.textPrimary, b.textPrimary, t),
+        textSecondary = lerp(a.textSecondary, b.textSecondary, t),
+        textMuted = lerp(a.textMuted, b.textMuted, t),
+        accent = lerp(a.accent, b.accent, t),
+        accentSoft = lerp(a.accentSoft, b.accentSoft, t),
+        accentInk = lerp(a.accentInk, b.accentInk, t),
+        energyCore = lerp(a.energyCore, b.energyCore, t),
+        energyGold = lerp(a.energyGold, b.energyGold, t),
+        energyAmber = lerp(a.energyAmber, b.energyAmber, t),
+        energyEmber = lerp(a.energyEmber, b.energyEmber, t),
+        energyDeep = lerp(a.energyDeep, b.energyDeep, t),
+        success = lerp(a.success, b.success, t),
+        warning = lerp(a.warning, b.warning, t),
+        danger = lerp(a.danger, b.danger, t),
+        scrim = lerp(a.scrim, b.scrim, t),
+        isPink = a.isPink,
+        hudPrimary = lerp(a.hudPrimary, b.hudPrimary, t),
+        hudSecondary = lerp(a.hudSecondary, b.hudSecondary, t),
+        hudAmber = lerp(a.hudAmber, b.hudAmber, t),
+        hudBorder = lerp(a.hudBorder, b.hudBorder, t),
+        hudCardBg = lerp(a.hudCardBg, b.hudCardBg, t),
+        hudNavBg = lerp(a.hudNavBg, b.hudNavBg, t),
+        hudRowBg = lerp(a.hudRowBg, b.hudRowBg, t),
+    )
+}
+
 object ReetuColors {
-    private val paletteState = mutableStateOf(OBSIDIAN_PALETTE)
+    private val paletteState = mutableStateOf(REET_NEON_PINK_PALETTE)
     private val jarvisCyberState = mutableStateOf(false)
+    private val activeAgentState = mutableStateOf(AgentId.REET)
+    private val cyberMixState = mutableStateOf(0f)
 
     var isPinkTheme: Boolean
         get() = paletteState.value.isPink
@@ -129,33 +232,58 @@ object ReetuColors {
     val isJarvisCyberTheme: Boolean
         get() = jarvisCyberState.value
 
+    val activeAgent: AgentId
+        get() = activeAgentState.value
+
+    /** Smoothly animated 0f (REET Pink/Magenta) -> 1f (JARVIS Cyan/Emerald) interpolation factor. */
+    val cyberThemeMix: Float
+        get() = cyberMixState.value
+
     fun applyPinkTheme(enabled: Boolean) {
         applyTheme(pinkTheme = enabled, jarvisCyberTheme = false)
     }
 
-    fun applyTheme(pinkTheme: Boolean, jarvisCyberTheme: Boolean) {
+    fun applyTheme(
+        pinkTheme: Boolean,
+        jarvisCyberTheme: Boolean,
+        activeAgent: AgentId = AgentId.REET,
+    ) {
         val target = when {
-            jarvisCyberTheme -> JARVIS_CYBER_PALETTE
+            jarvisCyberTheme -> if (activeAgent == AgentId.JARVIS) JARVIS_CYBER_PALETTE else REET_NEON_PINK_PALETTE
             pinkTheme -> PINK_PALETTE
             else -> OBSIDIAN_PALETTE
         }
-        if (jarvisCyberState.value != jarvisCyberTheme) {
-            jarvisCyberState.value = jarvisCyberTheme
-        }
-        if (paletteState.value != target) {
-            paletteState.value = target
-        }
+        val mixTarget = if (activeAgent == AgentId.JARVIS) 1f else 0f
+        if (jarvisCyberState.value != jarvisCyberTheme) jarvisCyberState.value = jarvisCyberTheme
+        if (activeAgentState.value != activeAgent) activeAgentState.value = activeAgent
+        if (cyberMixState.value != mixTarget) cyberMixState.value = mixTarget
+        if (paletteState.value != target) paletteState.value = target
     }
 
-    // Dedicated futuristic HUD accent tokens for REET AI JARVIS components
-    val hudCyan: Color get() = Color(0xFF00F0FF)
-    val hudCyanDim: Color get() = Color(0xFF22D3EE)
-    val hudGreen: Color get() = Color(0xFF00FF88)
-    val hudGreenDim: Color get() = Color(0xFF22C55E)
-    val hudAmber: Color get() = Color(0xFFF59E0B)
-    val hudAmberSoft: Color get() = Color(0xFFFBBF24)
-    val hudBorder: Color get() = Color(0x5500F0FF)
-    val hudCardBg: Color get() = Color(0xE6030910)
+    fun applyCyberMix(
+        mix: Float,
+        activeAgent: AgentId,
+        jarvisCyberTheme: Boolean = true,
+    ) {
+        val clamped = mix.coerceIn(0f, 1f)
+        val blended = lerpPalette(REET_NEON_PINK_PALETTE, JARVIS_CYBER_PALETTE, clamped)
+        if (jarvisCyberState.value != jarvisCyberTheme) jarvisCyberState.value = jarvisCyberTheme
+        if (activeAgentState.value != activeAgent) activeAgentState.value = activeAgent
+        if (cyberMixState.value != clamped) cyberMixState.value = clamped
+        if (paletteState.value != blended) paletteState.value = blended
+    }
+
+    // Dynamic futuristic HUD accent tokens — morph smoothly between REET Neon Pink/Magenta & JARVIS Cyan/Emerald
+    val hudCyan: Color get() = paletteState.value.hudPrimary
+    val hudCyanDim: Color get() = paletteState.value.hudPrimary.copy(alpha = 0.82f)
+    val hudGreen: Color get() = paletteState.value.hudSecondary
+    val hudGreenDim: Color get() = paletteState.value.hudSecondary.copy(alpha = 0.82f)
+    val hudAmber: Color get() = paletteState.value.hudAmber
+    val hudAmberSoft: Color get() = paletteState.value.hudAmber.copy(alpha = 0.86f)
+    val hudBorder: Color get() = paletteState.value.hudBorder
+    val hudCardBg: Color get() = paletteState.value.hudCardBg
+    val hudNavBg: Color get() = paletteState.value.hudNavBg
+    val hudRowBg: Color get() = paletteState.value.hudRowBg
 
     val bg: Color get() = paletteState.value.bg
     val bgOverlay: Color get() = paletteState.value.bgOverlay
@@ -168,12 +296,10 @@ object ReetuColors {
     val textSecondary: Color get() = paletteState.value.textSecondary
     val textMuted: Color get() = paletteState.value.textMuted
 
-    /** UI accent: cute rose pink in Pink Cute, white in Obsidian Gold. */
     val accent: Color get() = paletteState.value.accent
     val accentSoft: Color get() = paletteState.value.accentSoft
     val accentInk: Color get() = paletteState.value.accentInk
 
-    /** Holographic galaxy core energy ramp shared by both themes. */
     val energyCore: Color get() = paletteState.value.energyCore
     val energyGold: Color get() = paletteState.value.energyGold
     val energyAmber: Color get() = paletteState.value.energyAmber

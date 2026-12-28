@@ -639,8 +639,11 @@ object ToolCatalog {
         return granted
     }
 
-    fun buildPromptSection(grantedPermissions: Set<ToolPermission>? = null): String {
-        val allowed = llmAllowedTools(grantedPermissions)
+    fun buildPromptSection(
+        grantedPermissions: Set<ToolPermission>? = null,
+        allowedToolsOverride: List<ToolSpec>? = null,
+    ): String {
+        val allowed = allowedToolsOverride ?: llmAllowedTools(grantedPermissions)
         return buildString {
             appendLine("Emit one or more tool tags in this exact JSON format alongside a short response:")
             appendLine("""[[REET_ACTION: {"tool": "<tool_name>", "args": {"key": "value"}}]]""")

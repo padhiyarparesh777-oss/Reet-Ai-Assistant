@@ -602,7 +602,7 @@ private fun FeedRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0x66081421))
+            .background(ReetuColors.hudRowBg)
             .clickable(onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,

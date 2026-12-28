@@ -71,6 +71,7 @@ fun ChatHistorySheet(
     searchResults: List<Conversation>,
     searchQuery: String,
     activeConversationId: Long?,
+    activeAgentLabel: String = "",
     onSearchQueryChange: (String) -> Unit,
     onNewChat: () -> Unit,
     onOpenConversation: (Long) -> Unit,
@@ -105,7 +106,7 @@ fun ChatHistorySheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "History",
+                    text = if (activeAgentLabel.isNotBlank()) "$activeAgentLabel · History" else "History",
                     style = type.title,
                     color = ReetuColors.textPrimary,
                     modifier = Modifier.weight(1f),

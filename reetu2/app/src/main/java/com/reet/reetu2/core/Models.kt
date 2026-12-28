@@ -74,6 +74,7 @@ data class Conversation(
     val assistantId: Long? = null,
     val projectId: Long? = null,
     val modelKey: String = "",
+    val agentId: AgentId = AgentId.REET,
 )
 
 data class Project(
@@ -271,6 +272,94 @@ enum class HudDashboardMode(val label: String) {
     CLASSIC_COMPANION("Kitten / Obsidian Minimal HUD"),
 }
 
+enum class AgentId(
+    val id: String,
+    val displayName: String,
+    val shortName: String,
+    val tagline: String,
+) {
+    REET("REET", "REET AI", "REET", "PERSONAL NEURAL COMPANION"),
+    JARVIS("JARVIS", "JARVIS AI", "JARVIS", "TACTICAL OS INTELLIGENCE"),
+    ;
+
+    companion object {
+        fun fromStored(raw: String?): AgentId =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: REET
+    }
+}
+
+enum class AgentMode(
+    val label: String,
+    val shortLabel: String,
+    val description: String,
+    val directive: String,
+) {
+    PERSONAL_COMPANION(
+        label = "Personal Companion",
+        shortLabel = "Companion",
+        description = "Warm, empathetic conversational companion using saved personal memories.",
+        directive = "Prioritize natural rapport, emotional warmth, personal continuity from saved memories, and gentle everyday assistance.",
+    ),
+    INTELLIGENT_ASSISTANT(
+        label = "Intelligent Assistant",
+        shortLabel = "Assistant",
+        description = "Balanced reasoning, problem-solving, explanations, and multi-topic clarity.",
+        directive = "Prioritize clear structured explanations, balanced depth, accurate reasoning, and helpful follow-through.",
+    ),
+    SYSTEM_CONTROL(
+        label = "System Control Agent",
+        shortLabel = "System",
+        description = "Tactical device control, hardware telemetry, app management, and system diagnostics.",
+        directive = "Prioritize Android system telemetry awareness, hardware/connectivity diagnostics, and verified device control actions.",
+    ),
+    RESEARCH_AGENT(
+        label = "Research Agent",
+        shortLabel = "Research",
+        description = "Deep synthesis, source-backed investigation, and factual verification.",
+        directive = "Prioritize rigorous analysis, explicit verification, and web source citations when live search is enabled. Never invent sources if search is unconfigured.",
+    ),
+    AUTOMATION_AGENT(
+        label = "Automation Agent",
+        shortLabel = "Automation",
+        description = "Multi-step screen navigation, reminders, notes, and cross-app workflow execution.",
+        directive = "Plan and verify multi-step screen workflows step-by-step using enabled Android tools cleanly.",
+    ),
+    ;
+
+    companion object {
+        fun fromStored(raw: String?): AgentMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: INTELLIGENT_ASSISTANT
+    }
+}
+
+data class AgentToolPermissions(
+    val phoneControlEnabled: Boolean = true,
+    val aiPhoneActionsEnabled: Boolean = true,
+    val multiStepAutomationEnabled: Boolean = true,
+    val screenVisionEnabled: Boolean = true,
+    val webSearchEnabled: Boolean = false,
+    val memoryEnabled: Boolean = true,
+    val notificationsAndEmailEnabled: Boolean = true,
+)
+
+data class AgentProfileConfig(
+    val agentId: AgentId = AgentId.REET,
+    val mode: AgentMode = AgentMode.PERSONAL_COMPANION,
+    val customInstructions: String = "",
+    val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
+    val language: String = "auto",
+    val ttsProvider: TtsProviderType = TtsProviderType.EDGE_FREE,
+    val edgeVoice: String = "en-IN-NeerjaExpressiveNeural - en-IN (Female)",
+    val elevenLabsVoiceId: String = "JNaMjd7t4u3EhgkVknn3",
+    val fishAudioReferenceId: String = FISH_AUDIO_DEFAULT_REFERENCE_ID,
+    val voiceSpeed: Float = 1.0f,
+    val voicePitch: Float = 1.03f,
+    val speechLanguage: String = "en-IN",
+    val modelKey: String = "free::openai-fast",
+    val fallbackModelKey: String = "",
+    val permissions: AgentToolPermissions = AgentToolPermissions(),
+)
+
 enum class DashboardOrientation(val label: String) {
     AUTO("Adaptive (Auto)"),
     LANDSCAPE("Landscape Cockpit"),
@@ -406,6 +495,24 @@ data class AppSettings(
     val ecoTelemetryMode: Boolean = false,
     val gmailConnectedEmail: String = "",
     val customGoogleWebClientId: String = "",
+    // Multi-agent identity & independent configurations (REET AI & JARVIS AI)
+    val activeAgent: AgentId = AgentId.REET,
+    val agentProfilesConfigured: Boolean = false,
+    val reetProfile: AgentProfileConfig = AgentProfileConfig(
+        agentId = AgentId.REET,
+        mode = AgentMode.PERSONAL_COMPANION,
+    ),
+    val jarvisProfile: AgentProfileConfig = AgentProfileConfig(
+        agentId = AgentId.JARVIS,
+        mode = AgentMode.SYSTEM_CONTROL,
+        responseStyle = ResponseStyle.CONCISE,
+        edgeVoice = "en-IN-PrabhatNeural - en-IN (Male)",
+        elevenLabsVoiceId = "cjdvj1xfq4kI74qe4wz1",
+        voiceSpeed = 1.04f,
+        voicePitch = 0.97f,
+    ),
+    val reetActiveConversationId: Long? = null,
+    val jarvisActiveConversationId: Long? = null,
 )
 
 // ---------------------------------------------------------------------------

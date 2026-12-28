@@ -975,9 +975,11 @@ private fun SettingsRoot(
                         onClick = { onPage(SettingsPage.VOICE) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    val activeAgent = com.reet.reetu2.agent.AgentConfigPolicy.activeAgent(settings)
+                    val activeProfile = com.reet.reetu2.agent.AgentConfigPolicy.profileFor(settings, activeAgent)
                     SettingRow(
-                        title = "Persona, reply style & instructions",
-                        subtitle = "${settings.reetuStyle.label} · ${settings.responseStyle.label} · ${settings.userName.ifBlank { "profile not set" }}",
+                        title = "Dual AI agents, modes & permissions",
+                        subtitle = "${activeAgent.displayName} (${activeProfile.mode.label}) · REET & JARVIS independent configs",
                         icon = Icons.Outlined.Psychology,
                         showChevron = true,
                         onClick = { onPage(SettingsPage.PERSONA_AGENT) },

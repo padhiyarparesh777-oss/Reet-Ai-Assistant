@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AppSettings
@@ -131,7 +132,8 @@ fun ProvidersScreen(
                     color = ReetuColors.textSecondary,
                 )
 
-                SectionHeader("Model & failover")
+                val activeAgent = AgentConfigPolicy.activeAgent(settings)
+                SectionHeader("Model & failover (${activeAgent.displayName})")
                 SettingsGroup {
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                         if (usableModels.isNotEmpty()) {
@@ -139,7 +141,11 @@ fun ProvidersScreen(
                                 label = "Active model",
                                 value = activeModel?.let { "${it.label} · ${it.providerLabel}" } ?: "Auto",
                                 options = usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
-                                onSelect = { key -> viewModel.updateSettings { it.copy(activeModelKey = key) } },
+                                onSelect = { key ->
+                                    viewModel.updateSettings {
+                                        AgentConfigPolicy.updateActiveProfile(it) { p -> p.copy(modelKey = key) }
+                                    }
+                                },
                             )
                         } else {
                             Text(

@@ -44,7 +44,12 @@ import com.reet.reetu2.data.ChatSyncPolicy
 import com.reet.reetu2.data.ReminderScheduler
 import com.reet.reetu2.agent.AgentActionCoordinator
 import com.reet.reetu2.agent.AgentActivityLog
+import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.agent.AgentPhase
+import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AgentMode
+import com.reet.reetu2.core.AgentProfileConfig
+import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.phone.ForegroundTurnState
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
@@ -112,6 +117,8 @@ data class ChatUiState(
     val pendingConfirmation: PendingConfirmation? = null,
     val reetuStyle: ReetuStyle = ReetuStyle.WARM,
     val jarvisModeEnabled: Boolean = false,
+    val activeAgent: AgentId = AgentId.REET,
+    val agentMode: AgentMode = AgentMode.PERSONAL_COMPANION,
     val lastProviderLabel: String = "",
     val voiceMuted: Boolean = false,
     val analyzingScreen: Boolean = false,
@@ -197,12 +204,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             app.ensureReetMemoriesSeeded()
             withContext(Dispatchers.IO) { app.providerRepository.ensureDefaults() }
-            settings = app.settingsRepository.current()
+            val rawSettings = app.settingsRepository.current()
+            settings = AgentConfigPolicy.effectiveSettings(rawSettings)
+            val activeAgent = AgentConfigPolicy.activeAgent(settings)
+            val activeProfile = AgentConfigPolicy.profileFor(settings, activeAgent)
+            AgentActivityLog.setActiveAgentContext(activeAgent, activeProfile.mode)
             val transcriptionReady = withContext(Dispatchers.IO) {
                 app.audioTranscriber.isConfigured(settings)
             }
             _state.update {
                 it.copy(
+                    activeAgent = activeAgent,
+                    agentMode = activeProfile.mode,
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
                     transcriptionConfigured = transcriptionReady,
@@ -217,18 +230,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             surfaceMissedRemindersIfAny()
         }
         viewModelScope.launch {
-            // Keep Jarvis Mode / style / model selection instantly in sync with Settings & voice commands.
+            // Keep active AI agent / mode / voice / model selection in sync with Settings & voice commands.
             app.settingsRepository.settings.collect { latest ->
-                settings = latest
+                val effective = AgentConfigPolicy.effectiveSettings(latest)
+                val nextAgent = AgentConfigPolicy.activeAgent(effective)
+                val nextProfile = AgentConfigPolicy.profileFor(effective, nextAgent)
+                val agentChanged = _state.value.activeAgent != nextAgent
+                settings = effective
+                AgentActivityLog.setActiveAgentContext(nextAgent, nextProfile.mode)
                 _state.update { current ->
                     current.copy(
-                        jarvisModeEnabled = latest.jarvisModeEnabled,
-                        reetuStyle = latest.reetuStyle,
-                        userName = latest.userName,
-                        speechLanguage = latest.speechLanguage,
-                        activeModelKey = latest.activeModelKey,
-                        webSearchOn = latest.webSearchEnabled,
+                        activeAgent = nextAgent,
+                        agentMode = nextProfile.mode,
+                        jarvisModeEnabled = nextAgent == AgentId.JARVIS,
+                        reetuStyle = effective.reetuStyle,
+                        userName = effective.userName,
+                        speechLanguage = effective.speechLanguage,
+                        activeModelKey = effective.activeModelKey,
+                        webSearchOn = effective.webSearchEnabled,
                     )
+                }
+                if (agentChanged) {
+                    refreshConversations()
+                    refreshModels()
                 }
             }
         }
@@ -323,9 +347,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // -- conversation list ------------------------------------------------
 
     fun refreshConversations() {
+        val currentAgent = _state.value.activeAgent
         viewModelScope.launch {
             val all = withContext(Dispatchers.IO) {
-                app.chatRepository.conversations(includeArchived = true)
+                app.chatRepository.conversations(includeArchived = true, agentId = currentAgent)
             }
             val projects = withContext(Dispatchers.IO) { app.projectRepository.list() }
             val list = all.filterNot { it.archived }
@@ -350,21 +375,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshFromSettings() {
         viewModelScope.launch {
-            settings = app.settingsRepository.current()
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            val activeAgent = AgentConfigPolicy.activeAgent(settings)
+            val profile = AgentConfigPolicy.profileFor(settings, activeAgent)
+            AgentActivityLog.setActiveAgentContext(activeAgent, profile.mode)
             val transcriptionReady = withContext(Dispatchers.IO) {
                 app.audioTranscriber.isConfigured(settings)
             }
             _state.update {
                 it.copy(
+                    activeAgent = activeAgent,
+                    agentMode = profile.mode,
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
                     transcriptionConfigured = transcriptionReady,
                     speechLanguage = settings.speechLanguage,
                     userName = settings.userName,
                     reetuStyle = settings.reetuStyle,
-                    jarvisModeEnabled = settings.jarvisModeEnabled,
+                    jarvisModeEnabled = activeAgent == AgentId.JARVIS,
                 )
             }
+            refreshConversations()
             refreshModels()
             surfaceMissedRemindersIfAny()
         }
@@ -378,14 +409,131 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchConversations(query: String) {
+        val currentAgent = _state.value.activeAgent
         _state.update { it.copy(searchQuery = query) }
         viewModelScope.launch {
             val results = if (query.isBlank()) {
                 emptyList()
             } else {
-                withContext(Dispatchers.IO) { app.chatRepository.search(query) }
+                withContext(Dispatchers.IO) { app.chatRepository.search(query, agentId = currentAgent) }
             }
             _state.update { it.copy(searchResults = results) }
+        }
+    }
+
+    // -- dual agent switching & mode control -------------------------------
+
+    fun switchAgent(target: AgentId) {
+        if (_state.value.activeAgent == target) return
+        stop()
+        stopSpeaking()
+        viewModelScope.launch {
+            app.settingsRepository.switchActiveAgent(target)
+            val latest = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            settings = latest
+            val profile = AgentConfigPolicy.profileFor(latest, target)
+            AgentActivityLog.setActiveAgentContext(target, profile.mode)
+            AgentActivityLog.record(
+                phase = AgentPhase.PLANNING,
+                title = "Switched active agent to ${target.displayName}",
+                detail = "${profile.mode.label} · Model: ${profile.modelKey.substringAfter("::")}",
+                agentId = target,
+                agentMode = profile.mode,
+            )
+            restoreAgentConversation(target, latest)
+        }
+    }
+
+    fun setAgentMode(mode: AgentMode) {
+        val target = _state.value.activeAgent
+        viewModelScope.launch {
+            app.settingsRepository.setAgentMode(target, mode)
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            AgentActivityLog.setActiveAgentContext(target, mode)
+            AgentActivityLog.record(
+                phase = AgentPhase.PLANNING,
+                title = "${target.displayName} mode -> ${mode.label}",
+                detail = mode.directive,
+                agentId = target,
+                agentMode = mode,
+            )
+            _state.update { it.copy(agentMode = mode, banner = null) }
+        }
+    }
+
+    fun updateActiveAgentProfile(transform: (AgentProfileConfig) -> AgentProfileConfig) {
+        val target = _state.value.activeAgent
+        viewModelScope.launch {
+            app.settingsRepository.updateAgentProfile(target, transform)
+            refreshFromSettings()
+        }
+    }
+
+    private suspend fun restoreAgentConversation(target: AgentId, currentSettings: AppSettings) {
+        val targetConvId = AgentConfigPolicy.activeConversationId(currentSettings, target)
+        val agentConvs = withContext(Dispatchers.IO) {
+            app.chatRepository.conversations(includeArchived = true, agentId = target)
+        }
+        val projects = withContext(Dispatchers.IO) { app.projectRepository.list() }
+        val nonArchived = agentConvs.filterNot { it.archived }
+        val archived = agentConvs.filter { it.archived }
+        val candidate = targetConvId?.let { id -> agentConvs.firstOrNull { it.id == id } }
+            ?: nonArchived.firstOrNull()
+        if (candidate != null) {
+            val messages = withContext(Dispatchers.IO) { app.chatRepository.messages(candidate.id) }
+            val project = candidate.projectId?.let { pid -> projects.firstOrNull { it.id == pid } }
+            val stepsMap = messages.filter { it.actionSteps.isNotEmpty() }.associate { it.id to it.actionSteps }
+            _state.update {
+                it.copy(
+                    activeAgent = target,
+                    agentMode = AgentConfigPolicy.profileFor(currentSettings, target).mode,
+                    activeModelKey = currentSettings.activeModelKey,
+                    webSearchOn = currentSettings.webSearchEnabled,
+                    speechLanguage = currentSettings.speechLanguage,
+                    conversations = nonArchived,
+                    archivedConversations = archived,
+                    projects = projects,
+                    activeConversationId = candidate.id,
+                    activeTitle = candidate.title,
+                    activeAssistantId = candidate.assistantId,
+                    activeProjectId = project?.id,
+                    activeProjectName = project?.name.orEmpty(),
+                    messages = messages,
+                    draft = "",
+                    pendingAttachments = emptyList(),
+                    banner = null,
+                    currentActionSteps = messages.lastOrNull()?.actionSteps.orEmpty(),
+                    messageActionSteps = stepsMap,
+                    pendingConfirmation = null,
+                    lastProviderLabel = messages.lastOrNull { m -> m.role == Role.ASSISTANT }?.modelLabel.orEmpty(),
+                )
+            }
+        } else {
+            _state.update {
+                it.copy(
+                    activeAgent = target,
+                    agentMode = AgentConfigPolicy.profileFor(currentSettings, target).mode,
+                    activeModelKey = currentSettings.activeModelKey,
+                    webSearchOn = currentSettings.webSearchEnabled,
+                    speechLanguage = currentSettings.speechLanguage,
+                    conversations = nonArchived,
+                    archivedConversations = archived,
+                    projects = projects,
+                    activeConversationId = null,
+                    activeTitle = "",
+                    activeAssistantId = null,
+                    activeProjectId = null,
+                    activeProjectName = "",
+                    messages = emptyList(),
+                    draft = "",
+                    pendingAttachments = emptyList(),
+                    banner = null,
+                    currentActionSteps = emptyList(),
+                    messageActionSteps = emptyMap(),
+                    pendingConfirmation = null,
+                    lastProviderLabel = "",
+                )
+            }
         }
     }
 
@@ -476,11 +624,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val project = conversation.projectId?.let { pid ->
                 withContext(Dispatchers.IO) { app.projectRepository.get(pid) }
             }
+            if (conversation.agentId != _state.value.activeAgent) {
+                app.settingsRepository.switchActiveAgent(conversation.agentId)
+                settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            }
+            app.settingsRepository.setAgentActiveConversation(conversation.agentId, id)
             val stepsMap = messages
                 .filter { it.actionSteps.isNotEmpty() }
                 .associate { it.id to it.actionSteps }
             _state.update {
                 it.copy(
+                    activeAgent = conversation.agentId,
+                    agentMode = AgentConfigPolicy.profileFor(settings, conversation.agentId).mode,
                     activeConversationId = id,
                     activeTitle = conversation.title,
                     activeAssistantId = conversation.assistantId,
@@ -543,14 +698,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startWithAssistant(assistantId: Long, assistantName: String) {
         viewModelScope.launch {
-            val current = app.settingsRepository.current()
+            val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            val activeAgent = AgentConfigPolicy.activeAgent(current)
             val id = withContext(Dispatchers.IO) {
                 app.chatRepository.createConversation(
                     title = "Chat with $assistantName",
                     assistantId = assistantId,
                     modelKey = current.activeModelKey,
+                    agentId = activeAgent,
                 )
             }
+            app.settingsRepository.setAgentActiveConversation(activeAgent, id)
             refreshConversations()
             openConversation(id)
         }
@@ -686,9 +844,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectModel(key: String) {
+        val targetAgent = _state.value.activeAgent
         viewModelScope.launch {
-            app.settingsRepository.update { it.copy(activeModelKey = key) }
-            settings = settings.copy(activeModelKey = key)
+            app.settingsRepository.updateAgentProfile(targetAgent) { it.copy(modelKey = key) }
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             _state.update { it.copy(activeModelKey = key) }
             val conversationId = _state.value.activeConversationId
             if (conversationId != null) {
@@ -698,10 +857,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleWebSearch() {
+        val targetAgent = _state.value.activeAgent
         viewModelScope.launch {
             val next = !_state.value.webSearchOn
-            app.settingsRepository.update { it.copy(webSearchEnabled = next) }
-            settings = settings.copy(webSearchEnabled = next)
+            app.settingsRepository.updateAgentProfile(targetAgent) {
+                it.copy(permissions = it.permissions.copy(webSearchEnabled = next))
+            }
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val banner = if (next && settings.searchProvider == SearchProviderType.NONE) {
                 "Web search is on, but no search provider is configured. Add a Tavily or Brave key in Settings → Web & Image."
             } else {
@@ -777,6 +939,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun sendVoiceCommand(transcript: String, interrupt: Boolean = true) {
         val clean = transcript.trim()
         if (clean.isEmpty()) return
+        AgentConfigPolicy.parseVoiceAgentSwitch(clean)?.let { targetAgent ->
+            handleAgentVoiceSwitch(targetAgent)
+            return
+        }
         JarvisModePolicy.parseCommand(clean)?.let { action ->
             handleJarvisModeVoiceToggle(action)
             return
@@ -811,24 +977,65 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Persists a Jarvis Mode transition and returns the confirmation spoken/shown to the user. */
+    /** Persists a Jarvis / Reet agent transition and returns confirmation spoken to the user. */
     private suspend fun applyJarvisModeToggle(enabled: Boolean): String {
-        app.settingsRepository.setJarvisModeEnabled(enabled)
-        app.settingsRepository.setHudDashboardMode(
-            if (enabled) com.reet.reetu2.core.HudDashboardMode.JARVIS_DASHBOARD
-            else com.reet.reetu2.core.HudDashboardMode.CLASSIC_COMPANION,
-        )
-        settings = app.settingsRepository.current()
+        val target = if (enabled) AgentId.JARVIS else AgentId.REET
+        app.settingsRepository.switchActiveAgent(target)
+        val raw = app.settingsRepository.current()
+        if (raw.hudDashboardMode != HudDashboardMode.JARVIS_DASHBOARD) {
+            app.settingsRepository.setHudDashboardMode(
+                if (enabled) HudDashboardMode.JARVIS_DASHBOARD
+                else HudDashboardMode.CLASSIC_COMPANION,
+            )
+        }
+        settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+        val profile = AgentConfigPolicy.profileFor(settings, target)
+        AgentActivityLog.setActiveAgentContext(target, profile.mode)
         val reply = JarvisModePolicy.confirmationFor(
             if (enabled) JarvisModePolicy.Action.ENABLE else JarvisModePolicy.Action.DISABLE,
         )
         _state.update {
             it.copy(
+                activeAgent = target,
+                agentMode = profile.mode,
                 jarvisModeEnabled = enabled,
+                activeModelKey = settings.activeModelKey,
+                webSearchOn = settings.webSearchEnabled,
+                speechLanguage = settings.speechLanguage,
+                reetuStyle = settings.reetuStyle,
                 banner = null,
             )
         }
         return reply
+    }
+
+    private fun handleAgentVoiceSwitch(target: AgentId) {
+        stop()
+        stopSpeaking()
+        viewModelScope.launch {
+            app.settingsRepository.switchActiveAgent(target)
+            val latest = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            settings = latest
+            val profile = AgentConfigPolicy.profileFor(latest, target)
+            AgentActivityLog.setActiveAgentContext(target, profile.mode)
+            restoreAgentConversation(target, latest)
+            val reply = if (target == AgentId.JARVIS) {
+                "Jarvis AI activated. Tactical assistant online."
+            } else {
+                "Reet AI activated. Haan bolo, main sun rahi hoon."
+            }
+            val conversationId = ensureActiveConversation(reply, latest)
+            appendAssistantOutcomeMessage(
+                conversationId = conversationId,
+                content = reply,
+                modelLabel = phoneModelLabel(latest),
+                isError = false,
+                steps = emptyList(),
+                speakTextIfEnabled = reply,
+                currentSettings = latest,
+                speakOverride = true,
+            )
+        }
     }
 
     /** Voice toggle applies immediately, even mid-task, so the Jarvis HUD/intro can react at once. */
@@ -1031,8 +1238,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // 3. Deterministic fast-path (works offline even if every AI provider fails).
-            // Jarvis Mode on/off is always available, even when Phone Control is switched off.
+            // Agent switching and Jarvis Mode on/off are always available, even when Phone Control is switched off.
             if (attachments.isEmpty()) {
+                AgentConfigPolicy.parseVoiceAgentSwitch(text)?.let { targetAgent ->
+                    app.settingsRepository.switchActiveAgent(targetAgent)
+                    val switched = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+                    settings = switched
+                    val reply = if (targetAgent == AgentId.JARVIS) {
+                        "Jarvis AI activated. Tactical systems ready."
+                    } else {
+                        "Reet AI activated. Haan bolo, main sun rahi hoon."
+                    }
+                    appendAssistantOutcomeMessage(
+                        conversationId = conversationId,
+                        content = reply,
+                        modelLabel = phoneModelLabel(switched),
+                        isError = false,
+                        steps = emptyList(),
+                        speakTextIfEnabled = reply,
+                        currentSettings = switched,
+                        speakOverride = speakOverride,
+                    )
+                    return@launchRequest
+                }
                 JarvisModePolicy.parseCommand(text)?.let { action ->
                     val reply = applyJarvisModeToggle(action == JarvisModePolicy.Action.ENABLE)
                     appendAssistantOutcomeMessage(
@@ -1114,14 +1342,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "New chat"
         }
+        val effectiveAgent = AgentConfigPolicy.activeAgent(currentSettings)
         val newId = withContext(Dispatchers.IO) {
             app.chatRepository.createConversation(
                 title = title,
                 assistantId = snapshot.activeAssistantId,
                 modelKey = currentSettings.activeModelKey,
                 projectId = snapshot.activeProjectId,
+                agentId = effectiveAgent,
             )
         }
+        app.settingsRepository.setAgentActiveConversation(effectiveAgent, newId)
         _state.update {
             it.copy(
                 activeConversationId = newId,
@@ -1537,8 +1768,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 enrichCall = ::enrichCallForGate,
                 preflightTool = { call -> PhoneControlManager.preflightTarget(app, call, currentSettings) },
                 executeTool = { call, isFollowUpStep ->
-                    AgentActionCoordinator.runExclusiveUi(commandToken) {
-                        PhoneControlManager.execute(app, call, currentSettings, isFollowUpStep)
+                    val activeProfile = AgentConfigPolicy.profileFor(currentSettings)
+                    val allowed = !currentSettings.agentProfilesConfigured ||
+                        AgentConfigPolicy.filterAllowedTools(activeProfile, grantedSet)
+                            .any { it.name == call.tool.lowercase(java.util.Locale.ROOT) }
+                    if (!allowed) {
+                        com.reet.reetu2.phone.PhoneExecutionResult(
+                            call = call,
+                            ok = false,
+                            message = "${call.tool} is disabled for ${activeProfile.agentId.displayName} in ${activeProfile.mode.label} mode.",
+                        )
+                    } else {
+                        AgentActionCoordinator.runExclusiveUi(commandToken) {
+                            PhoneControlManager.execute(app, call, currentSettings, isFollowUpStep)
+                        }
                     }
                 },
                 readScreen = { withContext(Dispatchers.IO) { ReetAccessibilityService.readCurrentScreen() } },
@@ -1708,12 +1951,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun phoneModelLabel(currentSettings: AppSettings): String =
-        when {
-            currentSettings.jarvisModeEnabled -> "Jarvis · Auto Agent"
+    private fun phoneModelLabel(currentSettings: AppSettings): String {
+        val activeAgent = AgentConfigPolicy.activeAgent(currentSettings)
+        val profile = AgentConfigPolicy.profileFor(currentSettings, activeAgent)
+        return when {
+            activeAgent == AgentId.JARVIS || currentSettings.jarvisModeEnabled ->
+                "JARVIS · ${profile.mode.label}"
+            currentSettings.agentProfilesConfigured ->
+                "REET · ${profile.mode.label}"
             currentSettings.reetuStyle == ReetuStyle.JARVIS -> "Jarvis · Phone Control"
             else -> "Reetu · Phone Control"
         }
+    }
 
     private fun toToolPermissions(perms: PermissionSnapshot): Set<ToolPermission> = buildSet {
         add(ToolPermission.NONE)

@@ -1,6 +1,7 @@
 package com.reet.reetu2.voice
 
 import com.reet.reetu2.ai.PhoneActionProtocol
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_MODEL
 import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_REFERENCE_ID
@@ -32,6 +33,18 @@ object NeuralTtsUtils {
         "en-GB-HollieNeural - en-GB (Female)" to "Hollie · Natural UK English Female (Free)",
     )
 
+    val EDGE_JARVIS_VOICES: List<Pair<String, String>> = listOf(
+        "en-IN-PrabhatNeural - en-IN (Male)" to "Prabhat · Analytical Indian English Male (Free)",
+        "hi-IN-MadhurNeural - hi-IN (Male)" to "Madhur · Natural Hindi + Hinglish Male (Free)",
+        "en-US-GuyNeural - en-US (Male)" to "Guy · Composed Tactical English Male (Free)",
+    )
+
+    val ALL_EDGE_VOICES: List<Pair<String, String>> = EDGE_FEMALE_VOICES + EDGE_JARVIS_VOICES
+
+    fun edgeVoicesFor(agentId: AgentId): List<Pair<String, String>> =
+        if (agentId == AgentId.JARVIS) EDGE_JARVIS_VOICES + EDGE_FEMALE_VOICES
+        else EDGE_FEMALE_VOICES + EDGE_JARVIS_VOICES
+
     val ELEVENLABS_FEMALE_VOICES: List<Pair<String, String>> = listOf(
         "cjdvj1xfq4kI74qe4wz1" to "Nehal · Professional Hindi Female (Multilingual v2)",
         "JNaMjd7t4u3EhgkVknn3" to "Janvi · Conversational Hindi Female",
@@ -40,7 +53,7 @@ object NeuralTtsUtils {
     )
 
     fun edgeVoiceLabel(value: String): String =
-        EDGE_FEMALE_VOICES.firstOrNull { it.first == value }?.second
+        ALL_EDGE_VOICES.firstOrNull { it.first == value }?.second
             ?: value.ifBlank { EDGE_FEMALE_VOICES.first().second }
 
     fun elevenLabsVoiceLabel(voiceId: String): String =

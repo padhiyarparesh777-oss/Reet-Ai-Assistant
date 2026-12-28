@@ -53,17 +53,18 @@ internal class CoreTextureView(
     private var renderThread: RenderThread? = null
 
     init {
-        isOpaque = true
+        isOpaque = false
         isClickable = false
         isFocusable = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         surfaceTextureListener = this
     }
 
-    fun update(state: OrbState, rms: Float, animations: Boolean) {
+    fun update(state: OrbState, rms: Float, animations: Boolean, themeMix: Float = 1f) {
         coreRenderer.orbState = state
         coreRenderer.rmsLevel = rms.coerceIn(0f, 1f)
         coreRenderer.animated = animations
+        coreRenderer.targetThemeMix = themeMix.coerceIn(0f, 1f)
         wake(dirtyFrame = true)
     }
 

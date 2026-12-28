@@ -244,7 +244,7 @@ fun SkillsSection(
                     Surface(
                         onClick = { selectedDomain = domain },
                         shape = RoundedCornerShape(999.dp),
-                        color = if (active) ReetuColors.hudCyan.copy(alpha = 0.18f) else Color(0xAA040B12),
+                        color = if (active) ReetuColors.hudCyan.copy(alpha = 0.18f) else ReetuColors.hudRowBg,
                         border = BorderStroke(
                             0.8.dp,
                             if (active) ReetuColors.hudCyan else ReetuColors.hairline,

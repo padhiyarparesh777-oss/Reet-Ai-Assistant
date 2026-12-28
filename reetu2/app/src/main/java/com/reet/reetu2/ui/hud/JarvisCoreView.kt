@@ -24,11 +24,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +47,7 @@ import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
 import com.reet.reetu2.ui.theme.ReetuColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -66,6 +65,8 @@ fun JarvisEnergyCore(
     orbSize: Dp,
     rmsLevel: Float = 0f,
     actingStepTick: Int = 0,
+    themeMix: Float = ReetuColors.cyberThemeMix,
+    agentLabel: String = ReetuColors.activeAgent.displayName,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -121,14 +122,14 @@ fun JarvisEnergyCore(
     }
 
     val cd = when (state) {
-        OrbState.IDLE -> "REET AI energy core ready. Tap to talk."
-        OrbState.LISTENING -> "REET AI listening. Tap to stop."
-        OrbState.THINKING -> "REET AI thinking. Tap to cancel."
-        OrbState.ANALYZING_SCREEN -> "REET AI processing screen. Tap to cancel."
-        OrbState.ACTING -> "REET AI executing action."
-        OrbState.SPEAKING -> "REET AI speaking. Tap to stop."
-        OrbState.SUCCESS -> "REET AI task complete. Tap to talk."
-        OrbState.ERROR -> "REET AI needs attention. Tap to retry."
+        OrbState.IDLE -> "$agentLabel neural orbit ready. Tap to talk."
+        OrbState.LISTENING -> "$agentLabel listening. Tap to stop."
+        OrbState.THINKING -> "$agentLabel thinking. Tap to cancel."
+        OrbState.ANALYZING_SCREEN -> "$agentLabel processing screen. Tap to cancel."
+        OrbState.ACTING -> "$agentLabel executing action."
+        OrbState.SPEAKING -> "$agentLabel speaking. Tap to stop."
+        OrbState.SUCCESS -> "$agentLabel task complete. Tap to talk."
+        OrbState.ERROR -> "$agentLabel needs attention. Tap to retry."
     }
 
     val interactionSource = remember { MutableInteractionSource() }
@@ -145,8 +146,16 @@ fun JarvisEnergyCore(
     }
 
     Box(modifier = boxModifier, contentAlignment = Alignment.Center) {
-        // Inner 3D GL / Canvas RF particle core
-        Box(modifier = Modifier.size(orbSize * 0.86f), contentAlignment = Alignment.Center) {
+        // Subtle radial micro-tick halo underneath the transparent GL neural orbit (zero solid circles)
+        JarvisCoreReticleOverlay(
+            state = state,
+            rmsLevel = rmsLevel,
+            animations = animations,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Transparent 3D OpenGL ES 3.0 RF Neural Orbit particle system
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (useGl && !glTimedOut) {
                 var glView by remember { mutableStateOf<CoreTextureView?>(null) }
                 AndroidView(
@@ -158,7 +167,7 @@ fun JarvisEnergyCore(
                                 glReady = false
                                 glTimedOut = true
                             }
-                            view.update(state, rmsLevel, animations)
+                            view.update(state, rmsLevel, animations, themeMix)
                             if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 view.onResume()
                             }
@@ -171,7 +180,7 @@ fun JarvisEnergyCore(
                             glReady = false
                             glTimedOut = true
                         }
-                        view.update(state, rmsLevel, animations)
+                        view.update(state, rmsLevel, animations, themeMix)
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -206,14 +215,6 @@ fun JarvisEnergyCore(
                 )
             }
         }
-
-        // Precision outer HUD reticle (degree ticks, segmented arcs, cardinal crosshairs)
-        JarvisCoreReticleOverlay(
-            state = state,
-            rmsLevel = rmsLevel,
-            animations = animations,
-            modifier = Modifier.fillMaxSize(),
-        )
 
         if (onClick != null) {
             Box(
@@ -295,98 +296,59 @@ private fun JarvisCoreReticleOverlay(
             center = center,
         )
 
-        // Outer precision degree tick ring
-        rotate(degrees = phaseDeg * 0.45f, pivot = center) {
-            val tickCount = 72
+        // Delicate organic varying-length radial frequency ticks (no heavy geometric ring)
+        rotate(degrees = phaseDeg * 0.42f, pivot = center) {
+            val tickCount = 64
             for (i in 0 until tickCount) {
+                if (i % 8 == 5 || i % 11 == 3) continue
                 val ang = i * (360f / tickCount) * 0.017453292f
-                val major = i % 6 == 0
-                val inner = rOuter - (if (major) 7.dp.toPx() else 3.5.dp.toPx())
+                val wave = sin(i * 0.9f + phaseDeg * 0.03f)
+                val major = i % 8 == 0
+                val inner = rOuter - (if (major) 7.dp.toPx() else (2.0f + 1.8f * abs(wave)).dp.toPx())
                 val tickCol = when {
                     state == OrbState.ERROR && major -> Color(0xFFFF5A52)
-                    major -> green.copy(alpha = 0.65f + accentBoost * 0.5f)
-                    else -> cyan.copy(alpha = 0.28f + accentBoost * 0.3f)
+                    major -> green.copy(alpha = 0.56f + accentBoost * 0.42f)
+                    else -> cyan.copy(alpha = 0.22f + accentBoost * 0.26f)
                 }
                 drawLine(
                     color = tickCol,
                     start = Offset(cx + cos(ang) * inner, cy + sin(ang) * inner),
                     end = Offset(cx + cos(ang) * rOuter, cy + sin(ang) * rOuter),
-                    strokeWidth = if (major) 1.5.dp.toPx() else 0.8.dp.toPx(),
+                    strokeWidth = if (major) 1.3.dp.toPx() else 0.75.dp.toPx(),
+                    cap = StrokeCap.Round,
                 )
             }
         }
 
-        // Counter-rotating segmented cyan arcs
-        rotate(degrees = -phaseDeg, pivot = center) {
-            val arcRectSize = Size(rMid * 2f, rMid * 2f)
-            val arcTopLeft = Offset(cx - rMid, cy - rMid)
-            val arcStroke = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Butt)
-            val arcAlpha = (0.50f + accentBoost).coerceIn(0.35f, 0.95f)
-            drawArc(
-                color = cyan.copy(alpha = arcAlpha),
-                startAngle = 15f,
-                sweepAngle = 72f,
-                useCenter = false,
-                topLeft = arcTopLeft,
-                size = arcRectSize,
-                style = arcStroke,
-            )
-            drawArc(
-                color = green.copy(alpha = arcAlpha),
-                startAngle = 135f,
-                sweepAngle = 64f,
-                useCenter = false,
-                topLeft = arcTopLeft,
-                size = arcRectSize,
-                style = arcStroke,
-            )
-            drawArc(
-                color = cyan.copy(alpha = arcAlpha),
-                startAngle = 245f,
-                sweepAngle = 82f,
-                useCenter = false,
-                topLeft = arcTopLeft,
-                size = arcRectSize,
-                style = arcStroke,
-            )
-        }
-
-        // Inner dashed scanner ring (highlights amber during Thinking/Processing)
-        rotate(degrees = phaseDeg * 1.4f, pivot = center) {
-            val innerSize = Size(rInner * 2f, rInner * 2f)
-            val innerTopLeft = Offset(cx - rInner, cy - rInner)
-            val ringCol = when (state) {
-                OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING -> amber.copy(alpha = 0.65f)
-                OrbState.ERROR -> Color(0xFFFF5A52).copy(alpha = 0.72f)
-                else -> green.copy(alpha = 0.34f + accentBoost * 0.4f)
-            }
-            for (seg in 0 until 6) {
-                drawArc(
-                    color = ringCol,
-                    startAngle = seg * 60f + 8f,
-                    sweepAngle = 34f,
-                    useCenter = false,
-                    topLeft = innerTopLeft,
-                    size = innerSize,
-                    style = Stroke(width = 1.2.dp.toPx()),
+        // Subtle drifting outer energy micro-nodes at asymmetric radii (no solid circle borders)
+        rotate(degrees = -phaseDeg * 0.75f, pivot = center) {
+            val nodeAngles = floatArrayOf(18f, 74f, 138f, 206f, 268f, 326f)
+            nodeAngles.forEachIndexed { idx, deg ->
+                val rad = deg * 0.017453292f
+                val rNode = (if (idx % 2 == 0) rMid else rInner) + sin(phaseDeg * 0.04f + idx) * 4.dp.toPx()
+                val nodeCol = if (state == OrbState.THINKING || state == OrbState.ACTING) amber else cyan
+                drawCircle(
+                    color = nodeCol.copy(alpha = (0.35f + accentBoost * 0.45f).coerceIn(0.2f, 0.85f)),
+                    radius = if (idx % 2 == 0) 2.2.dp.toPx() else 1.5.dp.toPx(),
+                    center = Offset(cx + cos(rad) * rNode, cy + sin(rad) * rNode),
                 )
             }
         }
 
-        // Cardinal HUD crosshairs
+        // Minimal hairline axis markers far outside the core
         val tickReach = rOuter + 5.dp.toPx()
-        val gap = rMid * 0.92f
-        val crossCol = cyan.copy(alpha = 0.25f)
-        drawLine(crossCol, Offset(cx - tickReach, cy), Offset(cx - gap, cy), strokeWidth = 1.dp.toPx())
-        drawLine(crossCol, Offset(cx + gap, cy), Offset(cx + tickReach, cy), strokeWidth = 1.dp.toPx())
-        drawLine(crossCol, Offset(cx, cy - tickReach), Offset(cx, cy - gap), strokeWidth = 1.dp.toPx())
-        drawLine(crossCol, Offset(cx, cy + gap), Offset(cx, cy + tickReach), strokeWidth = 1.dp.toPx())
+        val gap = rOuter - 2.dp.toPx()
+        val crossCol = cyan.copy(alpha = 0.20f)
+        drawLine(crossCol, Offset(cx - tickReach, cy), Offset(cx - gap, cy), strokeWidth = 0.9.dp.toPx())
+        drawLine(crossCol, Offset(cx + gap, cy), Offset(cx + tickReach, cy), strokeWidth = 0.9.dp.toPx())
+        drawLine(crossCol, Offset(cx, cy - tickReach), Offset(cx, cy - gap), strokeWidth = 0.9.dp.toPx())
+        drawLine(crossCol, Offset(cx, cy + gap), Offset(cx, cy + tickReach), strokeWidth = 0.9.dp.toPx())
     }
 }
 
 /**
- * Lightweight 3D-projected Canvas fallback rendering the green/cyan RF particle core
- * and tilted orbital particle trails when ES 3.0 is unavailable or in compact views.
+ * Lightweight 3D-projected Canvas fallback rendering the organic RF neural orbit
+ * dynamically in the active agent's colors (Pink/Magenta for REET, Cyan/Emerald for JARVIS).
  */
 @Composable
 internal fun JarvisCompactCore(
@@ -423,7 +385,7 @@ internal fun JarvisCompactCore(
 
     val cyan = ReetuColors.hudCyan
     val green = ReetuColors.hudGreen
-    val mint = Color(0xFFD8FFF0)
+    val mint = ReetuColors.energyCore
 
     Canvas(modifier = modifier) {
         val t = clock

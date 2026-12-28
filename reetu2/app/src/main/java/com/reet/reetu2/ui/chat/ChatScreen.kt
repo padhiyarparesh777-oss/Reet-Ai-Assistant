@@ -76,6 +76,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.Conversation
 import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.Project
@@ -262,13 +263,29 @@ fun ChatScreen(
         ) {
             TopBar(
                 title = state.activeTitle.ifBlank { "New chat" },
-                subtitle = activeModelShort,
+                subtitle = "${state.activeAgent.displayName} · ${state.agentMode.shortLabel} · $activeModelShort",
                 onBack = {
                     inlineSpeech.stop()
                     onBack()
                 },
                 onTitleClick = { showModelPicker = true },
                 actions = {
+                    val otherAgent = if (state.activeAgent == AgentId.JARVIS) AgentId.REET else AgentId.JARVIS
+                    Surface(
+                        onClick = { viewModel.switchAgent(otherAgent) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = ReetuColors.accentSoft,
+                        border = BorderStroke(0.8.dp, ReetuColors.accent.copy(alpha = 0.7f)),
+                        modifier = Modifier.padding(end = 4.dp),
+                    ) {
+                        Text(
+                            text = state.activeAgent.shortBadge,
+                            style = type.mono,
+                            fontWeight = FontWeight.Bold,
+                            color = ReetuColors.accent,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
                     IconButton(
                         onClick = { showHistorySheet = true },
                         modifier = Modifier.sizeIn(
@@ -314,6 +331,17 @@ fun ChatScreen(
                             onDismissRequest = { showMoreMenu = false },
                             containerColor = ReetuColors.surface2,
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    val target = if (state.activeAgent == AgentId.JARVIS) AgentId.REET else AgentId.JARVIS
+                                    Text("Switch to ${target.displayName}", color = ReetuColors.accent)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    val target = if (state.activeAgent == AgentId.JARVIS) AgentId.REET else AgentId.JARVIS
+                                    viewModel.switchAgent(target)
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("Switch model ($activeModelShort)", color = ReetuColors.textPrimary) },
                                 onClick = {
@@ -552,6 +580,7 @@ fun ChatScreen(
             searchResults = state.searchResults,
             searchQuery = state.searchQuery,
             activeConversationId = state.activeConversationId,
+            activeAgentLabel = state.activeAgent.displayName,
             onSearchQueryChange = viewModel::searchConversations,
             onNewChat = viewModel::newChat,
             onOpenConversation = viewModel::openConversation,

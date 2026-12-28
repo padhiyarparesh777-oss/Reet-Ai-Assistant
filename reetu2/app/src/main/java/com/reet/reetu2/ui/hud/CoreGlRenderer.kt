@@ -14,6 +14,9 @@ internal interface CoreGlHostRenderer {
     var orbState: OrbState
     var rmsLevel: Float
     var animated: Boolean
+    var targetThemeMix: Float
+        get() = 1f
+        set(_) {}
     fun requestActingPulse()
     fun onSurfaceCreated()
     fun onSurfaceChanged(width: Int, height: Int)

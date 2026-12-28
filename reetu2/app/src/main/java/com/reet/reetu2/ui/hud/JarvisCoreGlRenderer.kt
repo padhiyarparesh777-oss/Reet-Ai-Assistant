@@ -27,7 +27,13 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
     override var animated: Boolean = true
 
     @Volatile
+    override var targetThemeMix: Float = 0f
+
+    @Volatile
     private var actingPulse: Float = 0f
+
+    private var currentThemeMix = 0f
+    private var themeInitialized = false
 
     override fun requestActingPulse() {
         actingPulse = 1f
@@ -84,7 +90,7 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
     private val viewProjM = FloatArray(16)
 
     override fun onSurfaceCreated() {
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClearColor(0f, 0f, 0f, 0f)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
         GpuTelemetryBus.update(
@@ -135,9 +141,14 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
         lastFrameNs = nowNs
         val state = orbState
         val isAnimated = animated
+        val targetMix = targetThemeMix.coerceIn(0f, 1f)
         val frame: CoreFrame
         val timeValue: Float
         val energyValue: Float
+        if (!themeInitialized || !isAnimated) {
+            currentThemeMix = targetMix
+            themeInitialized = true
+        }
         if (isAnimated) {
             var dt = rawDt.coerceIn(0f, 0.05f)
             if (!wasAnimated) {
@@ -145,6 +156,8 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
                 staticState = null
                 dt = 1f / 60f
             }
+            val mixAlpha = (1f - kotlin.math.exp(-dt * 5.2f)).coerceIn(0f, 1f)
+            currentThemeMix += (targetMix - currentThemeMix) * mixAlpha
             timeSec += dt
             governor.update(dt)
             var pulse = actingPulse
@@ -437,7 +450,7 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, scene.fbo)
         GLES30.glViewport(0, 0, scene.width, scene.height)
         GLES30.glDisable(GLES30.GL_BLEND)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClearColor(0f, 0f, 0f, 0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE)
@@ -522,7 +535,7 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, surfaceW, surfaceH)
         GLES30.glDisable(GLES30.GL_BLEND)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClearColor(0f, 0f, 0f, 0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glUseProgram(compositeProgram)
         bindTexture(0, scene.texture)
@@ -532,9 +545,11 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
         uniform1f(compositeProgram, "uExposure", 1.24f)
         uniform1f(compositeProgram, "uEnergy", energy)
         uniform1f(compositeProgram, "uAmp", frame.amplitude)
+        uniform1f(compositeProgram, "uBass", frame.bass)
         uniform1f(compositeProgram, "uGlow", frame.glow)
         uniform1f(compositeProgram, "uAlertTint", frame.alertTint)
         uniform1f(compositeProgram, "uScanPulse", frame.scanPulse)
+        uniform1f(compositeProgram, "uThemeMix", currentThemeMix)
         GLES30.glBindVertexArray(fullscreenVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         GLES30.glBindVertexArray(0)
@@ -575,7 +590,7 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
         GLES30.glViewport(0, 0, target.width, target.height)
         GLES30.glDisable(GLES30.GL_BLEND)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClearColor(0f, 0f, 0f, 0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glBindVertexArray(fullscreenVao)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
@@ -586,7 +601,7 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, surfaceW, surfaceH)
         GLES30.glDisable(GLES30.GL_BLEND)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClearColor(0f, 0f, 0f, 0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
     }
 
@@ -613,6 +628,7 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
         uniform1f(program, "uAlertTint", frame.alertTint)
         uniform1f(program, "uScanPulse", frame.scanPulse)
         uniform1f(program, "uPattern", frame.patternFactor)
+        uniform1f(program, "uThemeMix", currentThemeMix)
         uniformMatrix4(program, "uViewProj", viewProjM)
     }
 
@@ -643,7 +659,7 @@ internal class JarvisCoreGlRenderer : CoreGlHostRenderer {
 
     companion object {
         private const val TAG = "JarvisCoreGlRenderer"
-        private const val CAMERA_Z = 4.25f
+        private const val CAMERA_Z = 4.65f
         private const val FOV_Y_DEG = 40f
         private const val STATIC_TIME = 4.2f
         private const val STATIC_ROT_X = 24f

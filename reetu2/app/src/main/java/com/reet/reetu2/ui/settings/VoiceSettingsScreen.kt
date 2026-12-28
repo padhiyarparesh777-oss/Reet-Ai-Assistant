@@ -1,5 +1,6 @@
 package com.reet.reetu2.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,13 +30,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.reet.reetu2.agent.AgentConfigPolicy
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.TranscriptionProviderType
 import com.reet.reetu2.core.TtsProviderType
@@ -75,6 +81,11 @@ fun VoiceSettingsScreen(
     val context = LocalContext.current
     val type = LocalReetuTypography.current
     val settings = state.settings
+    val activeAgent = AgentConfigPolicy.activeAgent(settings)
+    var editingAgent by rememberSaveable { mutableStateOf(activeAgent) }
+    val editedProfile = remember(settings, editingAgent) {
+        AgentConfigPolicy.profileFor(settings, editingAgent)
+    }
     val tts = remember { TtsPlayer(context) }
 
     // Typed key inputs are secrets: keep them in plain remember, not saved instance state.
@@ -134,11 +145,43 @@ fun VoiceSettingsScreen(
                     )
                 }
 
-                SectionHeader("Voice output")
+                SectionHeader("Voice profile")
+                SettingsGroup {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(ReetuSpacing.md),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AgentId.entries.forEach { agent ->
+                            val selected = editingAgent == agent
+                            Surface(
+                                onClick = { editingAgent = agent },
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                color = if (selected) ReetuColors.accentSoft else ReetuColors.surface2,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) ReetuColors.accent else ReetuColors.hairline,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = "${agent.displayName} Voice",
+                                    style = type.label,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) ReetuColors.accent else ReetuColors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SectionHeader("${editingAgent.displayName} · Voice output")
                 SettingsGroup {
                     SettingToggleRow(
                         title = "Voice replies",
-                        subtitle = "Enable Reetu's spoken female neural voice",
+                        subtitle = "Enable spoken neural voice responses",
                         checked = settings.voiceEnabled,
                         onCheckedChange = { enabled -> onUpdate { it.copy(voiceEnabled = enabled) } },
                     )
@@ -146,22 +189,33 @@ fun VoiceSettingsScreen(
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                         ReetuSelectionRow(
                             label = "TTS engine",
-                            value = settings.ttsProvider.label,
+                            value = editedProfile.ttsProvider.label,
                             options = TtsProviderType.entries.map { it.name to it.label },
                             onSelect = { name ->
-                                onUpdate { it.copy(ttsProvider = TtsProviderType.valueOf(name)) }
+                                val provider = TtsProviderType.valueOf(name)
+                                onUpdate {
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(ttsProvider = provider)
+                                    }
+                                }
                             },
                         )
-                        if (settings.ttsProvider == TtsProviderType.EDGE_FREE) {
+                        if (editedProfile.ttsProvider == TtsProviderType.EDGE_FREE) {
                             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                             ReetuSelectionRow(
                                 label = "Voice",
-                                value = NeuralTtsUtils.edgeVoiceLabel(settings.edgeVoice),
-                                options = NeuralTtsUtils.EDGE_FEMALE_VOICES,
-                                onSelect = { picked -> onUpdate { it.copy(edgeVoice = picked) } },
+                                value = NeuralTtsUtils.edgeVoiceLabel(editedProfile.edgeVoice),
+                                options = NeuralTtsUtils.edgeVoicesFor(editingAgent),
+                                onSelect = { picked ->
+                                    onUpdate {
+                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                            p.copy(edgeVoice = picked)
+                                        }
+                                    }
+                                },
                             )
                             Text(
-                                text = "Privacy note: Free Pro Female Voice sends reply text over the internet to a third-party service (Hugging Face Space). Default is Swara (professional Hindi + Hinglish female); Aria, Jenny, Hollie and Neerja are additional professional English/Indian female voices. No offline Android TTS is used; if the free service is busy, Reetu retries with ElevenLabs if a key is available, otherwise shows an honest voice error.",
+                                text = "Privacy note: Free Edge Neural TTS sends reply text over the internet to Hugging Face Space. REET AI defaults to Neerja Expressive / Swara (Female); JARVIS AI defaults to Prabhat / Madhur / Guy (Male).",
                                 style = type.meta,
                                 color = ReetuColors.textSecondary,
                                 modifier = Modifier.padding(bottom = 10.dp),
@@ -169,20 +223,32 @@ fun VoiceSettingsScreen(
                         }
                     }
 
-                    if (settings.ttsProvider == TtsProviderType.ELEVENLABS) {
+                    if (editedProfile.ttsProvider == TtsProviderType.ELEVENLABS) {
                         Column(
                             modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             ReetuSelectionRow(
                                 label = "Preset",
-                                value = NeuralTtsUtils.elevenLabsVoiceLabel(settings.elevenLabsVoiceId),
+                                value = NeuralTtsUtils.elevenLabsVoiceLabel(editedProfile.elevenLabsVoiceId),
                                 options = NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES,
-                                onSelect = { id -> onUpdate { it.copy(elevenLabsVoiceId = id) } },
+                                onSelect = { id ->
+                                    onUpdate {
+                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                            p.copy(elevenLabsVoiceId = id)
+                                        }
+                                    }
+                                },
                             )
                             OutlinedTextField(
-                                value = settings.elevenLabsVoiceId,
-                                onValueChange = { value -> onUpdate { it.copy(elevenLabsVoiceId = value) } },
+                                value = editedProfile.elevenLabsVoiceId,
+                                onValueChange = { value ->
+                                    onUpdate {
+                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                            p.copy(elevenLabsVoiceId = value)
+                                        }
+                                    }
+                                },
                                 label = { Text("Voice ID") },
                                 singleLine = true,
                                 textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
@@ -243,14 +309,20 @@ fun VoiceSettingsScreen(
                         }
                     }
 
-                    if (settings.ttsProvider == TtsProviderType.FISH_AUDIO) {
+                    if (editedProfile.ttsProvider == TtsProviderType.FISH_AUDIO) {
                         Column(
                             modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedTextField(
-                                value = settings.fishAudioReferenceId,
-                                onValueChange = { value -> onUpdate { it.copy(fishAudioReferenceId = value) } },
+                                value = editedProfile.fishAudioReferenceId,
+                                onValueChange = { value ->
+                                    onUpdate {
+                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                            p.copy(fishAudioReferenceId = value)
+                                        }
+                                    }
+                                },
                                 label = { Text("Voice reference ID") },
                                 placeholder = { Text("933563129e564b19a115bedd57b7406a") },
                                 singleLine = true,
@@ -327,14 +399,20 @@ fun VoiceSettingsScreen(
                         ) {
                             Text("Speaking speed", style = type.body, color = ReetuColors.textPrimary)
                             Text(
-                                "${String.format(Locale.US, "%.2f", settings.voiceSpeed)}×",
+                                "${String.format(Locale.US, "%.2f", editedProfile.voiceSpeed)}×",
                                 style = type.mono,
                                 color = ReetuColors.accent,
                             )
                         }
                         Slider(
-                            value = settings.voiceSpeed,
-                            onValueChange = { value -> onUpdate { it.copy(voiceSpeed = value) } },
+                            value = editedProfile.voiceSpeed,
+                            onValueChange = { value ->
+                                onUpdate {
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(voiceSpeed = value)
+                                    }
+                                }
+                            },
                             valueRange = 0.6f..1.6f,
                             colors = SliderDefaults.colors(
                                 thumbColor = ReetuColors.accent,
@@ -353,14 +431,20 @@ fun VoiceSettingsScreen(
                         ) {
                             Text("Voice pitch", style = type.body, color = ReetuColors.textPrimary)
                             Text(
-                                "${String.format(Locale.US, "%.2f", settings.voicePitch)}×",
+                                "${String.format(Locale.US, "%.2f", editedProfile.voicePitch)}×",
                                 style = type.mono,
                                 color = ReetuColors.accent,
                             )
                         }
                         Slider(
-                            value = settings.voicePitch,
-                            onValueChange = { value -> onUpdate { it.copy(voicePitch = value) } },
+                            value = editedProfile.voicePitch,
+                            onValueChange = { value ->
+                                onUpdate {
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(voicePitch = value)
+                                    }
+                                }
+                            },
                             valueRange = 0.6f..1.6f,
                             colors = SliderDefaults.colors(
                                 thumbColor = ReetuColors.accent,
@@ -381,14 +465,19 @@ fun VoiceSettingsScreen(
                                 if (!settings.voiceEnabled) {
                                     viewModel.notify("Turn Voice replies ON above to test voice.")
                                 } else {
-                                    viewModel.testVoice(
-                                        tts,
-                                        "Namaste, main Reetu hoon. Aaj main aapki kya madad kar sakti hoon?",
-                                    )
+                                    if (activeAgent != editingAgent) {
+                                        onUpdate { AgentConfigPolicy.switchAgent(it, editingAgent) }
+                                    }
+                                    val sample = if (editingAgent == AgentId.JARVIS) {
+                                        "Jarvis online. Tactical subsystems nominal and awaiting instructions."
+                                    } else {
+                                        "Namaste, main Reet hoon. Aaj main aapki kya madad kar sakti hoon?"
+                                    }
+                                    viewModel.testVoice(tts, sample)
                                 }
                             },
                         ) {
-                            Text("Test voice", color = ReetuColors.accent)
+                            Text("Test ${editingAgent.displayName} voice", color = ReetuColors.accent)
                         }
                         if (speaking) {
                             TextButton(onClick = { tts.pauseOrStop() }) {
@@ -398,16 +487,22 @@ fun VoiceSettingsScreen(
                     }
                 }
 
-                SectionHeader("Speech recognition & playback")
+                SectionHeader("${editingAgent.displayName} · Speech recognition & playback")
                 SettingsGroup {
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
-                        val langLabel = speechLanguages.firstOrNull { it.first == settings.speechLanguage }?.second
-                            ?: settings.speechLanguage
+                        val langLabel = speechLanguages.firstOrNull { it.first == editedProfile.speechLanguage }?.second
+                            ?: editedProfile.speechLanguage
                         ReetuSelectionRow(
                             label = "Speech language",
                             value = langLabel,
                             options = speechLanguages,
-                            onSelect = { code -> onUpdate { it.copy(speechLanguage = code) } },
+                            onSelect = { code ->
+                                onUpdate {
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(speechLanguage = code)
+                                    }
+                                }
+                            },
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)

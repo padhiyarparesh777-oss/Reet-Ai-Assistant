@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.reet.reetu2.core.ActionStep
 import com.reet.reetu2.core.ActionStepStatus
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.Assistant
 import com.reet.reetu2.core.Attachment
 import com.reet.reetu2.core.AttachmentKind
@@ -49,7 +50,8 @@ class ReetDatabase(context: Context) :
                 archived INTEGER NOT NULL DEFAULT 0,
                 assistant_id INTEGER,
                 project_id INTEGER,
-                model_key TEXT NOT NULL DEFAULT ''
+                model_key TEXT NOT NULL DEFAULT '',
+                agent_id TEXT NOT NULL DEFAULT 'REET'
             )
             """.trimIndent(),
         )
@@ -283,15 +285,27 @@ class ReetDatabase(context: Context) :
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_reminders_trigger ON reminders(trigger_at)")
         }
+        if (oldVersion < 5) {
+            runCatching {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'REET'")
+            }
+        }
     }
 
     // -- conversations ----------------------------------------------------
 
-    fun listConversations(includeArchived: Boolean = false): List<Conversation> {
-        val where = if (includeArchived) "" else "WHERE archived = 0"
+    fun listConversations(includeArchived: Boolean = false, agentId: AgentId? = null): List<Conversation> {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (!includeArchived) clauses.add("archived = 0")
+        if (agentId != null) {
+            clauses.add("agent_id = ?")
+            args.add(agentId.id)
+        }
+        val where = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
         return readableDatabase.rawQuery(
             "SELECT * FROM conversations $where ORDER BY pinned DESC, updated_at DESC",
-            null,
+            if (args.isEmpty()) null else args.toTypedArray(),
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) add(cursor.toConversation())
@@ -308,6 +322,7 @@ class ReetDatabase(context: Context) :
         assistantId: Long?,
         modelKey: String,
         projectId: Long? = null,
+        agentId: AgentId = AgentId.REET,
     ): Long {
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
@@ -319,6 +334,7 @@ class ReetDatabase(context: Context) :
             if (assistantId != null) put("assistant_id", assistantId)
             if (projectId != null) put("project_id", projectId)
             put("model_key", modelKey)
+            put("agent_id", agentId.id)
         }
         return writableDatabase.insert("conversations", null, values)
     }
@@ -373,16 +389,27 @@ class ReetDatabase(context: Context) :
         db.delete("conversations", "id = ?", arrayOf(id.toString()))
     }
 
-    fun searchConversations(query: String): List<Conversation> {
+    fun searchConversations(query: String, agentId: AgentId? = null): List<Conversation> {
         val like = "%$query%"
-        return readableDatabase.rawQuery(
+        val sql = if (agentId != null) {
+            """
+            SELECT DISTINCT c.* FROM conversations c
+            LEFT JOIN messages m ON m.conversation_id = c.id
+            WHERE c.agent_id = ? AND (c.title LIKE ? OR m.content LIKE ?)
+            ORDER BY c.updated_at DESC
+            """.trimIndent()
+        } else {
             """
             SELECT DISTINCT c.* FROM conversations c
             LEFT JOIN messages m ON m.conversation_id = c.id
             WHERE c.title LIKE ? OR m.content LIKE ?
             ORDER BY c.updated_at DESC
-            """.trimIndent(),
-            arrayOf(like, like),
+            """.trimIndent()
+        }
+        val args = if (agentId != null) arrayOf(agentId.id, like, like) else arrayOf(like, like)
+        return readableDatabase.rawQuery(
+            sql,
+            args,
         ).use { cursor ->
             buildList { while (cursor.moveToNext()) add(cursor.toConversation()) }
         }
@@ -836,7 +863,7 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_ai.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
     }
 }
 
@@ -863,6 +890,10 @@ private fun Cursor.toConversation(): Conversation = Conversation(
         if (idx < 0 || isNull(idx)) null else getLong(idx)
     },
     modelKey = str("model_key"),
+    agentId = run {
+        val idx = getColumnIndex("agent_id")
+        AgentId.fromStored(if (idx < 0 || isNull(idx)) null else getString(idx))
+    },
 )
 
 private fun Cursor.toProject(): Project = Project(

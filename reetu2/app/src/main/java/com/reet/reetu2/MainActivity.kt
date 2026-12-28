@@ -231,8 +231,10 @@ private fun ReetuAppShell(
 
     var pendingJarvisIntro by rememberSaveable { mutableStateOf(false) }
     var jarvisModeWasEnabled by rememberSaveable { mutableStateOf(settings.jarvisModeEnabled) }
-    LaunchedEffect(settings.jarvisModeEnabled) {
-        if (!jarvisModeWasEnabled && settings.jarvisModeEnabled) {
+    LaunchedEffect(settings.jarvisModeEnabled, settings.hudDashboardMode) {
+        if (!jarvisModeWasEnabled && settings.jarvisModeEnabled &&
+            settings.hudDashboardMode != HudDashboardMode.JARVIS_DASHBOARD
+        ) {
             pendingJarvisIntro = true
         } else if (!settings.jarvisModeEnabled) {
             pendingJarvisIntro = false
@@ -513,11 +515,13 @@ private fun ReetuAppShell(
         }
     }
 
+    val activeAgent = com.reet.reetu2.agent.AgentConfigPolicy.activeAgent(settings)
     ReetuTheme(
         fontScale = settings.fontScale,
         animations = settings.animations,
         pinkTheme = settings.cutePinkThemeEnabled,
         jarvisCyberTheme = settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD || settings.jarvisModeEnabled,
+        activeAgent = activeAgent,
     ) {
         val animationsEnabled = LocalAnimationsEnabled.current
         Box(
