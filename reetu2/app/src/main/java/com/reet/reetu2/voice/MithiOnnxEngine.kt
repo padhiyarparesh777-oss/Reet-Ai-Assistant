@@ -95,16 +95,13 @@ class MithiOnnxEngine private constructor(
                 return env.createSession(File(modelDir, fileName).absolutePath, opts)
             }
 
-            val bert = createSession("bert.onnx", OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            val reader = createSession("reader.onnx", OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            val writerMem = createSession("writer_mem.onnx", OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            val writerKv = createSession("writer_kv.onnx", OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            // Decoder has dynamic control-flow / complex STFT nodes; BASIC_OPT or NO_OPT works reliably across ORT builds.
-            val decoder = runCatching {
-                createSession("decoder.onnx", OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            }.getOrElse {
-                createSession("decoder.onnx", OrtSession.SessionOptions.OptLevel.NO_OPT)
-            }
+            // Oomni Mithi v1 Edge quantized ONNX graphs (MatMulNBits / DequantizeLinear / iSTFTNet)
+            // explicitly disable ORT graph optimizations to avoid graph-pass failures across runtimes.
+            val bert = createSession("bert.onnx", OrtSession.SessionOptions.OptLevel.NO_OPT)
+            val reader = createSession("reader.onnx", OrtSession.SessionOptions.OptLevel.NO_OPT)
+            val writerMem = createSession("writer_mem.onnx", OrtSession.SessionOptions.OptLevel.NO_OPT)
+            val writerKv = createSession("writer_kv.onnx", OrtSession.SessionOptions.OptLevel.NO_OPT)
+            val decoder = createSession("decoder.onnx", OrtSession.SessionOptions.OptLevel.NO_OPT)
 
             return MithiOnnxEngine(
                 env = env,

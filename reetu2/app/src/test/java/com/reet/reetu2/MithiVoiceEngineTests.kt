@@ -94,10 +94,12 @@ class MithiVoiceEngineTests {
         assertEquals("satvik", jarvisSettings.mithiVoiceId)
         assertNotEquals(reetSettings.mithiVoiceId, jarvisSettings.mithiVoiceId)
 
-        // Language resolution auto-detects Devanagari / Gujarati / English cleanly.
+        // Language resolution auto-detects Devanagari / Gujarati / English cleanly,
+        // while keeping selected Indic language for Romanized Hinglish/Gujlish text.
         assertEquals("hi", MithiVoiceCatalog.resolveLanguageCode("en-IN", "नमस्ते मैं रीत हूँ"))
         assertEquals("gu", MithiVoiceCatalog.resolveLanguageCode("en-IN", "નમસ્તે કેમ છો"))
-        assertEquals("en", MithiVoiceCatalog.resolveLanguageCode("hi-IN", "Jarvis online."))
+        assertEquals("hi", MithiVoiceCatalog.resolveLanguageCode("hi-IN", "Aaj mausam achha hai."))
+        assertEquals("en", MithiVoiceCatalog.resolveLanguageCode("en-IN", "Jarvis online."))
     }
 
     @Test
