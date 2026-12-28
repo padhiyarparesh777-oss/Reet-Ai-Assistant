@@ -73,7 +73,7 @@ object OrbAudioBus {
         publishSpeakingBands(bands)
     }
 
-    /** Publishes directly analyzed PCM spectral bands while Mithi AudioTrack plays. */
+    /** Publishes directly analyzed PCM spectral bands while VoxCPM AudioTrack plays. */
     fun publishSpeakingBands(bands: AudioBands) {
         synchronized(lock) {
             val now = SystemClock.elapsedRealtime()

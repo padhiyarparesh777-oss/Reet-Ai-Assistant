@@ -166,8 +166,8 @@ fun AboutScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
-                        title = "Mithi v1 Edge Neural Voice",
-                        subtitle = "All voice synthesis runs locally on-device via Mithi v1 Edge (24 kHz mono) with native eSpeak-NG phonemization and ONNX Runtime — 11 languages (Hindi, Gujarati, English & 8 Indic languages), zero external TTS cloud calls.",
+                        title = "OpenBMB VoxCPM2 Neural Voice",
+                        subtitle = "Voice synthesis uses the OpenBMB/VoxCPM2 engine (48 kHz streaming PCM via your own GPU/Colab server or Hugging Face Space URL) with Voice Design personality separation for REET AI and JARVIS AI.",
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
@@ -267,8 +267,8 @@ fun AboutScreen(
                                 "if you enable it, memories sync only to the Firebase project you configure. " +
                                 "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
                                 "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
-                                "requests go to that provider or proxy you configured. Voice synthesis runs 100% locally on-device via " +
-                                "Mithi v1 Edge (ONNX Runtime + native eSpeak-NG); your spoken replies are never sent to external TTS APIs. " +
+                                "requests go to that provider or proxy you configured. Voice synthesis connects only to the OpenBMB/VoxCPM server " +
+                                "or Hugging Face Space URL that you configure in Settings -> Voice & speech. " +
                                 "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->
                             "Built with AndroidX / Jetpack Compose (Apache 2.0), Kotlin Coroutines (Apache 2.0), " +

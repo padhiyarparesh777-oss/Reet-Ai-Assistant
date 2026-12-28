@@ -220,7 +220,7 @@ enum class TranscriptionProviderType(val label: String) {
     CUSTOM("Custom endpoint"),
 }
 
-// Unified on-device voice engine: Mithi v1 Edge (female for REET AI, male for JARVIS AI).
+// Unified voice engine: OpenBMB/VoxCPM (VoxCPM2 48 kHz; female Voice Design for REET AI, male Voice Design for JARVIS AI).
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -335,7 +335,10 @@ data class AgentProfileConfig(
     val customInstructions: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val language: String = "auto",
-    val mithiVoiceId: String = "charvi",
+    val voxcpmVoiceId: String = "reet_warm",
+    val voxcpmControlInstruction: String = "",
+    val voxcpmCfgValue: Float = 2.0f,
+    val voxcpmInferenceSteps: Int = 10,
     val voiceSpeed: Float = 1.0f,
     val voicePitch: Float = 1.03f,
     val speechLanguage: String = "en-IN",
@@ -404,7 +407,13 @@ data class AppSettings(
     val transcriptionProvider: TranscriptionProviderType = TranscriptionProviderType.NONE,
     val transcriptionEndpoint: String = "",
     val transcriptionModel: String = "whisper-1",
-    val mithiVoiceId: String = "charvi",
+    val voxcpmVoiceId: String = "reet_warm",
+    val voxcpmControlInstruction: String = "",
+    val voxcpmCfgValue: Float = 2.0f,
+    val voxcpmInferenceSteps: Int = 10,
+    val voxcpmServerUrl: String = "",
+    val voxcpmNormalizeText: Boolean = false,
+    val voxcpmUseDenoiser: Boolean = false,
     val speakInlineVoiceReplies: Boolean = true,
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",
@@ -485,7 +494,7 @@ data class AppSettings(
         agentId = AgentId.JARVIS,
         mode = AgentMode.SYSTEM_CONTROL,
         responseStyle = ResponseStyle.CONCISE,
-        mithiVoiceId = "satvik",
+        voxcpmVoiceId = "jarvis_tactical",
         voiceSpeed = 1.04f,
         voicePitch = 0.97f,
     ),

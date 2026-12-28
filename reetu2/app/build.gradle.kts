@@ -2,7 +2,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
     alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.chaquopy)
 }
 
 val reetKeystorePath = System.getenv("REET_KEYSTORE_PATH").orEmpty()
@@ -21,7 +20,6 @@ fun gradleEscape(raw: String): String =
 android {
     namespace = "com.reet.reetu2"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.reet.reetu2"
@@ -32,10 +30,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
-
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
 
         // Empty in public CI builds unless explicitly supplied in a private/local environment.
         buildConfigField("String", "PRESET_GROQ_KEY", gradleEscape(System.getenv("REET_PRESET_GROQ_KEY").orEmpty()))
@@ -80,17 +74,6 @@ android {
         buildConfig = true
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.31.6"
-        }
-    }
-
-    androidResources {
-        noCompress += listOf("mgz", "json", "zip")
-    }
-
     testOptions {
         unitTests.all {
             it.testLogging {
@@ -122,13 +105,6 @@ android {
     }
 }
 
-chaquopy {
-    defaultConfig {
-        version = "3.12"
-        extractPackages("mithi_tts")
-    }
-}
-
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -140,7 +116,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.biometric)
     implementation(libs.pdfbox.android)
-    implementation(libs.onnxruntime.android)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
@@ -159,7 +134,6 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
-    testImplementation(libs.onnxruntime.jvm)
     testImplementation("org.json:json:20231013")
     androidTestImplementation(libs.androidx.test.junit)
 }

@@ -15,7 +15,7 @@ import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
-import com.reet.reetu2.voice.MithiVoiceCatalog
+import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -102,8 +102,8 @@ class VoicePipelineSpeedTests {
         )
         assertEquals("gemini::gemini-2.5-flash", customKept.activeModelKey)
 
-        assertEquals(MithiVoiceCatalog.VoiceGender.FEMALE, MithiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, "").gender)
-        assertEquals(MithiVoiceCatalog.VoiceGender.MALE, MithiVoiceCatalog.enforceVoiceForAgent(AgentId.JARVIS, "").gender)
+        assertEquals(VoxCpmVoiceCatalog.VoiceGender.FEMALE, VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, "").gender)
+        assertEquals(VoxCpmVoiceCatalog.VoiceGender.MALE, VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.JARVIS, "").gender)
     }
 
     @Test

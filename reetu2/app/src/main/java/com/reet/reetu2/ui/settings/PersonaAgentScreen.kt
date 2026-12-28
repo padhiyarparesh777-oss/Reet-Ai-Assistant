@@ -48,7 +48,7 @@ import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
-import com.reet.reetu2.voice.MithiVoiceCatalog
+import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import com.reet.reetu2.ui.components.SaveTick
 import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.SettingRow
@@ -293,13 +293,13 @@ fun PersonaAgentScreen(
                     }
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                         ReetuSelectionRow(
-                            label = "Voice (Mithi v1 Edge)",
-                            value = MithiVoiceCatalog.voiceLabel(editingAgent, editedProfile.mithiVoiceId),
-                            options = MithiVoiceCatalog.voiceOptionsFor(editingAgent),
+                            label = "Voice (OpenBMB VoxCPM2)",
+                            value = VoxCpmVoiceCatalog.voiceLabel(editingAgent, editedProfile.voxcpmVoiceId),
+                            options = VoxCpmVoiceCatalog.voiceOptionsFor(editingAgent),
                             onSelect = { picked ->
                                 onUpdate {
                                     AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                        p.copy(mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(editingAgent, picked).id)
+                                        p.copy(voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(editingAgent, picked).id)
                                     }
                                 }
                             },

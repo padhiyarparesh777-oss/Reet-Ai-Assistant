@@ -958,10 +958,10 @@ private fun SettingsRoot(
                 SectionHeader("Voice & companion")
                 SettingsGroup {
                     val voiceAgent = com.reet.reetu2.agent.AgentConfigPolicy.activeAgent(settings)
-                    val voiceSpec = com.reet.reetu2.voice.MithiVoiceCatalog.enforceVoiceForAgent(voiceAgent, settings.mithiVoiceId)
+                    val voiceSpec = com.reet.reetu2.voice.VoxCpmVoiceCatalog.enforceVoiceForAgent(voiceAgent, settings.voxcpmVoiceId)
                     SettingRow(
                         title = "Voice replies & wake word",
-                        subtitle = "Mithi v1 Edge · ${voiceSpec.displayName} · ${settings.speechLanguage} · Wake word ${if (settings.wakeWordEnabled) "on" else "off"}",
+                        subtitle = "VoxCPM2 · ${voiceSpec.displayName} · ${if (settings.voxcpmServerUrl.isNotBlank()) "Server set" else "Setup needed"} · Wake word ${if (settings.wakeWordEnabled) "on" else "off"}",
                         value = if (settings.voiceEnabled) "On" else "Off",
                         icon = Icons.Outlined.RecordVoiceOver,
                         showChevron = true,

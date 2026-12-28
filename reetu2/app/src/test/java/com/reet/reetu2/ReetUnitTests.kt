@@ -33,8 +33,8 @@ import com.reet.reetu2.ui.hud.OrbState
 import com.reet.reetu2.ui.hud.ParticleCoreGeometryFactory
 import com.reet.reetu2.util.FileIngest
 import com.reet.reetu2.util.TimeUtils
-import com.reet.reetu2.voice.MithiTextProcessor
-import com.reet.reetu2.voice.MithiVoiceCatalog
+import com.reet.reetu2.voice.VoxCpmTextProcessor
+import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -409,16 +409,16 @@ class ReetUnitTests {
     }
 
     @Test
-    fun mithiSpeechTextPreparationAndCatalogDefaultsAreValid() {
-        val cleaned = MithiTextProcessor.prepareSpeechText(
-            "Theek hai **User**, [link](https://example.com)!\n\n**Phone Actions**\n- ✓ `open_app`: Opened\n\n_Saved to memory: X_",
+    fun voxcpmSpeechTextPreparationAndCatalogDefaultsAreValid() {
+        val cleaned = VoxCpmTextProcessor.prepareSpeechText(
+            "Theek hai **User**, [link](https://example.com) (note)!\n\n**Phone Actions**\n- ✓ `open_app`: Opened\n\n_Saved to memory: X_",
         )
-        assertEquals("Theek hai User, link!", cleaned)
-        assertEquals("charvi", AppSettings().mithiVoiceId)
+        assertEquals("Theek hai User, link note!", cleaned)
+        assertEquals("reet_warm", AppSettings().voxcpmVoiceId)
         assertEquals(1.0f, AppSettings().voicePitch, 0.001f)
-        assertEquals(5, MithiVoiceCatalog.FEMALE_VOICES.size)
-        assertEquals(5, MithiVoiceCatalog.MALE_VOICES.size)
-        assertEquals(11, MithiVoiceCatalog.SUPPORTED_LANGUAGES.size)
+        assertEquals(3, VoxCpmVoiceCatalog.FEMALE_VOICES.size)
+        assertEquals(3, VoxCpmVoiceCatalog.MALE_VOICES.size)
+        assertEquals(11, VoxCpmVoiceCatalog.SUPPORTED_LANGUAGES.size)
     }
 
     @Test

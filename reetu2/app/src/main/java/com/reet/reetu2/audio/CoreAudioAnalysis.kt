@@ -138,6 +138,46 @@ object CoreAudioAnalysis {
     }
 
     /**
+     * Computes real-time amplitude and bass/mid/treble bands directly from streamed
+     * mono 16-bit PCM frames (e.g., 48 kHz VoxCPM audio output).
+     */
+    fun bandsFromPcm16(
+        samples: ShortArray,
+        offset: Int = 0,
+        count: Int = samples.size - offset,
+        sampleRate: Int = 48_000,
+    ): AudioBands {
+        if (count <= 0 || offset < 0 || offset + count > samples.size) return AudioBands()
+        val sr = sampleRate.coerceIn(8_000, 96_000).toFloat()
+        val alphaLow = (2f * Math.PI.toFloat() * 240f / sr).coerceIn(0.01f, 0.5f)
+        val alphaMid = (2f * Math.PI.toFloat() * 1900f / sr).coerceIn(0.05f, 0.7f)
+        var lpLow = 0f
+        var lpMid = 0f
+        var sumTotal = 0.0
+        var sumBass = 0.0
+        var sumMid = 0.0
+        var sumTreble = 0.0
+        val end = offset + count
+        for (i in offset until end) {
+            val s = samples[i] / 32768f
+            lpLow += alphaLow * (s - lpLow)
+            lpMid += alphaMid * (s - lpMid)
+            val midSample = lpMid - lpLow
+            val highSample = s - lpMid
+            sumTotal += s * s
+            sumBass += lpLow * lpLow
+            sumMid += midSample * midSample
+            sumTreble += highSample * highSample
+        }
+        val invN = 1.0 / count
+        val amp = (sqrt(sumTotal * invN).toFloat() * 2.1f).coerceIn(0f, 1f)
+        val bass = (sqrt(sumBass * invN).toFloat() * 2.6f).coerceIn(0f, 1f)
+        val mid = (sqrt(sumMid * invN).toFloat() * 2.4f).coerceIn(0f, 1f)
+        val treble = (sqrt(sumTreble * invN).toFloat() * 3.0f).coerceIn(0f, 1f)
+        return AudioBands(amplitude = amp, bass = bass, mid = mid, treble = treble)
+    }
+
+    /**
      * Speech-cadence fallback used when the core is in SPEAKING state but the
      * platform Visualizer is unavailable or still warming up.
      */

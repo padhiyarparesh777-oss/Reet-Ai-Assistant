@@ -11,7 +11,7 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
-import com.reet.reetu2.voice.MithiVoiceCatalog
+import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import org.json.JSONObject
 import java.util.Locale
 
@@ -21,8 +21,8 @@ import java.util.Locale
  */
 object AgentConfigPolicy {
 
-    const val DEFAULT_REET_MITHI_VOICE = MithiVoiceCatalog.DEFAULT_REET_VOICE_ID
-    const val DEFAULT_JARVIS_MITHI_VOICE = MithiVoiceCatalog.DEFAULT_JARVIS_VOICE_ID
+    const val DEFAULT_REET_VOXCPM_VOICE = VoxCpmVoiceCatalog.DEFAULT_REET_VOICE_ID
+    const val DEFAULT_JARVIS_VOXCPM_VOICE = VoxCpmVoiceCatalog.DEFAULT_JARVIS_VOICE_ID
 
     private val NON_CONTROL_SAFE_TOOLS = setOf(
         "wait",
@@ -76,7 +76,10 @@ object AgentConfigPolicy {
         customInstructions = "",
         responseStyle = ResponseStyle.BALANCED,
         language = "auto",
-        mithiVoiceId = DEFAULT_REET_MITHI_VOICE,
+        voxcpmVoiceId = DEFAULT_REET_VOXCPM_VOICE,
+        voxcpmControlInstruction = "",
+        voxcpmCfgValue = VoxCpmVoiceCatalog.DEFAULT_CFG_VALUE,
+        voxcpmInferenceSteps = VoxCpmVoiceCatalog.DEFAULT_INFERENCE_STEPS,
         voiceSpeed = 1.0f,
         voicePitch = 1.03f,
         speechLanguage = "en-IN",
@@ -99,7 +102,10 @@ object AgentConfigPolicy {
         customInstructions = "",
         responseStyle = ResponseStyle.CONCISE,
         language = "auto",
-        mithiVoiceId = DEFAULT_JARVIS_MITHI_VOICE,
+        voxcpmVoiceId = DEFAULT_JARVIS_VOXCPM_VOICE,
+        voxcpmControlInstruction = "",
+        voxcpmCfgValue = VoxCpmVoiceCatalog.DEFAULT_CFG_VALUE,
+        voxcpmInferenceSteps = VoxCpmVoiceCatalog.DEFAULT_INFERENCE_STEPS,
         voiceSpeed = 1.04f,
         voicePitch = 0.97f,
         speechLanguage = "en-IN",
@@ -140,7 +146,10 @@ object AgentConfigPolicy {
                     customInstructions = settings.customInstructions,
                     responseStyle = settings.responseStyle,
                     language = settings.language,
-                    mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.mithiVoiceId).id,
+                    voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.voxcpmVoiceId).id,
+                    voxcpmControlInstruction = settings.voxcpmControlInstruction,
+                    voxcpmCfgValue = settings.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
+                    voxcpmInferenceSteps = settings.voxcpmInferenceSteps.coerceIn(4, 30),
                     voiceSpeed = settings.voiceSpeed,
                     voicePitch = settings.voicePitch,
                     speechLanguage = settings.speechLanguage,
@@ -150,11 +159,11 @@ object AgentConfigPolicy {
                 )
             } else {
                 // Legacy migration keeps the user's existing flat permissions/model/instructions,
-                // while JARVIS enforces its tactical mode, concise style, and male Mithi voice.
+                // while JARVIS enforces its tactical mode, concise style, and male VoxCPM voice.
                 base.copy(
                     customInstructions = settings.customInstructions,
                     language = settings.language,
-                    mithiVoiceId = DEFAULT_JARVIS_MITHI_VOICE,
+                    voxcpmVoiceId = DEFAULT_JARVIS_VOXCPM_VOICE,
                     modelKey = settings.activeModelKey,
                     fallbackModelKey = settings.fallbackModelKey,
                     permissions = flatPermissions,
@@ -166,7 +175,9 @@ object AgentConfigPolicy {
             AgentId.JARVIS -> settings.jarvisProfile.copy(agentId = AgentId.JARVIS)
         }
         return stored.copy(
-            mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(agentId, stored.mithiVoiceId).id,
+            voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(agentId, stored.voxcpmVoiceId).id,
+            voxcpmCfgValue = stored.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
+            voxcpmInferenceSteps = stored.voxcpmInferenceSteps.coerceIn(4, 30),
         )
     }
 
@@ -177,8 +188,8 @@ object AgentConfigPolicy {
     fun effectiveSettings(settings: AppSettings): AppSettings {
         val agent = activeAgent(settings)
         if (!settings.agentProfilesConfigured && agent == AgentId.REET) {
-            val safeVoice = MithiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.mithiVoiceId).id
-            return if (safeVoice == settings.mithiVoiceId) settings else settings.copy(mithiVoiceId = safeVoice)
+            val safeVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.voxcpmVoiceId).id
+            return if (safeVoice == settings.voxcpmVoiceId) settings else settings.copy(voxcpmVoiceId = safeVoice)
         }
         val profile = profileFor(settings, agent)
         return settings.copy(
@@ -188,7 +199,10 @@ object AgentConfigPolicy {
             customInstructions = profile.customInstructions,
             responseStyle = profile.responseStyle,
             language = profile.language,
-            mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(agent, profile.mithiVoiceId).id,
+            voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, profile.voxcpmVoiceId).id,
+            voxcpmControlInstruction = profile.voxcpmControlInstruction,
+            voxcpmCfgValue = profile.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
+            voxcpmInferenceSteps = profile.voxcpmInferenceSteps.coerceIn(4, 30),
             voiceSpeed = profile.voiceSpeed,
             voicePitch = profile.voicePitch,
             speechLanguage = profile.speechLanguage,
@@ -241,7 +255,9 @@ object AgentConfigPolicy {
         }
         val updatedRaw = transform(profileFor(initialized, target)).copy(agentId = target)
         val updatedProfile = updatedRaw.copy(
-            mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(target, updatedRaw.mithiVoiceId).id,
+            voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(target, updatedRaw.voxcpmVoiceId).id,
+            voxcpmCfgValue = updatedRaw.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
+            voxcpmInferenceSteps = updatedRaw.voxcpmInferenceSteps.coerceIn(4, 30),
         )
         val next = when (target) {
             AgentId.REET -> initialized.copy(reetProfile = updatedProfile)
@@ -366,7 +382,10 @@ object AgentConfigPolicy {
             .put("customInstructions", profile.customInstructions)
             .put("responseStyle", profile.responseStyle.name)
             .put("language", profile.language)
-            .put("mithiVoiceId", MithiVoiceCatalog.enforceVoiceForAgent(profile.agentId, profile.mithiVoiceId).id)
+            .put("voxcpmVoiceId", VoxCpmVoiceCatalog.enforceVoiceForAgent(profile.agentId, profile.voxcpmVoiceId).id)
+            .put("voxcpmControlInstruction", profile.voxcpmControlInstruction)
+            .put("voxcpmCfgValue", profile.voxcpmCfgValue.coerceIn(1.0f, 5.0f).toDouble())
+            .put("voxcpmInferenceSteps", profile.voxcpmInferenceSteps.coerceIn(4, 30))
             .put("voiceSpeed", profile.voiceSpeed.toDouble())
             .put("voicePitch", profile.voicePitch.toDouble())
             .put("speechLanguage", profile.speechLanguage)
@@ -388,9 +407,9 @@ object AgentConfigPolicy {
             val obj = JSONObject(raw)
             val mode = runCatching { AgentMode.valueOf(obj.optString("mode")) }.getOrDefault(fallback.mode)
             val style = runCatching { ResponseStyle.valueOf(obj.optString("responseStyle")) }.getOrDefault(fallback.responseStyle)
-            val safeVoice = MithiVoiceCatalog.enforceVoiceForAgent(
+            val safeVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(
                 fallback.agentId,
-                obj.optString("mithiVoiceId", fallback.mithiVoiceId),
+                obj.optString("voxcpmVoiceId", fallback.voxcpmVoiceId),
             ).id
             AgentProfileConfig(
                 agentId = fallback.agentId,
@@ -398,7 +417,10 @@ object AgentConfigPolicy {
                 customInstructions = obj.optString("customInstructions", fallback.customInstructions),
                 responseStyle = style,
                 language = obj.optString("language", fallback.language).ifBlank { "auto" },
-                mithiVoiceId = safeVoice,
+                voxcpmVoiceId = safeVoice,
+                voxcpmControlInstruction = obj.optString("voxcpmControlInstruction", fallback.voxcpmControlInstruction),
+                voxcpmCfgValue = obj.optDouble("voxcpmCfgValue", fallback.voxcpmCfgValue.toDouble()).toFloat().coerceIn(1.0f, 5.0f),
+                voxcpmInferenceSteps = obj.optInt("voxcpmInferenceSteps", fallback.voxcpmInferenceSteps).coerceIn(4, 30),
                 voiceSpeed = obj.optDouble("voiceSpeed", fallback.voiceSpeed.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
                 voicePitch = obj.optDouble("voicePitch", fallback.voicePitch.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
                 speechLanguage = obj.optString("speechLanguage", fallback.speechLanguage).ifBlank { "en-IN" },

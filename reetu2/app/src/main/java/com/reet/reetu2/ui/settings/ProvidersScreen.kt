@@ -284,7 +284,7 @@ fun ProvidersScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Save Groq (chat + Whisper STT) key in one step. Voice replies run locally via Mithi v1 Edge (no API key needed).",
+                                text = "Save Groq (chat + Whisper STT) key in one step. Configure your free OpenBMB/VoxCPM2 server or Space URL under Settings -> Voice & speech.",
                                 style = type.bodySmall,
                                 color = ReetuColors.textSecondary,
                             )

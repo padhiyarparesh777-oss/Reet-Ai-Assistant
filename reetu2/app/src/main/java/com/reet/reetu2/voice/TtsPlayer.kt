@@ -3,81 +3,33 @@ package com.reet.reetu2.voice
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.audio.CoreAudioAnalysis
 import com.reet.reetu2.audio.OrbAudioBus
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
 import java.util.ArrayDeque
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
- * Process-wide singleton keeping Mithi v1 Edge models, native eSpeak-NG phonemizer,
- * and Chaquopy front-end warm across screens, agents, and services so subsequent speech
- * requests never incur cold model reload latency.
- */
-object MithiVoiceRuntime {
-
-    data class LoadedRuntime(
-        val paths: MithiAssetManager.MithiRuntimePaths,
-        val frontend: MithiFrontend,
-        val engine: MithiOnnxEngine,
-    )
-
-    private val loadLock = Mutex()
-
-    @Volatile
-    private var cachedRuntime: LoadedRuntime? = null
-
-    suspend fun getOrLoad(context: Context, warmEnglish: Boolean = false): LoadedRuntime {
-        cachedRuntime?.let { existing ->
-            if (warmEnglish) {
-                withContext(Dispatchers.IO) {
-                    runCatching { existing.frontend.warmUp(englishToo = true) }
-                }
-            }
-            return existing
-        }
-        return loadLock.withLock {
-            cachedRuntime?.let { existing ->
-                if (warmEnglish) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { existing.frontend.warmUp(englishToo = true) }
-                    }
-                }
-                return@withLock existing
-            }
-            withContext(Dispatchers.IO) {
-                val appContext = context.applicationContext
-                val paths = MithiAssetManager.ensureExtracted(appContext)
-                val frontend = ChaquopyMithiFrontend(appContext, paths)
-                frontend.warmUp(englishToo = warmEnglish)
-                val engine = MithiOnnxEngine.load(paths.rootDir)
-                LoadedRuntime(paths, frontend, engine).also { cachedRuntime = it }
-            }
-        }
-    }
-}
-
-/**
- * Centralized exclusive voice synthesis service:
- * AI Response -> Text Processing -> Mithi v1 Edge (Frontend + ONNX) -> AudioTrack (24 kHz Mono) + OrbAudioBus.
+ * Centralized exclusive voice synthesis service powered by OpenBMB/VoxCPM:
+ * AI Response -> Text Processing (VoxCpmTextProcessor) -> VoxCPM Server/Space (VoxCpmClient) -> AudioTrack + OrbAudioBus.
  *
- * Enforces strict per-agent gender isolation: REET AI always uses a female Mithi voice
- * and JARVIS AI always uses a male Mithi voice.
+ * Strictly enforces active agent personality gender (REET AI -> Female, JARVIS AI -> Male)
+ * and supports instant interruption, streaming PCM playback, and speed/pitch controls.
  */
 class TtsPlayer(context: Context) {
 
@@ -86,11 +38,12 @@ class TtsPlayer(context: Context) {
 
     data class VoiceMetrics(
         val voiceId: String,
-        val gender: MithiVoiceCatalog.VoiceGender,
-        val lang: String,
+        val gender: VoxCpmVoiceCatalog.VoiceGender,
+        val sampleRate: Int,
         val firstAudioMs: Long,
-        val totalSynthesisMs: Long,
+        val totalMs: Long,
         val audioDurationMs: Long,
+        val transport: String,
     )
 
     @Volatile
@@ -99,14 +52,20 @@ class TtsPlayer(context: Context) {
 
     private data class QueuedSpeech(
         val agentId: AgentId,
-        val voice: MithiVoiceCatalog.MithiVoiceSpec,
-        val lang: String,
+        val voice: VoxCpmVoiceCatalog.VoxCpmVoiceSpec,
+        val controlInstruction: String,
+        val cfgValue: Float,
+        val inferenceSteps: Int,
+        val normalizeText: Boolean,
+        val denoiseRef: Boolean,
         val speed: Float,
-        val pitchShiftSemitones: Float,
+        val pitch: Float,
+        val serverUrl: String,
+        val apiToken: String,
         val text: String,
-        val piecesDeferred: CompletableDeferred<List<MithiPiece>>,
     )
 
+    @Suppress("unused")
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queueLock = Any()
@@ -118,33 +77,49 @@ class TtsPlayer(context: Context) {
     private var activeAudioTrack: AudioTrack? = null
 
     @Volatile
+    private var activeConnection: HttpURLConnection? = null
+
+    @Volatile
     private var released = false
 
     @Volatile
     private var activePlaybackAgent: AgentId? = null
 
-    fun warmUp(includeEnglish: Boolean = false) {
+    fun warmUp(settings: AppSettings? = null, apiToken: String = "") {
         if (released) return
+        val url = settings?.voxcpmServerUrl.orEmpty().trim()
+        if (url.isBlank()) return
         scope.launch {
-            runCatching { MithiVoiceRuntime.getOrLoad(appContext, warmEnglish = includeEnglish) }
+            runCatching { VoxCpmClient.checkHealth(url, apiToken) }
         }
     }
 
     /** Starts speaking a new utterance immediately, interrupting any active playback cleanly. */
-    fun speak(text: String, settings: AppSettings): Boolean {
+    fun speak(
+        text: String,
+        settings: AppSettings,
+        voxcpmToken: String = "",
+    ): Boolean {
         if (released) return false
         val eff = AgentConfigPolicy.effectiveSettings(settings)
         if (!eff.voiceEnabled) {
             pauseOrStop()
             return false
         }
-        val clean = MithiTextProcessor.prepareSpeechText(text)
+        val clean = VoxCpmTextProcessor.prepareSpeechText(text)
         if (clean.isBlank()) return false
 
         stopPlaybackOnly()
         onSpeakingChanged?.invoke(false)
 
-        val request = buildQueuedSpeech(clean, eff)
+        val request = buildQueuedSpeech(clean, eff, voxcpmToken)
+        if (request.serverUrl.isBlank()) {
+            onError?.invoke(
+                "VoxCPM server URL not configured. Set your VoxCPM2 server or Colab/HF Space URL in Settings -> Voice & speech.",
+            )
+            return false
+        }
+
         val token: Long
         synchronized(queueLock) {
             token = ++synthesisToken
@@ -156,59 +131,56 @@ class TtsPlayer(context: Context) {
         return true
     }
 
-    /** Enqueues follow-up sentences onto the active speaking turn without interrupting first chunk. */
-    fun enqueueNext(text: String, settings: AppSettings): Boolean {
+    /** Enqueues follow-up sentences onto the active turn without interrupting first-chunk playback. */
+    fun enqueueNext(
+        text: String,
+        settings: AppSettings,
+        voxcpmToken: String = "",
+    ): Boolean {
         if (released) return false
         val eff = AgentConfigPolicy.effectiveSettings(settings)
         if (!eff.voiceEnabled) return false
-        val clean = MithiTextProcessor.prepareSpeechText(text)
+        val clean = VoxCpmTextProcessor.prepareSpeechText(text)
         if (clean.isBlank()) return false
 
         val agent = AgentConfigPolicy.activeAgent(eff)
+        val url = VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl)
+        if (url.isBlank()) return false
+
         val shouldReplacePlayback: Boolean
         synchronized(queueLock) {
             val playingAgent = activePlaybackAgent
             shouldReplacePlayback = (drainJob?.isActive != true && pendingQueue.isEmpty()) ||
                 (playingAgent != null && playingAgent != agent)
             if (!shouldReplacePlayback) {
-                pendingQueue.addLast(buildQueuedSpeech(clean, eff))
+                pendingQueue.addLast(buildQueuedSpeech(clean, eff, voxcpmToken))
                 return true
             }
         }
-        return speak(clean, eff)
+        return speak(clean, eff, voxcpmToken)
     }
 
-    private fun buildQueuedSpeech(clean: String, eff: AppSettings): QueuedSpeech {
+    private fun buildQueuedSpeech(clean: String, eff: AppSettings, apiToken: String): QueuedSpeech {
         val agent = AgentConfigPolicy.activeAgent(eff)
-        val enforcedVoice = MithiVoiceCatalog.enforceVoiceForAgent(agent, eff.mithiVoiceId)
-        val lang = MithiVoiceCatalog.resolveLanguageCode(eff.speechLanguage, clean)
-        val speed = eff.voiceSpeed.coerceIn(0.6f, 1.6f)
-        val pitchShift = MithiVoiceCatalog.pitchShiftSemitones(eff.voicePitch)
-        val deferred = CompletableDeferred<List<MithiPiece>>()
-
-        scope.launch {
-            try {
-                val needsEnglish = lang == "en" || clean.any { it in 'A'..'Z' || it in 'a'..'z' }
-                val runtime = MithiVoiceRuntime.getOrLoad(appContext, warmEnglish = needsEnglish)
-                val pieces = runtime.frontend.processPieces(
-                    clean,
-                    lang,
-                    runtime.engine.meta.maxPhonemesPerPiece,
-                )
-                deferred.complete(pieces)
-            } catch (t: Throwable) {
-                deferred.completeExceptionally(t)
-            }
-        }
-
+        val enforcedVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, eff.voxcpmVoiceId)
+        val control = VoxCpmVoiceCatalog.resolveControlInstruction(
+            agentId = agent,
+            voiceId = enforcedVoice.id,
+            customOverride = eff.voxcpmControlInstruction,
+        )
         return QueuedSpeech(
             agentId = agent,
             voice = enforcedVoice,
-            lang = lang,
-            speed = speed,
-            pitchShiftSemitones = pitchShift,
+            controlInstruction = control,
+            cfgValue = eff.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
+            inferenceSteps = eff.voxcpmInferenceSteps.coerceIn(4, 30),
+            normalizeText = eff.voxcpmNormalizeText,
+            denoiseRef = eff.voxcpmUseDenoiser,
+            speed = eff.voiceSpeed.coerceIn(0.6f, 1.6f),
+            pitch = eff.voicePitch.coerceIn(0.6f, 1.6f),
+            serverUrl = VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl),
+            apiToken = apiToken.trim(),
             text = clean,
-            piecesDeferred = deferred,
         )
     }
 
@@ -223,14 +195,10 @@ class TtsPlayer(context: Context) {
 
     private suspend fun drainQueueLoop(expectedToken: Long) {
         var track: AudioTrack? = null
-        val sampleRate = MithiVoiceCatalog.SAMPLE_RATE
-        val silenceGap = ShortArray((sampleRate * 0.14f).toInt())
+        var trackSampleRate = 0
         var totalSamplesWritten = 0L
 
         try {
-            val runtime = MithiVoiceRuntime.getOrLoad(appContext)
-            var isFirstPieceOverall = true
-
             while (true) {
                 val item: QueuedSpeech? = synchronized(queueLock) {
                     if (released || synthesisToken != expectedToken) null
@@ -239,70 +207,75 @@ class TtsPlayer(context: Context) {
                 }
                 if (item == null) break
 
-                // Guard against personality mismatch mid-queue.
-                val safeVoice = MithiVoiceCatalog.enforceVoiceForAgent(item.agentId, item.voice.id)
-                val pieces = item.piecesDeferred.await()
-                if (released || synthesisToken != expectedToken) break
-                if (pieces.isEmpty()) continue
+                val safeVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(item.agentId, item.voice.id)
+                var itemStartedPlaying = false
 
-                if (track == null) {
-                    track = createStreamingTrack(sampleRate)
-                    activeAudioTrack = track
-                }
-
-                for (pIndex in pieces.indices) {
-                    if (released || synthesisToken != expectedToken) break
-                    val piece = pieces[pIndex]
-                    if (!isFirstPieceOverall || pIndex > 0) {
-                        totalSamplesWritten += writeGapSilence(track, silenceGap, expectedToken)
-                    }
-                    isFirstPieceOverall = false
-
-                    var pieceStartedPlaying = false
-                    val metrics = runtime.engine.synthesizePieceStreaming(
-                        piece = piece,
-                        lang = item.lang,
-                        voiceId = safeVoice.id,
-                        speed = item.speed,
-                        pitchShiftSemitones = item.pitchShiftSemitones,
-                        shouldStop = { released || synthesisToken != expectedToken },
-                        onPcmChunk = { floatChunk ->
-                            if (released || synthesisToken != expectedToken) return@synthesizePieceStreaming
-                            if (!pieceStartedPlaying) {
-                                pieceStartedPlaying = true
-                                withContextOrCallbackSpeaking(true)
+                val stats = VoxCpmClient.streamSpeech(
+                    rawServerUrl = item.serverUrl,
+                    apiToken = item.apiToken,
+                    text = item.text,
+                    agentId = item.agentId,
+                    voiceId = safeVoice.id,
+                    controlInstruction = item.controlInstruction,
+                    cfgValue = item.cfgValue,
+                    inferenceSteps = item.inferenceSteps,
+                    normalizeText = item.normalizeText,
+                    denoiseRef = item.denoiseRef,
+                    shouldStop = { released || synthesisToken != expectedToken },
+                    onRegisterCancelable = { conn -> activeConnection = conn },
+                    onPcmChunk = { pcmChunk, sr ->
+                        if (released || synthesisToken != expectedToken) return@streamSpeech
+                        if (track == null || trackSampleRate != sr) {
+                            if (track != null && totalSamplesWritten > 0L) {
+                                // Drain previous sample rate buffer before recreating AudioTrack
+                                kotlinx.coroutines.runBlocking {
+                                    waitForTrackDrain(track!!, totalSamplesWritten, trackSampleRate, expectedToken)
+                                }
+                                releaseTrackQuietly(track)
+                                totalSamplesWritten = 0L
                             }
-                            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                                runCatching { track.play() }
-                            }
-                            totalSamplesWritten += streamFloatFramesToTrack(track, floatChunk, sampleRate, expectedToken)
-                        },
-                    )
-                    lastMetrics = VoiceMetrics(
-                        voiceId = safeVoice.id,
-                        gender = safeVoice.gender,
-                        lang = item.lang,
-                        firstAudioMs = metrics.firstAudioMs,
-                        totalSynthesisMs = metrics.totalSynthesisMs,
-                        audioDurationMs = metrics.audioDurationMs,
-                    )
-                }
+                            track = createStreamingTrack(sr, item.speed, item.pitch)
+                            trackSampleRate = sr
+                            activeAudioTrack = track
+                        } else {
+                            applyPlaybackParams(track!!, item.speed, item.pitch)
+                        }
+
+                        if (!itemStartedPlaying) {
+                            itemStartedPlaying = true
+                            withContextOrCallbackSpeaking(true)
+                        }
+                        val t = track!!
+                        if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            runCatching { t.play() }
+                        }
+                        totalSamplesWritten += writePcmSlicesToTrack(t, pcmChunk, sr, expectedToken)
+                    },
+                )
+                lastMetrics = VoiceMetrics(
+                    voiceId = safeVoice.id,
+                    gender = safeVoice.gender,
+                    sampleRate = stats.sampleRate,
+                    firstAudioMs = stats.firstAudioMs,
+                    totalMs = stats.totalMs,
+                    audioDurationMs = stats.audioDurationMs,
+                    transport = stats.transport,
+                )
             }
 
-            // Wait cleanly for buffered PCM tail to finish playing out of AudioFlinger
-            // unless interrupted by pauseOrStop() / new speak().
             val playingTrack = track
             if (playingTrack != null && totalSamplesWritten > 0L && !released && synthesisToken == expectedToken) {
-                waitForTrackDrain(playingTrack, totalSamplesWritten, sampleRate, expectedToken)
+                waitForTrackDrain(playingTrack, totalSamplesWritten, trackSampleRate, expectedToken)
             }
         } catch (_: CancellationException) {
             // Interrupted cleanly by user / barge-in / agent switch.
         } catch (t: Throwable) {
             if (!released && synthesisToken == expectedToken) {
-                val msg = t.message?.takeIf { it.isNotBlank() } ?: "Mithi v1 Edge synthesis error"
-                withContextMain { onError?.invoke("Mithi voice error: $msg") }
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: "VoxCPM voice synthesis error"
+                withContextMain { onError?.invoke(msg) }
             }
         } finally {
+            activeConnection = null
             activePlaybackAgent = null
             OrbAudioBus.clearSpeaking()
             releaseTrackQuietly(track)
@@ -313,46 +286,32 @@ class TtsPlayer(context: Context) {
         }
     }
 
-    private fun writeGapSilence(track: AudioTrack, gap: ShortArray, expectedToken: Long): Int {
-        if (released || synthesisToken != expectedToken || gap.isEmpty()) return 0
-        OrbAudioBus.clearSpeaking()
-        var offset = 0
-        while (offset < gap.size && !released && synthesisToken == expectedToken) {
-            val step = min(960, gap.size - offset)
-            val written = track.write(gap, offset, step)
-            if (written <= 0) break
-            offset += written
-        }
-        return offset
-    }
-
-    private fun streamFloatFramesToTrack(
+    private fun writePcmSlicesToTrack(
         track: AudioTrack,
-        samples: FloatArray,
+        samples: ShortArray,
         sampleRate: Int,
         expectedToken: Long,
     ): Int {
-        val frameSize = 960 // 40 ms @ 24 kHz for fluid UI visualizer updates
-        val pcm16 = ShortArray(frameSize)
+        val sliceSize = (sampleRate / 25).coerceAtLeast(640) // ~40 ms frames for live visualizer updates
         var offset = 0
+        var writtenSamples = 0
         while (offset < samples.size && !released && synthesisToken == expectedToken) {
-            val n = min(frameSize, samples.size - offset)
-            for (i in 0 until n) {
-                val clamped = samples[offset + i].coerceIn(-1f, 1f)
-                pcm16[i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
-            }
-            val bands = CoreAudioAnalysis.bandsFromPcmFloat(samples, offset, n, sampleRate)
+            val n = min(sliceSize, samples.size - offset)
+            val bands = CoreAudioAnalysis.bandsFromPcm16(samples, offset, n, sampleRate)
             OrbAudioBus.publishSpeakingBands(bands)
 
             var writtenTotal = 0
             while (writtenTotal < n && !released && synthesisToken == expectedToken) {
-                val w = track.write(pcm16, writtenTotal, n - writtenTotal)
+                val w = runCatching { track.write(samples, offset + writtenTotal, n - writtenTotal) }
+                    .getOrDefault(-1)
                 if (w <= 0) break
                 writtenTotal += w
+                writtenSamples += w
             }
+            if (writtenTotal <= 0) break
             offset += n
         }
-        return offset
+        return writtenSamples
     }
 
     private suspend fun waitForTrackDrain(
@@ -361,23 +320,25 @@ class TtsPlayer(context: Context) {
         sampleRate: Int,
         expectedToken: Long,
     ) {
+        val sr = sampleRate.coerceAtLeast(8_000)
         val startNs = System.nanoTime()
-        val maxWaitMs = ((totalSamplesWritten * 1000L) / sampleRate).coerceIn(250L, 60_000L) + 450L
+        val maxWaitMs = ((totalSamplesWritten * 1000L) / sr).coerceIn(250L, 60_000L) + 500L
         while (!released && synthesisToken == expectedToken) {
-            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }.getOrDefault(totalSamplesWritten)
+            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
+                .getOrDefault(totalSamplesWritten)
             if (head >= totalSamplesWritten) break
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             if (elapsedMs >= maxWaitMs) break
-            kotlinx.coroutines.delay(25L)
+            delay(25L)
         }
     }
 
-    private fun createStreamingTrack(sampleRate: Int): AudioTrack {
+    private fun createStreamingTrack(sampleRate: Int, speed: Float, pitch: Float): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(sampleRate / 4 * 2) // at least 250 ms buffer for glitch-free streaming
+        ).coerceAtLeast(sampleRate / 4 * 2)
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -392,9 +353,18 @@ class TtsPlayer(context: Context) {
             format,
             minBuf,
             AudioTrack.MODE_STREAM,
-            android.media.AudioManager.AUDIO_SESSION_ID_GENERATE,
+            AudioManager.AUDIO_SESSION_ID_GENERATE,
         ).apply {
+            applyPlaybackParams(this, speed, pitch)
             runCatching { play() }
+        }
+    }
+
+    private fun applyPlaybackParams(track: AudioTrack, speed: Float, pitch: Float) {
+        runCatching {
+            track.playbackParams = PlaybackParams()
+                .setSpeed(speed.coerceIn(0.6f, 1.6f))
+                .setPitch(pitch.coerceIn(0.6f, 1.6f))
         }
     }
 
@@ -428,6 +398,11 @@ class TtsPlayer(context: Context) {
             pendingQueue.clear()
             drainJob?.cancel()
             drainJob = null
+        }
+        val conn = activeConnection
+        activeConnection = null
+        if (conn != null) {
+            scope.launch { runCatching { conn.disconnect() } }
         }
         OrbAudioBus.clearSpeaking()
         releaseTrackQuietly(activeAudioTrack)

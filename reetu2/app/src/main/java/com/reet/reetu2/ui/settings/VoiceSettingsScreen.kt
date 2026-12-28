@@ -12,11 +12,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -57,13 +62,11 @@ import com.reet.reetu2.ui.theme.ReetuRadius
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.SettingsUiState
 import com.reet.reetu2.vm.SettingsViewModel
-import com.reet.reetu2.voice.MithiVoiceCatalog
 import com.reet.reetu2.voice.TtsPlayer
+import com.reet.reetu2.voice.VoxCpmVoiceCatalog
+import kotlin.math.roundToInt
 
-private val speechLanguages = MithiVoiceCatalog.SUPPORTED_LANGUAGES.map { it.speechTag to it.displayName } + listOf(
-    "en-US" to "English (US)",
-    "en-GB" to "English (UK)",
-)
+private val speechLanguages = VoxCpmVoiceCatalog.SUPPORTED_LANGUAGES.map { it.speechTag to it.displayName }
 
 @Composable
 fun VoiceSettingsScreen(
@@ -85,6 +88,7 @@ fun VoiceSettingsScreen(
     // Typed key inputs are secrets: keep them in plain remember, not saved instance state.
     var speaking by remember { mutableStateOf(false) }
     var transcriptionKey by remember { mutableStateOf("") }
+    var voxcpmTokenInput by remember { mutableStateOf("") }
     var wakeWordInput by remember { mutableStateOf(settings.customWakeWord) }
     LaunchedEffect(settings.customWakeWord) {
         if (wakeWordInput != settings.customWakeWord) {
@@ -94,6 +98,9 @@ fun VoiceSettingsScreen(
     // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
     val transcriptionMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
         value = viewModel.transcriptionKeyMasked()
+    }
+    val voxcpmTokenMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
+        value = viewModel.voxcpmTokenMasked()
     }
 
     DisposableEffect(Unit) {
@@ -175,30 +182,113 @@ fun VoiceSettingsScreen(
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                         SettingRow(
                             title = "Voice engine",
-                            subtitle = "${MithiVoiceCatalog.MODEL_DISPLAY_NAME} · Offline · 24 kHz mono · 11 languages",
+                            subtitle = "${VoxCpmVoiceCatalog.ENGINE_DISPLAY_NAME} · Streaming 48 kHz PCM",
                         )
                         HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                        val selectedVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(editingAgent, editedProfile.voxcpmVoiceId)
                         ReetuSelectionRow(
                             label = if (editingAgent == AgentId.JARVIS) "Male voice" else "Female voice",
-                            value = MithiVoiceCatalog.voiceLabel(editingAgent, editedProfile.mithiVoiceId),
-                            options = MithiVoiceCatalog.voiceOptionsFor(editingAgent),
+                            value = VoxCpmVoiceCatalog.voiceLabel(editingAgent, editedProfile.voxcpmVoiceId),
+                            options = VoxCpmVoiceCatalog.voiceOptionsFor(editingAgent),
                             onSelect = { picked ->
                                 onUpdate {
                                     AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                        p.copy(mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(editingAgent, picked).id)
+                                        p.copy(voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(editingAgent, picked).id)
                                     }
                                 }
                             },
                         )
                         Text(
                             text = if (editingAgent == AgentId.JARVIS) {
-                                "JARVIS AI exclusively uses male Mithi v1 Edge voices (Satvik default, Anirban, Nakul, Vasant, Siddhant) running completely offline."
+                                "JARVIS AI exclusively uses male VoxCPM2 Voice Design presets (Jarvis Tactical, Deep, Analytic) in 48 kHz high-fidelity audio."
                             } else {
-                                "REET AI exclusively uses female Mithi v1 Edge voices (Charvi default, Ahana, Vaidehi, Malini, Jahnavi) with Hindi, Gujarati & English support."
+                                "REET AI exclusively uses female VoxCPM2 Voice Design presets (Reet Warm, Sweet, Calm) with natural Hindi & English diction."
                             },
                             style = type.meta,
                             color = ReetuColors.textSecondary,
                             modifier = Modifier.padding(bottom = 10.dp),
+                        )
+                        OutlinedTextField(
+                            value = editedProfile.voxcpmControlInstruction,
+                            onValueChange = { value ->
+                                onUpdate {
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(voxcpmControlInstruction = value.take(240))
+                                    }
+                                }
+                            },
+                            label = { Text("Custom Voice Design style (optional)") },
+                            placeholder = { Text(selectedVoice.controlInstruction) },
+                            minLines = 2,
+                            maxLines = 3,
+                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = reetuTextFieldColors(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+
+                    Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("CFG guidance", style = type.body, color = ReetuColors.textPrimary)
+                            Text(
+                                String.format(Locale.US, "%.1f", editedProfile.voxcpmCfgValue),
+                                style = type.mono,
+                                color = ReetuColors.accent,
+                            )
+                        }
+                        Slider(
+                            value = editedProfile.voxcpmCfgValue,
+                            onValueChange = { value ->
+                                onUpdate {
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(voxcpmCfgValue = value.coerceIn(1.0f, 4.0f))
+                                    }
+                                }
+                            },
+                            valueRange = 1.0f..4.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ReetuColors.accent,
+                                activeTrackColor = ReetuColors.accent,
+                                inactiveTrackColor = ReetuColors.surface3,
+                            ),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Inference timesteps (DiT)", style = type.body, color = ReetuColors.textPrimary)
+                            Text(
+                                "${editedProfile.voxcpmInferenceSteps} steps",
+                                style = type.mono,
+                                color = ReetuColors.accent,
+                            )
+                        }
+                        Slider(
+                            value = editedProfile.voxcpmInferenceSteps.toFloat(),
+                            onValueChange = { value ->
+                                val steps = value.roundToInt().coerceIn(4, 20)
+                                onUpdate {
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(voxcpmInferenceSteps = steps)
+                                    }
+                                }
+                            },
+                            valueRange = 4f..20f,
+                            steps = 15,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ReetuColors.accent,
+                                activeTrackColor = ReetuColors.accent,
+                                inactiveTrackColor = ReetuColors.surface3,
+                            ),
                         )
                     }
 
@@ -297,6 +387,117 @@ fun VoiceSettingsScreen(
                             }
                         }
                     }
+                }
+
+                SectionHeader("OpenBMB VoxCPM2 Server")
+                SettingsGroup {
+                    Column(
+                        modifier = Modifier.padding(ReetuSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Run free OpenBMB/VoxCPM2 on Google Colab T4, Kaggle, a private Hugging Face Space, or your own GPU (see backend/VOXCPM_SETUP.md) and paste the HTTPS server URL below.",
+                            style = type.bodySmall,
+                            color = ReetuColors.textSecondary,
+                        )
+                        OutlinedTextField(
+                            value = settings.voxcpmServerUrl,
+                            onValueChange = { value -> onUpdate { it.copy(voxcpmServerUrl = value) } },
+                            label = { Text("VoxCPM2 server or Space URL") },
+                            placeholder = { Text("https://your-tunnel.trycloudflare.com or https://user-voxcpm2.hf.space") },
+                            singleLine = true,
+                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = reetuTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = voxcpmTokenInput,
+                            onValueChange = { voxcpmTokenInput = it },
+                            label = { Text("Server bearer / HF token (optional)") },
+                            placeholder = { Text(savedKeyPlaceholder(voxcpmTokenMasked, "Optional unless your server or Space is private")) },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            colors = reetuTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    if (voxcpmTokenInput.isNotBlank()) {
+                                        viewModel.setVoxcpmToken(voxcpmTokenInput)
+                                        voxcpmTokenInput = ""
+                                        viewModel.notify("VoxCPM access token saved in Android Keystore.")
+                                    } else {
+                                        viewModel.notify("Enter a token first.")
+                                    }
+                                },
+                            ) { Text("Save token", color = ReetuColors.accent) }
+                            if (voxcpmTokenMasked?.isNotBlank() == true) {
+                                StatusPill("Token saved", tone = StatusTone.SUCCESS)
+                                TextButton(onClick = viewModel::clearVoxcpmToken) {
+                                    Text("Clear", color = ReetuColors.danger)
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = viewModel::testVoxcpmConnection,
+                                enabled = !state.voxcpmTesting && settings.voxcpmServerUrl.isNotBlank(),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ReetuColors.accent,
+                                    contentColor = ReetuColors.onAccent,
+                                ),
+                            ) {
+                                if (state.voxcpmTesting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = ReetuColors.onAccent,
+                                    )
+                                } else {
+                                    Text("Test connection", style = type.label)
+                                }
+                            }
+                            if (settings.voxcpmServerUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { onUpdate { it.copy(voxcpmServerUrl = "") } },
+                                    shape = RoundedCornerShape(ReetuRadius.sm),
+                                ) {
+                                    Text("Clear URL", style = type.label, color = ReetuColors.textSecondary)
+                                }
+                            }
+                        }
+                        state.voxcpmTestResult?.let { result ->
+                            StatusPill(
+                                text = result,
+                                tone = if (state.voxcpmTestOk) StatusTone.SUCCESS else StatusTone.DANGER,
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Normalize speech text",
+                        subtitle = "Enable VoxCPM wetext number/date verbalization",
+                        checked = settings.voxcpmNormalizeText,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(voxcpmNormalizeText = enabled) } },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Denoise reference audio",
+                        subtitle = "Run built-in ZipEnhancer cleanup when reference prompts are used",
+                        checked = settings.voxcpmUseDenoiser,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(voxcpmUseDenoiser = enabled) } },
+                    )
                 }
 
                 SectionHeader("${editingAgent.displayName} · Speech recognition & playback")

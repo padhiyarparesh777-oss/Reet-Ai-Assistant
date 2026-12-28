@@ -182,9 +182,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun warmUpVoiceEngine() {
         val eff = AgentConfigPolicy.effectiveSettings(settings)
-        if (eff.voiceEnabled) {
-            val needEn = eff.speechLanguage.startsWith("en", ignoreCase = true)
-            tts().warmUp(includeEnglish = needEn)
+        if (eff.voiceEnabled && eff.voxcpmServerUrl.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val token = app.providerRepository.voxcpmToken()
+                tts().warmUp(eff, token)
+            }
         }
     }
 
@@ -2292,9 +2294,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
         if (text.isBlank() || !ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
+        val token = withContext(Dispatchers.IO) { app.providerRepository.voxcpmToken() }
         tts().enqueueNext(
             text = text,
             settings = current,
+            voxcpmToken = token,
         )
     }
 
@@ -2316,9 +2320,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 clearPendingIfCurrent()
                 return
             }
+            val token = withContext(Dispatchers.IO) { app.providerRepository.voxcpmToken() }
             val started = tts().speak(
                 text = text,
                 settings = current,
+                voxcpmToken = token,
             )
             if (!started) clearPendingIfCurrent()
         } catch (t: Throwable) {
