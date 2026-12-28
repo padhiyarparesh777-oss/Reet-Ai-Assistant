@@ -455,7 +455,7 @@ private fun AgentActivityCard(entry: AgentActivityEntry) {
                         border = BorderStroke(0.6.dp, agentBadgeColor.copy(alpha = 0.65f)),
                     ) {
                         Text(
-                            text = "${entry.agentId.shortBadge} · ${entry.agentMode.shortLabel}",
+                            text = "${entry.agentId.shortName} · ${entry.agentMode.shortLabel}",
                             style = type.mono,
                             color = agentBadgeColor,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),

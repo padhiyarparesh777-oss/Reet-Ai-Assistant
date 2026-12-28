@@ -682,7 +682,7 @@ private fun AgentIdentitySegmentedPill(
                                 ),
                         )
                         Text(
-                            text = if (compact) agent.shortBadge else agent.displayName,
+                            text = if (compact) agent.shortName else agent.displayName,
                             color = if (selected) ReetuColors.hudCyan else ReetuColors.textSecondary,
                             fontSize = if (compact) 9.sp else 10.sp,
                             fontWeight = FontWeight.Bold,

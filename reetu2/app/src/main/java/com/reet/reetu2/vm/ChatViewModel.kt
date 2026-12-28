@@ -1774,7 +1774,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             .any { it.name == call.tool.lowercase(java.util.Locale.ROOT) }
                     if (!allowed) {
                         com.reet.reetu2.phone.PhoneExecutionResult(
-                            call = call,
+                            tool = call.tool,
                             ok = false,
                             message = "${call.tool} is disabled for ${activeProfile.agentId.displayName} in ${activeProfile.mode.label} mode.",
                         )

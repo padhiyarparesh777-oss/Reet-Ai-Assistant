@@ -279,7 +279,7 @@ fun ChatScreen(
                         modifier = Modifier.padding(end = 4.dp),
                     ) {
                         Text(
-                            text = state.activeAgent.shortBadge,
+                            text = state.activeAgent.shortName,
                             style = type.mono,
                             fontWeight = FontWeight.Bold,
                             color = ReetuColors.accent,
