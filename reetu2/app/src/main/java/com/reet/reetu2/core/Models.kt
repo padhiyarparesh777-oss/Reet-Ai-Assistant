@@ -220,20 +220,7 @@ enum class TranscriptionProviderType(val label: String) {
     CUSTOM("Custom endpoint"),
 }
 
-const val FISH_AUDIO_DEFAULT_REFERENCE_ID = "933563129e564b19a115bedd57b7406a"
-const val FISH_AUDIO_DEFAULT_MODEL = "s3-pro-free"
-
-enum class TtsProviderType(val label: String) {
-    EDGE_FREE("Free Pro Female Voice (Hindi + English)"),
-    ELEVENLABS("ElevenLabs (Online Female Voices)"),
-    FISH_AUDIO("Fish Audio (S3 Pro Free)");
-
-    companion object {
-        /** Maps stored values safely; legacy "DEVICE" (removed Android TTS) migrates to free neural voice. */
-        fun fromStored(raw: String?): TtsProviderType =
-            entries.firstOrNull { it.name == raw } ?: EDGE_FREE
-    }
-}
+// Unified on-device voice engine: Mithi v1 Edge (female for REET AI, male for JARVIS AI).
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -348,10 +335,7 @@ data class AgentProfileConfig(
     val customInstructions: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val language: String = "auto",
-    val ttsProvider: TtsProviderType = TtsProviderType.EDGE_FREE,
-    val edgeVoice: String = "en-IN-NeerjaExpressiveNeural - en-IN (Female)",
-    val elevenLabsVoiceId: String = "JNaMjd7t4u3EhgkVknn3",
-    val fishAudioReferenceId: String = FISH_AUDIO_DEFAULT_REFERENCE_ID,
+    val mithiVoiceId: String = "charvi",
     val voiceSpeed: Float = 1.0f,
     val voicePitch: Float = 1.03f,
     val speechLanguage: String = "en-IN",
@@ -420,12 +404,7 @@ data class AppSettings(
     val transcriptionProvider: TranscriptionProviderType = TranscriptionProviderType.NONE,
     val transcriptionEndpoint: String = "",
     val transcriptionModel: String = "whisper-1",
-    val ttsProvider: TtsProviderType = TtsProviderType.EDGE_FREE,
-    val edgeVoice: String = "hi-IN-SwaraNeural - hi-IN (Female)",
-    val elevenLabsVoiceId: String = "cjdvj1xfq4kI74qe4wz1",
-    val elevenLabsModel: String = "eleven_multilingual_v2",
-    val fishAudioReferenceId: String = FISH_AUDIO_DEFAULT_REFERENCE_ID,
-    val fishAudioModel: String = FISH_AUDIO_DEFAULT_MODEL,
+    val mithiVoiceId: String = "charvi",
     val speakInlineVoiceReplies: Boolean = true,
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",
@@ -506,8 +485,7 @@ data class AppSettings(
         agentId = AgentId.JARVIS,
         mode = AgentMode.SYSTEM_CONTROL,
         responseStyle = ResponseStyle.CONCISE,
-        edgeVoice = "en-IN-PrabhatNeural - en-IN (Male)",
-        elevenLabsVoiceId = "cjdvj1xfq4kI74qe4wz1",
+        mithiVoiceId = "satvik",
         voiceSpeed = 1.04f,
         voicePitch = 0.97f,
     ),

@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.chaquopy)
 }
 
 val reetKeystorePath = System.getenv("REET_KEYSTORE_PATH").orEmpty()
@@ -20,6 +21,7 @@ fun gradleEscape(raw: String): String =
 android {
     namespace = "com.reet.reetu2"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.reet.reetu2"
@@ -31,10 +33,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
 
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
         // Empty in public CI builds unless explicitly supplied in a private/local environment.
         buildConfigField("String", "PRESET_GROQ_KEY", gradleEscape(System.getenv("REET_PRESET_GROQ_KEY").orEmpty()))
-        buildConfigField("String", "PRESET_ELEVENLABS_KEY", gradleEscape(System.getenv("REET_PRESET_ELEVENLABS_KEY").orEmpty()))
-        buildConfigField("String", "PRESET_FISH_AUDIO_KEY", gradleEscape(System.getenv("REET_PRESET_FISH_AUDIO_KEY").orEmpty()))
         buildConfigField("String", "FREELLMAPI_BASE_URL", gradleEscape(System.getenv("REET_FREELLMAPI_BASE_URL").orEmpty()))
         buildConfigField("String", "FREELLMAPI_API_KEY", gradleEscape(System.getenv("REET_FREELLMAPI_API_KEY").orEmpty()))
         // Public OAuth client ID (not a secret). Blank keeps Google Sign-In disabled with honest guidance.
@@ -76,6 +80,25 @@ android {
         buildConfig = true
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
+    }
+
+    androidResources {
+        noCompress += listOf("gz", "json", "zip")
+    }
+
+    testOptions {
+        unitTests.all {
+            it.testLogging {
+                showStandardStreams = true
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -97,6 +120,13 @@ android {
     }
 }
 
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        extractPackages("mithi_tts")
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -108,6 +138,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.biometric)
     implementation(libs.pdfbox.android)
+    implementation(libs.onnxruntime.android)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
@@ -126,6 +157,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation(libs.onnxruntime.jvm)
     testImplementation("org.json:json:20231013")
     androidTestImplementation(libs.androidx.test.junit)
 }

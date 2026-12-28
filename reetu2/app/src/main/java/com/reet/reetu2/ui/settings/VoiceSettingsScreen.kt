@@ -43,9 +43,9 @@ import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.TranscriptionProviderType
-import com.reet.reetu2.core.TtsProviderType
 import com.reet.reetu2.ui.components.InlineBanner
 import com.reet.reetu2.ui.components.SectionHeader
+import com.reet.reetu2.ui.components.SettingRow
 import com.reet.reetu2.ui.components.SettingToggleRow
 import com.reet.reetu2.ui.components.SettingsGroup
 import com.reet.reetu2.ui.components.StatusPill
@@ -57,18 +57,12 @@ import com.reet.reetu2.ui.theme.ReetuRadius
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.SettingsUiState
 import com.reet.reetu2.vm.SettingsViewModel
-import com.reet.reetu2.voice.NeuralTtsUtils
+import com.reet.reetu2.voice.MithiVoiceCatalog
 import com.reet.reetu2.voice.TtsPlayer
 
-private val speechLanguages = listOf(
-    "en-IN" to "English (India)",
-    "hi-IN" to "हिन्दी (India)",
-    "gu-IN" to "ગુજરાતી (India)",
+private val speechLanguages = MithiVoiceCatalog.SUPPORTED_LANGUAGES.map { it.speechTag to it.displayName } + listOf(
     "en-US" to "English (US)",
     "en-GB" to "English (UK)",
-    "mr-IN" to "मराठी (India)",
-    "ta-IN" to "தமிழ் (India)",
-    "bn-IN" to "বাংলা (India)",
 )
 
 @Composable
@@ -91,8 +85,6 @@ fun VoiceSettingsScreen(
     // Typed key inputs are secrets: keep them in plain remember, not saved instance state.
     var speaking by remember { mutableStateOf(false) }
     var transcriptionKey by remember { mutableStateOf("") }
-    var elevenLabsKey by remember { mutableStateOf("") }
-    var fishAudioKey by remember { mutableStateOf("") }
     var wakeWordInput by remember { mutableStateOf(settings.customWakeWord) }
     LaunchedEffect(settings.customWakeWord) {
         if (wakeWordInput != settings.customWakeWord) {
@@ -102,12 +94,6 @@ fun VoiceSettingsScreen(
     // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
     val transcriptionMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
         value = viewModel.transcriptionKeyMasked()
-    }
-    val elevenLabsMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
-        value = viewModel.elevenLabsKeyMasked()
-    }
-    val fishAudioMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
-        value = viewModel.fishAudioKeyMasked()
     }
 
     DisposableEffect(Unit) {
@@ -187,207 +173,33 @@ fun VoiceSettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
+                        SettingRow(
+                            title = "Voice engine",
+                            subtitle = "${MithiVoiceCatalog.MODEL_DISPLAY_NAME} · Offline · 24 kHz mono · 11 languages",
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                         ReetuSelectionRow(
-                            label = "TTS engine",
-                            value = editedProfile.ttsProvider.label,
-                            options = TtsProviderType.entries.map { it.name to it.label },
-                            onSelect = { name ->
-                                val provider = TtsProviderType.valueOf(name)
+                            label = if (editingAgent == AgentId.JARVIS) "Male voice" else "Female voice",
+                            value = MithiVoiceCatalog.voiceLabel(editingAgent, editedProfile.mithiVoiceId),
+                            options = MithiVoiceCatalog.voiceOptionsFor(editingAgent),
+                            onSelect = { picked ->
                                 onUpdate {
                                     AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                        p.copy(ttsProvider = provider)
+                                        p.copy(mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(editingAgent, picked).id)
                                     }
                                 }
                             },
                         )
-                        if (editedProfile.ttsProvider == TtsProviderType.EDGE_FREE) {
-                            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                            ReetuSelectionRow(
-                                label = "Voice",
-                                value = NeuralTtsUtils.edgeVoiceLabel(editedProfile.edgeVoice),
-                                options = NeuralTtsUtils.edgeVoicesFor(editingAgent),
-                                onSelect = { picked ->
-                                    onUpdate {
-                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                            p.copy(edgeVoice = picked)
-                                        }
-                                    }
-                                },
-                            )
-                            Text(
-                                text = "Privacy note: Free Edge Neural TTS sends reply text over the internet to Hugging Face Space. REET AI defaults to Neerja Expressive / Swara (Female); JARVIS AI defaults to Prabhat / Madhur / Guy (Male).",
-                                style = type.meta,
-                                color = ReetuColors.textSecondary,
-                                modifier = Modifier.padding(bottom = 10.dp),
-                            )
-                        }
-                    }
-
-                    if (editedProfile.ttsProvider == TtsProviderType.ELEVENLABS) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ReetuSelectionRow(
-                                label = "Preset",
-                                value = NeuralTtsUtils.elevenLabsVoiceLabel(editedProfile.elevenLabsVoiceId),
-                                options = NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES,
-                                onSelect = { id ->
-                                    onUpdate {
-                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                            p.copy(elevenLabsVoiceId = id)
-                                        }
-                                    }
-                                },
-                            )
-                            OutlinedTextField(
-                                value = editedProfile.elevenLabsVoiceId,
-                                onValueChange = { value ->
-                                    onUpdate {
-                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                            p.copy(elevenLabsVoiceId = value)
-                                        }
-                                    }
-                                },
-                                label = { Text("Voice ID") },
-                                singleLine = true,
-                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = reetuTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = settings.elevenLabsModel,
-                                onValueChange = { value -> onUpdate { it.copy(elevenLabsModel = value) } },
-                                label = { Text("Model id") },
-                                singleLine = true,
-                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = reetuTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = elevenLabsKey,
-                                onValueChange = { elevenLabsKey = it },
-                                label = { Text("ElevenLabs API key") },
-                                placeholder = {
-                                    Text(savedKeyPlaceholder(elevenLabsMasked, "Paste xi-api-key"))
-                                },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = reetuTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
-                                    onClick = {
-                                        if (elevenLabsKey.isNotBlank()) {
-                                            viewModel.setElevenLabsKey(elevenLabsKey)
-                                            elevenLabsKey = ""
-                                            viewModel.notify("ElevenLabs key saved.")
-                                        } else {
-                                            viewModel.notify("Enter your ElevenLabs API key first.")
-                                        }
-                                    },
-                                ) { Text("Save ElevenLabs key", color = ReetuColors.accent) }
-                                if (elevenLabsMasked?.isNotBlank() == true) StatusPill("Key saved", tone = StatusTone.SUCCESS)
-                            }
-                            if (elevenLabsMasked?.isNotBlank() == true) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { viewModel.clearElevenLabsKey() }) {
-                                        Text("Clear saved key", color = ReetuColors.danger)
-                                    }
-                                    Text(
-                                        text = "A built-in preset ElevenLabs key may still work if present.",
-                                        style = type.meta,
-                                        color = ReetuColors.textMuted,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (editedProfile.ttsProvider == TtsProviderType.FISH_AUDIO) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = editedProfile.fishAudioReferenceId,
-                                onValueChange = { value ->
-                                    onUpdate {
-                                        AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                            p.copy(fishAudioReferenceId = value)
-                                        }
-                                    }
-                                },
-                                label = { Text("Voice reference ID") },
-                                placeholder = { Text("933563129e564b19a115bedd57b7406a") },
-                                singleLine = true,
-                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = reetuTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = settings.fishAudioModel,
-                                onValueChange = { value -> onUpdate { it.copy(fishAudioModel = value) } },
-                                label = { Text("Model id (header)") },
-                                placeholder = { Text("s3-pro-free") },
-                                singleLine = true,
-                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = reetuTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = fishAudioKey,
-                                onValueChange = { fishAudioKey = it },
-                                label = { Text("Fish Audio API key") },
-                                placeholder = {
-                                    Text(savedKeyPlaceholder(fishAudioMasked, "Paste Fish Audio API key"))
-                                },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = reetuTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
-                                    onClick = {
-                                        if (fishAudioKey.isNotBlank()) {
-                                            viewModel.setFishAudioKey(fishAudioKey)
-                                            fishAudioKey = ""
-                                            viewModel.notify("Fish Audio key saved.")
-                                        } else {
-                                            viewModel.notify("Enter your Fish Audio API key first.")
-                                        }
-                                    },
-                                ) { Text("Save Fish Audio key", color = ReetuColors.accent) }
-                                if (fishAudioMasked?.isNotBlank() == true) StatusPill("Key saved", tone = StatusTone.SUCCESS)
-                            }
-                            if (fishAudioMasked?.isNotBlank() == true) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { viewModel.clearFishAudioKey() }) {
-                                        Text("Clear saved key", color = ReetuColors.danger)
-                                    }
-                                    Text(
-                                        text = "A built-in preset Fish Audio key may still work if present.",
-                                        style = type.meta,
-                                        color = ReetuColors.textMuted,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Privacy note: Fish Audio sends reply text over the internet to api.fish.audio (S3 Pro Free by default). A built-in preset key may be used if present; voice speed is applied during playback.",
-                                style = type.meta,
-                                color = ReetuColors.textSecondary,
-                            )
-                        }
+                        Text(
+                            text = if (editingAgent == AgentId.JARVIS) {
+                                "JARVIS AI exclusively uses male Mithi v1 Edge voices (Satvik default, Anirban, Nakul, Vasant, Siddhant) running completely offline."
+                            } else {
+                                "REET AI exclusively uses female Mithi v1 Edge voices (Charvi default, Ahana, Vaidehi, Malini, Jahnavi) with Hindi, Gujarati & English support."
+                            },
+                            style = type.meta,
+                            color = ReetuColors.textSecondary,
+                            modifier = Modifier.padding(bottom = 10.dp),
+                        )
                     }
 
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)

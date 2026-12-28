@@ -25,7 +25,6 @@ import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.ReminderItem
 import com.reet.reetu2.core.TranscriptionProviderType
-import com.reet.reetu2.core.TtsProviderType
 import com.reet.reetu2.core.UsageSummary
 import com.reet.reetu2.data.ReminderScheduler
 import com.reet.reetu2.phone.PhoneControlManager
@@ -416,60 +415,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setElevenLabsKey(key: String) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.providerRepository.setElevenLabsKey(key.trim()) }
-            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
-        }
-    }
-
-    fun clearElevenLabsKey() {
-        viewModelScope.launch {
-            val hasKey = withContext(Dispatchers.IO) {
-                app.providerRepository.setElevenLabsKey("")
-                app.providerRepository.all()
-                app.providerRepository.elevenLabsKey().isNotBlank()
-            }
-            _state.update {
-                it.copy(
-                    secretsVersion = it.secretsVersion + 1,
-                    message = if (hasKey) {
-                        "Saved ElevenLabs key cleared. Built-in preset ElevenLabs key may still be used."
-                    } else {
-                        "Saved ElevenLabs key cleared."
-                    },
-                )
-            }
-        }
-    }
-
-    fun setFishAudioKey(key: String) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.providerRepository.setFishAudioKey(key.trim()) }
-            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
-        }
-    }
-
-    fun clearFishAudioKey() {
-        viewModelScope.launch {
-            val hasKey = withContext(Dispatchers.IO) {
-                app.providerRepository.setFishAudioKey("")
-                app.providerRepository.all()
-                app.providerRepository.fishAudioKey().isNotBlank()
-            }
-            _state.update {
-                it.copy(
-                    secretsVersion = it.secretsVersion + 1,
-                    message = if (hasKey) {
-                        "Saved Fish Audio key cleared. Built-in preset Fish Audio key may still be used."
-                    } else {
-                        "Saved Fish Audio key cleared."
-                    },
-                )
-            }
-        }
-    }
-
     fun setProxyToken(token: String) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { app.providerRepository.setProxyToken(token.trim()) }
@@ -490,74 +435,49 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     suspend fun imageKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.imageKey()) }
     suspend fun transcriptionKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.transcriptionKey()) }
     suspend fun groqKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.groqKey()) }
-    suspend fun elevenLabsKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.elevenLabsKey()) }
-    suspend fun fishAudioKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.fishAudioKey()) }
     suspend fun proxyTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.proxyToken()) }
 
-    fun savePresetKeys(
-        groqKey: String,
-        elevenLabsKey: String,
-        activateElevenLabsVoice: Boolean = true,
-    ) {
+    fun savePresetKeys(groqKey: String) {
         val cleanGroq = groqKey.trim()
-        val cleanEleven = elevenLabsKey.trim()
-        if (cleanGroq.isEmpty() && cleanEleven.isEmpty()) {
-            notify("Paste a Groq key and/or ElevenLabs key first.")
+        if (cleanGroq.isEmpty()) {
+            notify("Paste a Groq key first.")
             return
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 app.providerRepository.ensureDefaults()
-                if (cleanGroq.isNotEmpty()) {
-                    val groqConfig = app.providerRepository.all().firstOrNull { it.id == "groq" }
-                    if (groqConfig != null) {
-                        app.providerRepository.setApiKey(groqConfig, cleanGroq)
-                    } else {
-                        app.secretsStore.put(com.reet.reetu2.security.SecretsStore.KEY_GROQ, cleanGroq)
-                    }
-                }
-                if (cleanEleven.isNotEmpty()) {
-                    app.providerRepository.setElevenLabsKey(cleanEleven)
+                val groqConfig = app.providerRepository.all().firstOrNull { it.id == "groq" }
+                if (groqConfig != null) {
+                    app.providerRepository.setApiKey(groqConfig, cleanGroq)
+                } else {
+                    app.secretsStore.put(com.reet.reetu2.security.SecretsStore.KEY_GROQ, cleanGroq)
                 }
             }
-            if (cleanGroq.isNotEmpty() || (cleanEleven.isNotEmpty() && activateElevenLabsVoice)) {
-                updateSettings { current ->
-                    current.copy(
-                        transcriptionProvider = if (cleanGroq.isNotEmpty() && current.transcriptionProvider == TranscriptionProviderType.NONE) {
-                            TranscriptionProviderType.GROQ
-                        } else {
-                            current.transcriptionProvider
-                        },
-                        transcriptionModel = if (cleanGroq.isNotEmpty() && current.transcriptionProvider == TranscriptionProviderType.NONE) {
-                            "whisper-large-v3-turbo"
-                        } else {
-                            current.transcriptionModel
-                        },
-                        ttsProvider = if (cleanEleven.isNotEmpty() && activateElevenLabsVoice) {
-                            TtsProviderType.ELEVENLABS
-                        } else {
-                            current.ttsProvider
-                        },
-                    )
-                }
+            updateSettings { current ->
+                current.copy(
+                    transcriptionProvider = if (current.transcriptionProvider == TranscriptionProviderType.NONE) {
+                        TranscriptionProviderType.GROQ
+                    } else {
+                        current.transcriptionProvider
+                    },
+                    transcriptionModel = if (current.transcriptionProvider == TranscriptionProviderType.NONE) {
+                        "whisper-large-v3-turbo"
+                    } else {
+                        current.transcriptionModel
+                    },
+                )
             }
             _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
             load()
-            notify("Preset API keys encrypted in Android Keystore.")
+            notify("Groq API key encrypted in Android Keystore.")
         }
     }
 
     fun testVoice(tts: com.reet.reetu2.voice.TtsPlayer, sampleText: String) {
         viewModelScope.launch {
-            val (elevenLabsKey, fishAudioKey) = withContext(Dispatchers.IO) {
-                app.providerRepository.ensureDefaults()
-                app.providerRepository.elevenLabsKey() to app.providerRepository.fishAudioKey()
-            }
             tts.speak(
                 text = sampleText,
                 settings = _state.value.settings,
-                elevenLabsKey = elevenLabsKey,
-                fishAudioKey = fishAudioKey,
             )
         }
     }

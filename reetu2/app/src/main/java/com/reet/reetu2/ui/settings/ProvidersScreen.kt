@@ -88,13 +88,9 @@ fun ProvidersScreen(
     var showPresetKeys by rememberSaveable { mutableStateOf(false) }
     // Typed secrets stay in plain remember (not saved instance state).
     var groqInput by remember { mutableStateOf("") }
-    var elevenInput by remember { mutableStateOf("") }
     // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
     val groqMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
         value = viewModel.groqKeyMasked()
-    }
-    val elevenMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
-        value = viewModel.elevenLabsKeyMasked()
     }
 
     Box(
@@ -288,7 +284,7 @@ fun ProvidersScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Save Groq (chat + Whisper) and ElevenLabs (neural voice) keys in one step.",
+                                text = "Save Groq (chat + Whisper STT) key in one step. Voice replies run locally via Mithi v1 Edge (no API key needed).",
                                 style = type.bodySmall,
                                 color = ReetuColors.textSecondary,
                             )
@@ -304,47 +300,29 @@ fun ProvidersScreen(
                                 colors = reetuTextFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            OutlinedTextField(
-                                value = elevenInput,
-                                onValueChange = { elevenInput = it },
-                                label = { Text("ElevenLabs API key (optional)") },
-                                placeholder = { Text(savedKeyPlaceholder(elevenMasked, "Paste xi-api-key")) },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                colors = reetuTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Button(
                                     onClick = {
-                                        viewModel.savePresetKeys(
-                                            groqKey = groqInput,
-                                            elevenLabsKey = elevenInput,
-                                            activateElevenLabsVoice = true,
-                                        )
+                                        viewModel.savePresetKeys(groqKey = groqInput)
                                         groqInput = ""
-                                        elevenInput = ""
                                     },
-                                    enabled = groqInput.isNotBlank() || elevenInput.isNotBlank(),
+                                    enabled = groqInput.isNotBlank(),
                                     shape = RoundedCornerShape(ReetuRadius.sm),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = ReetuColors.accent,
                                         contentColor = ReetuColors.accentInk,
                                     ),
                                 ) {
-                                    Text("Save keys", style = type.label, color = ReetuColors.accentInk)
+                                    Text("Save key", style = type.label, color = ReetuColors.accentInk)
                                 }
                                 if (groqMasked?.isNotBlank() == true) StatusPill("Groq saved", tone = StatusTone.SUCCESS)
-                                if (elevenMasked?.isNotBlank() == true) StatusPill("Voice saved", tone = StatusTone.SUCCESS)
                             }
-                            if (groqMasked?.isNotBlank() == true || elevenMasked?.isNotBlank() == true) {
+                            if (groqMasked?.isNotBlank() == true) {
                                 Text(
-                                    text = "To remove a saved key, open the Groq/OpenAI/Gemini/etc. provider below and tap Clear saved key (or clear the ElevenLabs key in Voice settings). A built-in preset Groq key may still work if present.",
+                                    text = "To remove a saved key, open the Groq/OpenAI/Gemini/etc. provider below and tap Clear saved key. A built-in preset Groq key may still work if present.",
                                     style = type.meta,
                                     color = ReetuColors.textMuted,
                                 )

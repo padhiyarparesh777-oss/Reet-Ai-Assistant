@@ -16,10 +16,9 @@ import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.SearchProviderType
-import com.reet.reetu2.core.TtsProviderType
 import com.reet.reetu2.phone.PhoneExecutionResult
 import com.reet.reetu2.ui.hud.JarvisCoreGeometryFactory
-import com.reet.reetu2.voice.NeuralTtsUtils
+import com.reet.reetu2.voice.MithiVoiceCatalog
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,7 +37,7 @@ class AgentIdentityPolicyTests {
                 mode = AgentMode.PERSONAL_COMPANION,
                 customInstructions = "Call me by first name warmly.",
                 modelKey = "groq::llama-3.3-70b-versatile",
-                edgeVoice = "en-IN-NeerjaExpressiveNeural - en-IN (Female)",
+                mithiVoiceId = "ahana",
                 permissions = AgentToolPermissions(
                     phoneControlEnabled = true,
                     aiPhoneActionsEnabled = true,
@@ -52,7 +51,7 @@ class AgentIdentityPolicyTests {
                 mode = AgentMode.AUTOMATION_AGENT,
                 customInstructions = "Respond with tactical brevity.",
                 modelKey = "openrouter::anthropic/claude-3.5-sonnet",
-                edgeVoice = "en-IN-PrabhatNeural - en-IN (Male)",
+                mithiVoiceId = "anirban",
                 permissions = AgentToolPermissions(
                     phoneControlEnabled = true,
                     aiPhoneActionsEnabled = true,
@@ -67,7 +66,7 @@ class AgentIdentityPolicyTests {
         assertEquals(AgentId.JARVIS, jarvisActive.activeAgent)
         assertEquals("Respond with tactical brevity.", jarvisActive.customInstructions)
         assertEquals("openrouter::anthropic/claude-3.5-sonnet", jarvisActive.activeModelKey)
-        assertEquals("en-IN-PrabhatNeural - en-IN (Male)", jarvisActive.edgeVoice)
+        assertEquals("anirban", jarvisActive.mithiVoiceId)
         assertTrue(jarvisActive.webSearchEnabled)
         assertFalse(jarvisActive.autoSaveMemories)
 
@@ -76,7 +75,7 @@ class AgentIdentityPolicyTests {
         assertEquals(AgentId.REET, reetRestored.activeAgent)
         assertEquals("Call me by first name warmly.", reetRestored.customInstructions)
         assertEquals("groq::llama-3.3-70b-versatile", reetRestored.activeModelKey)
-        assertEquals("en-IN-NeerjaExpressiveNeural - en-IN (Female)", reetRestored.edgeVoice)
+        assertEquals("ahana", reetRestored.mithiVoiceId)
         assertFalse(reetRestored.webSearchEnabled)
         assertTrue(reetRestored.autoSaveMemories)
         assertEquals("Respond with tactical brevity.", reetRestored.jarvisProfile.customInstructions)
@@ -88,8 +87,7 @@ class AgentIdentityPolicyTests {
             mode = AgentMode.RESEARCH_AGENT,
             customInstructions = "Cite uncertainties clearly.",
             responseStyle = ResponseStyle.DETAILED,
-            ttsProvider = TtsProviderType.EDGE_FREE,
-            edgeVoice = "en-US-GuyNeural - en-US (Male)",
+            mithiVoiceId = "nakul",
             voiceSpeed = 1.15f,
             voicePitch = 0.92f,
             speechLanguage = "en-US",
@@ -111,8 +109,7 @@ class AgentIdentityPolicyTests {
         assertEquals(original.mode, decoded.mode)
         assertEquals(original.customInstructions, decoded.customInstructions)
         assertEquals(original.responseStyle, decoded.responseStyle)
-        assertEquals(original.ttsProvider, decoded.ttsProvider)
-        assertEquals(original.edgeVoice, decoded.edgeVoice)
+        assertEquals(original.mithiVoiceId, decoded.mithiVoiceId)
         assertEquals(original.voiceSpeed, decoded.voiceSpeed, 0.001f)
         assertEquals(original.voicePitch, decoded.voicePitch, 0.001f)
         assertEquals(original.speechLanguage, decoded.speechLanguage)
@@ -227,8 +224,9 @@ class AgentIdentityPolicyTests {
         assertTrue(geom.orbitVertexCount >= 400)
         assertTrue(geom.linkEdgeCount >= 1800)
 
-        assertEquals(6, NeuralTtsUtils.EDGE_FEMALE_VOICES.size)
-        assertTrue(NeuralTtsUtils.edgeVoicesFor(AgentId.JARVIS).any { it.first.contains("PrabhatNeural") })
+        assertEquals(5, MithiVoiceCatalog.FEMALE_VOICES.size)
+        assertEquals(5, MithiVoiceCatalog.MALE_VOICES.size)
+        assertTrue(MithiVoiceCatalog.voicesFor(AgentId.JARVIS).any { it.id == "satvik" })
     }
 
     @Test
@@ -251,14 +249,14 @@ class AgentIdentityPolicyTests {
         assertFalse(jarvisProfile.permissions.phoneControlEnabled)
         assertFalse(jarvisProfile.permissions.memoryEnabled)
         assertFalse(jarvisProfile.permissions.notificationsAndEmailEnabled)
-        assertTrue(jarvisProfile.edgeVoice.contains("PrabhatNeural"))
+        assertEquals("satvik", jarvisProfile.mithiVoiceId)
 
         val reetProfile = AgentConfigPolicy.profileFor(legacy, AgentId.REET)
         assertEquals(legacy.responseStyle, reetProfile.responseStyle)
-        assertEquals(legacy.edgeVoice, reetProfile.edgeVoice)
+        assertEquals("charvi", reetProfile.mithiVoiceId)
         assertEquals(
-            AgentConfigPolicy.DEFAULT_REET_EDGE_VOICE,
-            AgentConfigPolicy.profileFor(legacy.copy(edgeVoice = ""), AgentId.REET).edgeVoice,
+            AgentConfigPolicy.DEFAULT_REET_MITHI_VOICE,
+            AgentConfigPolicy.profileFor(legacy.copy(mithiVoiceId = ""), AgentId.REET).mithiVoiceId,
         )
         assertFalse(reetProfile.permissions.notificationsAndEmailEnabled)
 

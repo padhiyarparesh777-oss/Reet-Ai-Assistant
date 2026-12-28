@@ -407,7 +407,7 @@ class OverlayVoicePolicyTests {
         val gate = SpeechRequestGate()
         val first = gate.begin()
         assertTrue(gate.isCurrent(first))
-        // stopSpeaking() while elevenLabs key/synthesis is still pending.
+        // stopSpeaking() while Mithi synthesis is still pending.
         gate.cancel()
         assertFalse(gate.isCurrent(first))
         val second = gate.begin()

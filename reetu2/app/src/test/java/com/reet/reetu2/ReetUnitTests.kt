@@ -23,7 +23,6 @@ import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.Project
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
-import com.reet.reetu2.core.TtsProviderType
 import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.ProviderRepository
 import com.reet.reetu2.ui.hud.CoreParticleGeometry
@@ -34,7 +33,8 @@ import com.reet.reetu2.ui.hud.OrbState
 import com.reet.reetu2.ui.hud.ParticleCoreGeometryFactory
 import com.reet.reetu2.util.FileIngest
 import com.reet.reetu2.util.TimeUtils
-import com.reet.reetu2.voice.NeuralTtsUtils
+import com.reet.reetu2.voice.MithiTextProcessor
+import com.reet.reetu2.voice.MithiVoiceCatalog
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -409,119 +409,16 @@ class ReetUnitTests {
     }
 
     @Test
-    fun neuralTtsUtilsCleansTextAndParsesGradioAudioUrl() {
-        val cleaned = NeuralTtsUtils.prepareSpeechText(
+    fun mithiSpeechTextPreparationAndCatalogDefaultsAreValid() {
+        val cleaned = MithiTextProcessor.prepareSpeechText(
             "Theek hai **User**, [link](https://example.com)!\n\n**Phone Actions**\n- ✓ `open_app`: Opened\n\n_Saved to memory: X_",
         )
         assertEquals("Theek hai User, link!", cleaned)
-
-        val sse = """event: complete
-data: [{"url": "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=/tmp/test.mp3", "size": null}]"""
-        assertEquals(
-            "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/file=/tmp/test.mp3",
-            NeuralTtsUtils.extractGradioFileUrl(sse),
-        )
-        assertEquals(20, NeuralTtsUtils.ratePercentFromSpeed(1.2f))
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("SwaraNeural") })
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-US-AriaNeural") && it.second.contains("Female") })
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-US-JennyNeural") && it.second.contains("Professional") })
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.any { it.first.contains("en-GB-HollieNeural") })
-        assertTrue(NeuralTtsUtils.ELEVENLABS_FEMALE_VOICES.any { it.first == "cjdvj1xfq4kI74qe4wz1" })
-    }
-
-    @Test
-    fun ttsProviderMigrationRemovesDeviceTtsAndKeepsFreeFemaleDefaults() {
-        assertFalse("Android Device TTS must be removed", TtsProviderType.entries.any { it.name == "DEVICE" })
-        assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored("DEVICE"))
-        assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored(null))
-        assertEquals(TtsProviderType.EDGE_FREE, TtsProviderType.fromStored("garbage"))
-        assertEquals(TtsProviderType.ELEVENLABS, TtsProviderType.fromStored("ELEVENLABS"))
-        assertEquals(TtsProviderType.FISH_AUDIO, TtsProviderType.fromStored("FISH_AUDIO"))
-        assertEquals(TtsProviderType.EDGE_FREE, AppSettings().ttsProvider)
-        assertEquals("hi-IN-SwaraNeural - hi-IN (Female)", AppSettings().edgeVoice)
+        assertEquals("charvi", AppSettings().mithiVoiceId)
         assertEquals(1.0f, AppSettings().voicePitch, 0.001f)
-        assertEquals("933563129e564b19a115bedd57b7406a", AppSettings().fishAudioReferenceId)
-        assertEquals("s3-pro-free", AppSettings().fishAudioModel)
-
-        assertEquals(6, NeuralTtsUtils.EDGE_FEMALE_VOICES.size)
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.first.contains("(Female)") })
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.all { it.second.contains("Female") && it.second.contains("Free") })
-        assertTrue(NeuralTtsUtils.EDGE_FEMALE_VOICES.first().second.contains("Professional"))
-        assertTrue(NeuralTtsUtils.elevenLabsVoiceLabel("").contains("Nehal"))
-        assertEquals("Swara", NeuralTtsUtils.edgeVoiceLabel("").substringBefore(" ·"))
-        assertEquals(
-            "custom-voice-id",
-            NeuralTtsUtils.elevenLabsVoiceLabel("custom-voice-id"),
-        )
-    }
-
-    @Test
-    fun fishAudioRequestAndFallbackHelpersAreHonest() {
-        assertEquals("https://api.fish.audio/v1/tts", NeuralTtsUtils.FISH_AUDIO_ENDPOINT)
-        assertEquals("s3-pro-free", NeuralTtsUtils.fishAudioModelOrDefault("  "))
-        assertEquals("custom-model", NeuralTtsUtils.fishAudioModelOrDefault(" custom-model "))
-        assertEquals("933563129e564b19a115bedd57b7406a", NeuralTtsUtils.fishAudioReferenceOrDefault(""))
-        assertEquals("ref-123", NeuralTtsUtils.fishAudioReferenceOrDefault(" ref-123 "))
-
-        assertEquals(
-            "{\"text\":\"Namaste \\\"Reetu\\\"\\nline\",\"reference_id\":\"ref-123\",\"format\":\"mp3\"}",
-            NeuralTtsUtils.fishAudioPayload("Namaste \"Reetu\"\nline", "ref-123"),
-        )
-        assertTrue(
-            NeuralTtsUtils.fishAudioPayload("hi", "").contains("\"reference_id\":\"933563129e564b19a115bedd57b7406a\""),
-        )
-
-        val headers = NeuralTtsUtils.fishAudioHeaders(" fish_key_test ", "")
-        assertEquals("Bearer fish_key_test", headers["Authorization"])
-        assertEquals("application/json", headers["Content-Type"])
-        assertEquals("audio/mpeg", headers["Accept"])
-        assertEquals("s3-pro-free", headers["model"])
-        assertEquals("fish-s2", NeuralTtsUtils.fishAudioHeaders("k", "fish-s2")["model"])
-
-        assertTrue(NeuralTtsUtils.looksLikeMp3("audio/mpeg", "ID3audio".toByteArray()))
-        assertTrue(NeuralTtsUtils.looksLikeMp3(null, byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte())))
-        assertFalse(NeuralTtsUtils.looksLikeMp3("application/json", "{\"message\":\"bad\"}".toByteArray()))
-        assertFalse(NeuralTtsUtils.looksLikeMp3(null, ByteArray(0)))
-
-        assertEquals(
-            emptyList<TtsProviderType>(),
-            NeuralTtsUtils.fallbackProviders(TtsProviderType.ELEVENLABS, hasElevenLabsKey = true),
-        )
-        assertEquals(
-            listOf(TtsProviderType.ELEVENLABS),
-            NeuralTtsUtils.fallbackProviders(TtsProviderType.EDGE_FREE, hasElevenLabsKey = true),
-        )
-        assertEquals(
-            emptyList<TtsProviderType>(),
-            NeuralTtsUtils.fallbackProviders(TtsProviderType.EDGE_FREE, hasElevenLabsKey = false),
-        )
-        assertEquals(
-            listOf(TtsProviderType.EDGE_FREE, TtsProviderType.ELEVENLABS),
-            NeuralTtsUtils.fallbackProviders(TtsProviderType.FISH_AUDIO, hasElevenLabsKey = true),
-        )
-        assertEquals(
-            listOf(TtsProviderType.EDGE_FREE),
-            NeuralTtsUtils.fallbackProviders(TtsProviderType.FISH_AUDIO, hasElevenLabsKey = false),
-        )
-
-        assertEquals(
-            "Add your Fish Audio API key in Settings → Voice, or switch to Free Pro Female Voice.",
-            NeuralTtsUtils.friendlyTtsError(
-                IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Pro Female Voice."),
-            ),
-        )
-        assertTrue(
-            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Fish Audio returned HTTP 503."))
-                .contains("Fish Audio"),
-        )
-        assertTrue(
-            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Fish Audio returned HTTP 503. | Free Pro Female Voice HTTP 502"))
-                .contains("Voice audio nahi mila"),
-        )
-        assertTrue(
-            NeuralTtsUtils.friendlyTtsError(IllegalStateException("Free Girl Voice returned no audio URL."))
-                .contains("Free Pro Female Voice"),
-        )
+        assertEquals(5, MithiVoiceCatalog.FEMALE_VOICES.size)
+        assertEquals(5, MithiVoiceCatalog.MALE_VOICES.size)
+        assertEquals(11, MithiVoiceCatalog.SUPPORTED_LANGUAGES.size)
     }
 
     @Test

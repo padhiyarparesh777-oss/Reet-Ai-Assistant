@@ -2,156 +2,410 @@ package com.reet.reetu2.voice
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.audiofx.Visualizer
+import android.media.AudioFormat
+import android.media.AudioTrack
+import com.reet.reetu2.agent.AgentConfigPolicy
+import com.reet.reetu2.audio.CoreAudioAnalysis
 import com.reet.reetu2.audio.OrbAudioBus
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
-import com.reet.reetu2.core.TtsProviderType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.io.File
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.ArrayDeque
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
- * Low-latency online neural voice playback for REET AI & JARVIS AI:
- * - Free Neural Voice (Direct Edge WS primary ~0.35-1.2s + HF Space fallback, zero key)
- * - ElevenLabs Multilingual v2 / Fish Audio when user supplies a key
+ * Process-wide singleton keeping Mithi v1 Edge models, native eSpeak-NG phonemizer,
+ * and Chaquopy front-end warm across screens, agents, and services so subsequent speech
+ * requests never incur cold model reload latency.
+ */
+object MithiVoiceRuntime {
+
+    data class LoadedRuntime(
+        val paths: MithiAssetManager.MithiRuntimePaths,
+        val frontend: MithiFrontend,
+        val engine: MithiOnnxEngine,
+    )
+
+    private val loadLock = Mutex()
+
+    @Volatile
+    private var cachedRuntime: LoadedRuntime? = null
+
+    suspend fun getOrLoad(context: Context, warmEnglish: Boolean = false): LoadedRuntime {
+        cachedRuntime?.let { existing ->
+            if (warmEnglish) {
+                withContext(Dispatchers.IO) {
+                    runCatching { existing.frontend.warmUp(englishToo = true) }
+                }
+            }
+            return existing
+        }
+        return loadLock.withLock {
+            cachedRuntime?.let { existing ->
+                if (warmEnglish) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { existing.frontend.warmUp(englishToo = true) }
+                    }
+                }
+                return@withLock existing
+            }
+            withContext(Dispatchers.IO) {
+                val appContext = context.applicationContext
+                val paths = MithiAssetManager.ensureExtracted(appContext)
+                val frontend = ChaquopyMithiFrontend(appContext, paths)
+                frontend.warmUp(englishToo = warmEnglish)
+                val engine = MithiOnnxEngine.load(paths.rootDir)
+                LoadedRuntime(paths, frontend, engine).also { cachedRuntime = it }
+            }
+        }
+    }
+}
+
+/**
+ * Centralized exclusive voice synthesis service:
+ * AI Response -> Text Processing -> Mithi v1 Edge (Frontend + ONNX) -> AudioTrack (24 kHz Mono) + OrbAudioBus.
  *
- * Android's built-in TextToSpeech engine (`android.speech.tts.TextToSpeech`) is NEVER used.
- * Supports pipelined sentence prefetching via [enqueueNext] so sentence N+1 synthesizes
- * concurrently while sentence N plays cleanly without mid-reply silence gaps.
+ * Enforces strict per-agent gender isolation: REET AI always uses a female Mithi voice
+ * and JARVIS AI always uses a male Mithi voice.
  */
 class TtsPlayer(context: Context) {
 
+    var onSpeakingChanged: ((Boolean) -> Unit)? = null
+    var onError: ((String) -> Unit)? = null
+
+    data class VoiceMetrics(
+        val voiceId: String,
+        val gender: MithiVoiceCatalog.VoiceGender,
+        val lang: String,
+        val firstAudioMs: Long,
+        val totalSynthesisMs: Long,
+        val audioDurationMs: Long,
+    )
+
+    @Volatile
+    var lastMetrics: VoiceMetrics? = null
+        private set
+
+    private data class QueuedSpeech(
+        val agentId: AgentId,
+        val voice: MithiVoiceCatalog.MithiVoiceSpec,
+        val lang: String,
+        val speed: Float,
+        val pitchShiftSemitones: Float,
+        val text: String,
+        val piecesDeferred: CompletableDeferred<List<MithiPiece>>,
+    )
+
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queueLock = Any()
+    private val pendingQueue = ArrayDeque<QueuedSpeech>()
+    private var drainJob: Job? = null
+    private var synthesisToken = 0L
+
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
 
     @Volatile
     private var released = false
 
     @Volatile
-    private var playbackToken = 0
+    private var activePlaybackAgent: AgentId? = null
 
-    @Volatile
-    private var synthesisToken = 0
-    private var playbackDriverJob: Job? = null
-    private val pendingQueue = ArrayDeque<Deferred<SynthesizedSpeech>>()
-    private var queueDrainActive = false
-    private var mediaPlayer: MediaPlayer? = null
-    private var visualizer: Visualizer? = null
-    private var currentAudioFile: File? = null
-
-    var onSpeakingChanged: ((Boolean) -> Unit)? = null
-    var onError: ((String) -> Unit)? = null
-
-    /** Pre-warms the Edge Neural WebSocket connection in the background while mic listens. */
-    fun warmUp() {
-        if (!released) {
-            EdgeDirectTtsClient.warmUpAsync()
+    fun warmUp(includeEnglish: Boolean = false) {
+        if (released) return
+        scope.launch {
+            runCatching { MithiVoiceRuntime.getOrLoad(appContext, warmEnglish = includeEnglish) }
         }
     }
 
-    /** Returns true when background synthesis actually started for [text] (interrupts prior playback). */
-    fun speak(
-        text: String,
-        settings: AppSettings,
-        elevenLabsKey: String = "",
-        fishAudioKey: String = "",
-    ): Boolean {
+    /** Starts speaking a new utterance immediately, interrupting any active playback cleanly. */
+    fun speak(text: String, settings: AppSettings): Boolean {
         if (released) return false
-        if (!settings.voiceEnabled) {
+        val eff = AgentConfigPolicy.effectiveSettings(settings)
+        if (!eff.voiceEnabled) {
             pauseOrStop()
             return false
         }
-        val clean = NeuralTtsUtils.prepareSpeechText(text)
+        val clean = MithiTextProcessor.prepareSpeechText(text)
         if (clean.isBlank()) return false
+
         stopPlaybackOnly()
         onSpeakingChanged?.invoke(false)
 
-        val token = ++synthesisToken
-        val deferred = startChunkSynthesis(clean, settings, elevenLabsKey, fishAudioKey)
-        pendingQueue.addLast(deferred)
+        val request = buildQueuedSpeech(clean, eff)
+        val token: Long
+        synchronized(queueLock) {
+            token = ++synthesisToken
+            activePlaybackAgent = request.agentId
+            pendingQueue.clear()
+            pendingQueue.addLast(request)
+        }
         startQueueDrainIfIdle(token)
         return true
     }
 
-    /**
-     * Appends a follow-up sentence to the currently speaking/synthesizing turn and prefetches its
-     * audio immediately so it plays seamlessly right after the active chunk finishes.
-     */
-    fun enqueueNext(
-        text: String,
-        settings: AppSettings,
-        elevenLabsKey: String = "",
-        fishAudioKey: String = "",
-    ): Boolean {
-        if (released || !settings.voiceEnabled) return false
-        val clean = NeuralTtsUtils.prepareSpeechText(text)
+    /** Enqueues follow-up sentences onto the active speaking turn without interrupting first chunk. */
+    fun enqueueNext(text: String, settings: AppSettings): Boolean {
+        if (released) return false
+        val eff = AgentConfigPolicy.effectiveSettings(settings)
+        if (!eff.voiceEnabled) return false
+        val clean = MithiTextProcessor.prepareSpeechText(text)
         if (clean.isBlank()) return false
-        val token = synthesisToken
-        if (token == 0 || (!queueDrainActive && mediaPlayer == null)) {
-            return speak(text, settings, elevenLabsKey, fishAudioKey)
+
+        val agent = AgentConfigPolicy.activeAgent(eff)
+        val shouldReplacePlayback: Boolean
+        synchronized(queueLock) {
+            val playingAgent = activePlaybackAgent
+            shouldReplacePlayback = (drainJob?.isActive != true && pendingQueue.isEmpty()) ||
+                (playingAgent != null && playingAgent != agent)
+            if (!shouldReplacePlayback) {
+                pendingQueue.addLast(buildQueuedSpeech(clean, eff))
+                return true
+            }
         }
-        if (pendingQueue.size >= 4) return false
-        pendingQueue.addLast(startChunkSynthesis(clean, settings, elevenLabsKey, fishAudioKey))
-        return true
+        return speak(clean, eff)
     }
 
-    private fun startChunkSynthesis(
-        clean: String,
-        settings: AppSettings,
-        elevenLabsKey: String,
-        fishAudioKey: String,
-    ): Deferred<SynthesizedSpeech> = scope.async(Dispatchers.IO) {
-        synthesizeWithFallback(clean, settings, elevenLabsKey, fishAudioKey)
+    private fun buildQueuedSpeech(clean: String, eff: AppSettings): QueuedSpeech {
+        val agent = AgentConfigPolicy.activeAgent(eff)
+        val enforcedVoice = MithiVoiceCatalog.enforceVoiceForAgent(agent, eff.mithiVoiceId)
+        val lang = MithiVoiceCatalog.resolveLanguageCode(eff.speechLanguage, clean)
+        val speed = eff.voiceSpeed.coerceIn(0.6f, 1.6f)
+        val pitchShift = MithiVoiceCatalog.pitchShiftSemitones(eff.voicePitch)
+        val deferred = CompletableDeferred<List<MithiPiece>>()
+
+        scope.launch {
+            try {
+                val needsEnglish = lang == "en" || clean.any { it in 'A'..'Z' || it in 'a'..'z' }
+                val runtime = MithiVoiceRuntime.getOrLoad(appContext, warmEnglish = needsEnglish)
+                val pieces = runtime.frontend.processPieces(
+                    clean,
+                    lang,
+                    runtime.engine.meta.maxPhonemesPerPiece,
+                )
+                deferred.complete(pieces)
+            } catch (t: Throwable) {
+                deferred.completeExceptionally(t)
+            }
+        }
+
+        return QueuedSpeech(
+            agentId = agent,
+            voice = enforcedVoice,
+            lang = lang,
+            speed = speed,
+            pitchShiftSemitones = pitchShift,
+            text = clean,
+            piecesDeferred = deferred,
+        )
     }
 
-    private fun startQueueDrainIfIdle(token: Int) {
-        if (queueDrainActive || token != synthesisToken) return
-        queueDrainActive = true
-        playbackDriverJob = scope.launch {
-            val nextItem = pendingQueue.removeFirstOrNull()
-            if (nextItem == null) {
-                queueDrainActive = false
-                if (token == synthesisToken && mediaPlayer == null) {
-                    onSpeakingChanged?.invoke(false)
+    private fun startQueueDrainIfIdle(expectedToken: Long) {
+        synchronized(queueLock) {
+            if (drainJob?.isActive == true) return
+            drainJob = scope.launch {
+                drainQueueLoop(expectedToken)
+            }
+        }
+    }
+
+    private suspend fun drainQueueLoop(expectedToken: Long) {
+        var track: AudioTrack? = null
+        val sampleRate = MithiVoiceCatalog.SAMPLE_RATE
+        val silenceGap = ShortArray((sampleRate * 0.14f).toInt())
+        var totalSamplesWritten = 0L
+
+        try {
+            val runtime = MithiVoiceRuntime.getOrLoad(appContext)
+            var isFirstPieceOverall = true
+
+            while (true) {
+                val item: QueuedSpeech? = synchronized(queueLock) {
+                    if (released || synthesisToken != expectedToken) null
+                    else if (pendingQueue.isEmpty()) null
+                    else pendingQueue.removeFirst()
                 }
-                return@launch
-            }
-            val result = runCatching { nextItem.await() }
-            if (token != synthesisToken || released) {
-                result.getOrNull()?.let { runCatching { it.file.delete() } }
-                return@launch
-            }
-            result.fold(
-                onSuccess = { speech ->
-                    if (token != synthesisToken || released) {
-                        runCatching { speech.file.delete() }
-                        return@fold
+                if (item == null) break
+
+                // Guard against personality mismatch mid-queue.
+                val safeVoice = MithiVoiceCatalog.enforceVoiceForAgent(item.agentId, item.voice.id)
+                val pieces = item.piecesDeferred.await()
+                if (released || synthesisToken != expectedToken) break
+                if (pieces.isEmpty()) continue
+
+                if (track == null) {
+                    track = createStreamingTrack(sampleRate)
+                    activeAudioTrack = track
+                }
+
+                for (pIndex in pieces.indices) {
+                    if (released || synthesisToken != expectedToken) break
+                    val piece = pieces[pIndex]
+                    if (!isFirstPieceOverall || pIndex > 0) {
+                        totalSamplesWritten += writeGapSilence(track, silenceGap, expectedToken)
                     }
-                    playMp3File(
-                        file = speech.file,
-                        speed = if (speech.provider == TtsProviderType.EDGE_FREE) 1.0f else speech.voiceSpeed,
-                        pitch = if (speech.nativeProsodyApplied) 1.0f else speech.voicePitch,
-                        sessionToken = token,
+                    isFirstPieceOverall = false
+
+                    var pieceStartedPlaying = false
+                    val metrics = runtime.engine.synthesizePieceStreaming(
+                        piece = piece,
+                        lang = item.lang,
+                        voiceId = safeVoice.id,
+                        speed = item.speed,
+                        pitchShiftSemitones = item.pitchShiftSemitones,
+                        shouldStop = { released || synthesisToken != expectedToken },
+                        onPcmChunk = { floatChunk ->
+                            if (released || synthesisToken != expectedToken) return@synthesizePieceStreaming
+                            if (!pieceStartedPlaying) {
+                                pieceStartedPlaying = true
+                                withContextOrCallbackSpeaking(true)
+                            }
+                            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                runCatching { track.play() }
+                            }
+                            totalSamplesWritten += streamFloatFramesToTrack(track, floatChunk, sampleRate, expectedToken)
+                        },
                     )
-                },
-                onFailure = { error ->
-                    queueDrainActive = false
-                    clearPendingQueue(error = true)
-                    if (token != synthesisToken || error is CancellationException) return@fold
-                    OrbAudioBus.clearSpeaking()
-                    onSpeakingChanged?.invoke(false)
-                    onError?.invoke(NeuralTtsUtils.friendlyTtsError(error))
-                },
-            )
+                    lastMetrics = VoiceMetrics(
+                        voiceId = safeVoice.id,
+                        gender = safeVoice.gender,
+                        lang = item.lang,
+                        firstAudioMs = metrics.firstAudioMs,
+                        totalSynthesisMs = metrics.totalSynthesisMs,
+                        audioDurationMs = metrics.audioDurationMs,
+                    )
+                }
+            }
+
+            // Wait cleanly for buffered PCM tail to finish playing out of AudioFlinger
+            // unless interrupted by pauseOrStop() / new speak().
+            val playingTrack = track
+            if (playingTrack != null && totalSamplesWritten > 0L && !released && synthesisToken == expectedToken) {
+                waitForTrackDrain(playingTrack, totalSamplesWritten, sampleRate, expectedToken)
+            }
+        } catch (_: CancellationException) {
+            // Interrupted cleanly by user / barge-in / agent switch.
+        } catch (t: Throwable) {
+            if (!released && synthesisToken == expectedToken) {
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: "Mithi v1 Edge synthesis error"
+                withContextMain { onError?.invoke("Mithi voice error: $msg") }
+            }
+        } finally {
+            activePlaybackAgent = null
+            OrbAudioBus.clearSpeaking()
+            releaseTrackQuietly(track)
+            if (activeAudioTrack === track) {
+                activeAudioTrack = null
+            }
+            withContextMain { onSpeakingChanged?.invoke(false) }
         }
+    }
+
+    private fun writeGapSilence(track: AudioTrack, gap: ShortArray, expectedToken: Long): Int {
+        if (released || synthesisToken != expectedToken || gap.isEmpty()) return 0
+        OrbAudioBus.clearSpeaking()
+        var offset = 0
+        while (offset < gap.size && !released && synthesisToken == expectedToken) {
+            val step = min(960, gap.size - offset)
+            val written = track.write(gap, offset, step)
+            if (written <= 0) break
+            offset += written
+        }
+        return offset
+    }
+
+    private fun streamFloatFramesToTrack(
+        track: AudioTrack,
+        samples: FloatArray,
+        sampleRate: Int,
+        expectedToken: Long,
+    ): Int {
+        val frameSize = 960 // 40 ms @ 24 kHz for fluid UI visualizer updates
+        val pcm16 = ShortArray(frameSize)
+        var offset = 0
+        while (offset < samples.size && !released && synthesisToken == expectedToken) {
+            val n = min(frameSize, samples.size - offset)
+            for (i in 0 until n) {
+                val clamped = samples[offset + i].coerceIn(-1f, 1f)
+                pcm16[i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+            }
+            val bands = CoreAudioAnalysis.bandsFromPcmFloat(samples, offset, n, sampleRate)
+            OrbAudioBus.publishSpeakingBands(bands)
+
+            var writtenTotal = 0
+            while (writtenTotal < n && !released && synthesisToken == expectedToken) {
+                val w = track.write(pcm16, writtenTotal, n - writtenTotal)
+                if (w <= 0) break
+                writtenTotal += w
+            }
+            offset += n
+        }
+        return offset
+    }
+
+    private suspend fun waitForTrackDrain(
+        track: AudioTrack,
+        totalSamplesWritten: Long,
+        sampleRate: Int,
+        expectedToken: Long,
+    ) {
+        val startNs = System.nanoTime()
+        val maxWaitMs = ((totalSamplesWritten * 1000L) / sampleRate).coerceIn(250L, 60_000L) + 450L
+        while (!released && synthesisToken == expectedToken) {
+            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }.getOrDefault(totalSamplesWritten)
+            if (head >= totalSamplesWritten) break
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            if (elapsedMs >= maxWaitMs) break
+            kotlinx.coroutines.delay(25L)
+        }
+    }
+
+    private fun createStreamingTrack(sampleRate: Int): AudioTrack {
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(sampleRate / 4 * 2) // at least 250 ms buffer for glitch-free streaming
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val format = AudioFormat.Builder()
+            .setSampleRate(sampleRate)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .build()
+        return AudioTrack(
+            attrs,
+            format,
+            minBuf,
+            AudioTrack.MODE_STREAM,
+            android.media.AudioManager.AUDIO_SESSION_ID_GENERATE,
+        ).apply {
+            runCatching { play() }
+        }
+    }
+
+    private fun withContextOrCallbackSpeaking(speaking: Boolean) {
+        scope.launch(Dispatchers.Main) {
+            if (!released) onSpeakingChanged?.invoke(speaking)
+        }
+    }
+
+    private suspend fun withContextMain(block: () -> Unit) {
+        withContext(Dispatchers.Main) { block() }
     }
 
     fun pauseOrStop() {
@@ -163,232 +417,28 @@ class TtsPlayer(context: Context) {
         released = true
         stopPlaybackOnly()
         scope.cancel()
-    }
-
-    private data class SynthesizedSpeech(
-        val file: File,
-        val provider: TtsProviderType,
-        val nativeProsodyApplied: Boolean,
-        val voiceSpeed: Float,
-        val voicePitch: Float,
-    )
-
-    private suspend fun synthesizeWithFallback(
-        text: String,
-        settings: AppSettings,
-        elevenLabsKey: String,
-        fishAudioKey: String,
-    ): SynthesizedSpeech {
-        val primary = settings.ttsProvider
-        if (primary == TtsProviderType.FISH_AUDIO && fishAudioKey.isBlank()) {
-            throw IllegalStateException("Add your Fish Audio API key in Settings → Voice, or switch to Free Pro Female Voice.")
-        }
-        val providers = listOf(primary) + NeuralTtsUtils.fallbackProviders(
-            primary = primary,
-            hasElevenLabsKey = elevenLabsKey.isNotBlank(),
-        )
-        var combinedErrors = ""
-        var lastError: Exception? = null
-        for (provider in providers) {
-            try {
-                val res = NeuralTtsClient.synthesizeToMp3Result(
-                    cacheDir = appContext.cacheDir,
-                    text = text,
-                    settings = settings.copy(ttsProvider = provider),
-                    elevenLabsKey = elevenLabsKey,
-                    fishAudioKey = fishAudioKey,
-                )
-                return SynthesizedSpeech(
-                    file = res.file,
-                    provider = provider,
-                    nativeProsodyApplied = res.nativeProsodyApplied,
-                    voiceSpeed = settings.voiceSpeed,
-                    voicePitch = settings.voicePitch,
-                )
-            } catch (c: CancellationException) {
-                throw c
-            } catch (error: Exception) {
-                lastError = error
-                val message = error.message.orEmpty().trim()
-                combinedErrors = if (combinedErrors.isBlank()) message else "$combinedErrors | $message"
-            }
-        }
-        throw IllegalStateException(combinedErrors.ifBlank { "Voice synthesis failed." }, lastError)
-    }
-
-    private fun clearPendingQueue(error: Boolean = false) {
-        val items = pendingQueue.toList()
-        pendingQueue.clear()
-        items.forEach { d ->
-            d.invokeOnCompletion { throwable ->
-                if (throwable == null) {
-                    runCatching { d.getCompleted().file.delete() }
-                }
-            }
-            if (!error || !d.isCompleted) d.cancel()
-        }
+        onSpeakingChanged = null
+        onError = null
     }
 
     private fun stopPlaybackOnly() {
-        synthesisToken++
-        playbackToken++
-        queueDrainActive = false
-        playbackDriverJob?.cancel()
-        playbackDriverJob = null
-        clearPendingQueue()
-        releaseMediaPlayer()
-    }
-
-    private fun releaseMediaPlayer() {
-        releaseVisualizer()
-        runCatching { mediaPlayer?.stop() }
-        runCatching { mediaPlayer?.release() }
-        mediaPlayer = null
-        runCatching { currentAudioFile?.delete() }
-        currentAudioFile = null
+        synchronized(queueLock) {
+            synthesisToken++
+            activePlaybackAgent = null
+            pendingQueue.clear()
+            drainJob?.cancel()
+            drainJob = null
+        }
         OrbAudioBus.clearSpeaking()
+        releaseTrackQuietly(activeAudioTrack)
+        activeAudioTrack = null
     }
 
-    private fun releaseVisualizer() {
-        val current = visualizer
-        visualizer = null
-        runCatching { current?.setEnabled(false) }
-        runCatching { current?.release() }
-    }
-
-    private fun startVisualizer(player: MediaPlayer, token: Int) {
-        releaseVisualizer()
-        val sessionId = runCatching { player.audioSessionId }.getOrDefault(0)
-        if (sessionId == 0) {
-            OrbAudioBus.clearSpeaking()
-            return
-        }
-        val created = runCatching {
-            val v = Visualizer(sessionId)
-            val range = Visualizer.getCaptureSizeRange()
-            val captureSize = if (range != null && range.isNotEmpty() && range[range.size - 1] > 0) {
-                range[range.size - 1]
-            } else {
-                1024
-            }
-            runCatching { v.setCaptureSize(captureSize) }
-            v.setDataCaptureListener(
-                object : Visualizer.OnDataCaptureListener {
-                    override fun onWaveFormDataCapture(
-                        visualizer: Visualizer?,
-                        waveform: ByteArray?,
-                        samplingRate: Int,
-                    ) {
-                        if (token != playbackToken || released) return
-                        OrbAudioBus.publishSpeakingWaveform(waveform)
-                    }
-
-                    override fun onFftDataCapture(
-                        visualizer: Visualizer?,
-                        fft: ByteArray?,
-                        samplingRate: Int,
-                    ) {
-                        if (token != playbackToken || released) return
-                        OrbAudioBus.publishSpeakingFft(fft, samplingRate)
-                    }
-                },
-                Visualizer.getMaxCaptureRate() / 2,
-                true,
-                true,
-            )
-            v.setEnabled(true)
-            v
-        }.getOrNull()
-        visualizer = created
-        if (created == null) {
-            OrbAudioBus.clearSpeaking()
-        }
-    }
-
-    private fun playMp3File(
-        file: File,
-        speed: Float,
-        pitch: Float,
-        sessionToken: Int,
-    ) {
-        if (released || sessionToken != synthesisToken) {
-            runCatching { file.delete() }
-            return
-        }
-        releaseMediaPlayer()
-        currentAudioFile = file
-        val token = ++playbackToken
-        runCatching {
-            val player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                        .build(),
-                )
-                setDataSource(file.absolutePath)
-                setOnPreparedListener { mp ->
-                    if (token != playbackToken || sessionToken != synthesisToken) return@setOnPreparedListener
-                    val needCustomParams = kotlin.math.abs(speed - 1.0f) > 0.02f ||
-                        kotlin.math.abs(pitch - 1.0f) > 0.02f
-                    if (needCustomParams) {
-                        runCatching {
-                            mp.playbackParams = mp.playbackParams
-                                .setSpeed(speed.coerceIn(0.6f, 1.6f))
-                                .setPitch(pitch.coerceIn(0.6f, 1.6f))
-                        }
-                    }
-                    val started = runCatching { mp.start() }.isSuccess
-                    if (!started) {
-                        if (token == playbackToken) {
-                            playbackToken++
-                            queueDrainActive = false
-                            releaseMediaPlayer()
-                            clearPendingQueue()
-                            onSpeakingChanged?.invoke(false)
-                            onError?.invoke("Voice audio play nahi hua. Dobara try karo.")
-                        }
-                        return@setOnPreparedListener
-                    }
-                    if (token == playbackToken) {
-                        startVisualizer(mp, token)
-                        onSpeakingChanged?.invoke(true)
-                    }
-                }
-                setOnCompletionListener {
-                    if (token != playbackToken || sessionToken != synthesisToken) return@setOnCompletionListener
-                    playbackToken++
-                    releaseMediaPlayer()
-                    queueDrainActive = false
-                    if (pendingQueue.isNotEmpty()) {
-                        startQueueDrainIfIdle(sessionToken)
-                    } else {
-                        onSpeakingChanged?.invoke(false)
-                    }
-                }
-                setOnErrorListener { _, _, _ ->
-                    if (token == playbackToken && sessionToken == synthesisToken) {
-                        playbackToken++
-                        queueDrainActive = false
-                        releaseMediaPlayer()
-                        clearPendingQueue()
-                        onSpeakingChanged?.invoke(false)
-                        onError?.invoke("Voice audio play nahi hua. Dobara try karo.")
-                    }
-                    true
-                }
-                prepareAsync()
-            }
-            mediaPlayer = player
-        }.onFailure { err ->
-            if (token == playbackToken && sessionToken == synthesisToken) {
-                playbackToken++
-                queueDrainActive = false
-                releaseMediaPlayer()
-                clearPendingQueue()
-                onSpeakingChanged?.invoke(false)
-                onError?.invoke("Voice audio play nahi hua: ${err.message ?: "error"}")
-            }
-        }
+    private fun releaseTrackQuietly(track: AudioTrack?) {
+        if (track == null) return
+        runCatching { track.pause() }
+        runCatching { track.flush() }
+        runCatching { track.stop() }
+        runCatching { track.release() }
     }
 }

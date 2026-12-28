@@ -25,11 +25,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Python 3.12 for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           log-accepted-android-sdk-licenses: false
-          packages: platform-tools platforms;android-36 build-tools;36.0.0
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 cmake;3.31.6 ndk;28.2.13676358
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -54,8 +59,6 @@ jobs:
           REET_KEY_PASS: ${{ secrets.REET_KEY_PASS }}
           REET_VERSION_NAME: 2.0.${{ github.run_number }}
           REET_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY }}
-          REET_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY }}
-          REET_PRESET_FISH_AUDIO_KEY: ${{ secrets.REET_PRESET_FISH_AUDIO_KEY }}
           REET_FREELLMAPI_BASE_URL: ${{ secrets.REET_FREELLMAPI_BASE_URL }}
           REET_FREELLMAPI_API_KEY: ${{ secrets.REET_FREELLMAPI_API_KEY }}
           REET_GOOGLE_WEB_CLIENT_ID: ${{ secrets.REET_GOOGLE_WEB_CLIENT_ID }}
@@ -79,11 +82,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAS_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY != '' }}
-          HAS_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY != '' }}
-          HAS_PRESET_FISH_AUDIO_KEY: ${{ secrets.REET_PRESET_FISH_AUDIO_KEY != '' }}
           HAS_HOSTED_FREELLMAPI_KEY: ${{ secrets.REET_FREELLMAPI_API_KEY != '' }}
         run: |
-          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_PRESET_ELEVENLABS_KEY" = "true" ] || [ "$HAS_PRESET_FISH_AUDIO_KEY" = "true" ] || [ "$HAS_HOSTED_FREELLMAPI_KEY" = "true" ]; then
+          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_HOSTED_FREELLMAPI_KEY" = "true" ]; then
             echo "Skipping public GitHub Release upload because private API key(s) are baked into the APK. Use the private Workflow Artifact (Reetu2-APK) instead."
             exit 0
           fi

@@ -182,8 +182,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun warmUpVoiceEngine() {
         val eff = AgentConfigPolicy.effectiveSettings(settings)
-        if (eff.voiceEnabled && eff.ttsProvider == com.reet.reetu2.core.TtsProviderType.EDGE_FREE) {
-            tts().warmUp()
+        if (eff.voiceEnabled) {
+            val needEn = eff.speechLanguage.startsWith("en", ignoreCase = true)
+            tts().warmUp(includeEnglish = needEn)
         }
     }
 
@@ -264,6 +265,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (agentChanged) {
+                    // Instantly halt previous personality's voice so REET/JARVIS never bleed across a switch.
+                    stopSpeaking()
+                    warmUpVoiceEngine()
                     if (!isRequestActive() && !_state.value.isStreaming) {
                         restoreAgentConversation(nextAgent, effective)
                     } else {
@@ -2288,15 +2292,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
         if (text.isBlank() || !ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
-        val (elevenKey, fishKey) = withContext(Dispatchers.IO) {
-            app.providerRepository.elevenLabsKey() to app.providerRepository.fishAudioKey()
-        }
-        if (!ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
         tts().enqueueNext(
             text = text,
             settings = current,
-            elevenLabsKey = elevenKey,
-            fishAudioKey = fishKey,
         )
     }
 
@@ -2314,9 +2312,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         try {
-            val (elevenKey, fishKey) = withContext(Dispatchers.IO) {
-                app.providerRepository.elevenLabsKey() to app.providerRepository.fishAudioKey()
-            }
             if (!speechGate.isCurrent(requestToken) || !ttsPlaybackAllowed) {
                 clearPendingIfCurrent()
                 return
@@ -2324,8 +2319,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val started = tts().speak(
                 text = text,
                 settings = current,
-                elevenLabsKey = elevenKey,
-                fishAudioKey = fishKey,
             )
             if (!started) clearPendingIfCurrent()
         } catch (t: Throwable) {

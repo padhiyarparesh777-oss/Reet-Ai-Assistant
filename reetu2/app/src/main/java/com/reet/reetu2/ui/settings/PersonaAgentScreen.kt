@@ -48,7 +48,7 @@ import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
-import com.reet.reetu2.voice.NeuralTtsUtils
+import com.reet.reetu2.voice.MithiVoiceCatalog
 import com.reet.reetu2.ui.components.SaveTick
 import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.SettingRow
@@ -293,12 +293,14 @@ fun PersonaAgentScreen(
                     }
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                         ReetuSelectionRow(
-                            label = "Edge voice",
-                            value = NeuralTtsUtils.edgeVoiceLabel(editedProfile.edgeVoice),
-                            options = NeuralTtsUtils.edgeVoicesFor(editingAgent),
+                            label = "Voice (Mithi v1 Edge)",
+                            value = MithiVoiceCatalog.voiceLabel(editingAgent, editedProfile.mithiVoiceId),
+                            options = MithiVoiceCatalog.voiceOptionsFor(editingAgent),
                             onSelect = { picked ->
                                 onUpdate {
-                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p -> p.copy(edgeVoice = picked) }
+                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
+                                        p.copy(mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(editingAgent, picked).id)
+                                    }
                                 }
                             },
                         )

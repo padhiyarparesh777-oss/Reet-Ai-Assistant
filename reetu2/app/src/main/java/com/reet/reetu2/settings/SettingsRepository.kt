@@ -17,8 +17,6 @@ import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
 import com.reet.reetu2.core.DashboardOrientation
-import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_MODEL
-import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_REFERENCE_ID
 import com.reet.reetu2.core.GirlfriendPersonality
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.ImageProviderType
@@ -29,7 +27,7 @@ import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.core.ThemeMode
 import com.reet.reetu2.core.TranscriptionProviderType
-import com.reet.reetu2.core.TtsProviderType
+import com.reet.reetu2.voice.MithiVoiceCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -77,10 +75,7 @@ class SettingsRepository(context: Context) {
             next.customInstructions != prev.customInstructions ||
                 next.responseStyle != prev.responseStyle ||
                 next.language != prev.language ||
-                next.ttsProvider != prev.ttsProvider ||
-                next.edgeVoice != prev.edgeVoice ||
-                next.elevenLabsVoiceId != prev.elevenLabsVoiceId ||
-                next.fishAudioReferenceId != prev.fishAudioReferenceId ||
+                next.mithiVoiceId != prev.mithiVoiceId ||
                 next.voiceSpeed != prev.voiceSpeed ||
                 next.voicePitch != prev.voicePitch ||
                 next.speechLanguage != prev.speechLanguage ||
@@ -100,10 +95,7 @@ class SettingsRepository(context: Context) {
                 customInstructions = next.customInstructions,
                 responseStyle = next.responseStyle,
                 language = next.language,
-                ttsProvider = next.ttsProvider,
-                edgeVoice = next.edgeVoice.ifBlank { profile.edgeVoice },
-                elevenLabsVoiceId = next.elevenLabsVoiceId,
-                fishAudioReferenceId = next.fishAudioReferenceId,
+                mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(agent, next.mithiVoiceId).id,
                 voiceSpeed = next.voiceSpeed,
                 voicePitch = next.voicePitch,
                 speechLanguage = next.speechLanguage,
@@ -273,12 +265,14 @@ class SettingsRepository(context: Context) {
         transcriptionProvider = this[Keys.TRANSCRIPTION_PROVIDER].toEnum(TranscriptionProviderType.NONE),
         transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
         transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
-        ttsProvider = TtsProviderType.fromStored(this[Keys.TTS_PROVIDER]),
-        edgeVoice = this[Keys.EDGE_VOICE] ?: "hi-IN-SwaraNeural - hi-IN (Female)",
-        elevenLabsVoiceId = this[Keys.ELEVENLABS_VOICE_ID] ?: "cjdvj1xfq4kI74qe4wz1",
-        elevenLabsModel = this[Keys.ELEVENLABS_MODEL] ?: "eleven_multilingual_v2",
-        fishAudioReferenceId = this[Keys.FISH_AUDIO_REFERENCE_ID] ?: FISH_AUDIO_DEFAULT_REFERENCE_ID,
-        fishAudioModel = this[Keys.FISH_AUDIO_MODEL] ?: FISH_AUDIO_DEFAULT_MODEL,
+        mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(
+            if (this[Keys.ACTIVE_AGENT] == AgentId.JARVIS.name || (this[Keys.JARVIS_MODE] == true && this[Keys.ACTIVE_AGENT] == null)) {
+                AgentId.JARVIS
+            } else {
+                AgentId.REET
+            },
+            this[Keys.MITHI_VOICE_ID],
+        ).id,
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
@@ -429,12 +423,7 @@ class SettingsRepository(context: Context) {
         this[Keys.TRANSCRIPTION_PROVIDER] = settings.transcriptionProvider.name
         this[Keys.TRANSCRIPTION_ENDPOINT] = settings.transcriptionEndpoint
         this[Keys.TRANSCRIPTION_MODEL] = settings.transcriptionModel
-        this[Keys.TTS_PROVIDER] = settings.ttsProvider.name
-        this[Keys.EDGE_VOICE] = settings.edgeVoice
-        this[Keys.ELEVENLABS_VOICE_ID] = settings.elevenLabsVoiceId
-        this[Keys.ELEVENLABS_MODEL] = settings.elevenLabsModel
-        this[Keys.FISH_AUDIO_REFERENCE_ID] = settings.fishAudioReferenceId
-        this[Keys.FISH_AUDIO_MODEL] = settings.fishAudioModel
+        this[Keys.MITHI_VOICE_ID] = settings.mithiVoiceId
         this[Keys.SPEAK_INLINE_VOICE] = settings.speakInlineVoiceReplies
         this[Keys.PROXY_ENABLED] = settings.proxyEnabled
         this[Keys.PROXY_URL] = settings.proxyUrl
@@ -552,12 +541,7 @@ class SettingsRepository(context: Context) {
         val TRANSCRIPTION_PROVIDER = stringPreferencesKey("transcription_provider")
         val TRANSCRIPTION_ENDPOINT = stringPreferencesKey("transcription_endpoint")
         val TRANSCRIPTION_MODEL = stringPreferencesKey("transcription_model")
-        val TTS_PROVIDER = stringPreferencesKey("tts_provider")
-        val EDGE_VOICE = stringPreferencesKey("edge_voice")
-        val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
-        val ELEVENLABS_MODEL = stringPreferencesKey("elevenlabs_model")
-        val FISH_AUDIO_REFERENCE_ID = stringPreferencesKey("fish_audio_reference_id")
-        val FISH_AUDIO_MODEL = stringPreferencesKey("fish_audio_model")
+        val MITHI_VOICE_ID = stringPreferencesKey("mithi_voice_id")
         val SPEAK_INLINE_VOICE = booleanPreferencesKey("speak_inline_voice")
         val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
         val PROXY_URL = stringPreferencesKey("proxy_url")

@@ -166,8 +166,8 @@ fun AboutScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
-                        title = "Free Pro Female Voice",
-                        subtitle = "Default free professional Hindi + English female voice (Swara default, plus Neerja/Aria/Jenny/Hollie) sends reply text to a third-party Hugging Face Space. Optional ElevenLabs or Fish Audio engines are online-only; no offline Android TTS fallback.",
+                        title = "Mithi v1 Edge Neural Voice",
+                        subtitle = "All voice synthesis runs locally on-device via Mithi v1 Edge (24 kHz mono) with native eSpeak-NG phonemization and ONNX Runtime — 11 languages (Hindi, Gujarati, English & 8 Indic languages), zero external TTS cloud calls.",
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
@@ -267,9 +267,8 @@ fun AboutScreen(
                                 "if you enable it, memories sync only to the Firebase project you configure. " +
                                 "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
                                 "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
-                                "requests go to that provider or proxy you configured. The default Free Pro Female voice also sends reply text to a " +
-                                "third-party Hugging Face Space; optional ElevenLabs or Fish Audio voices send reply text to those online services. " +
-                                "No offline Android TTS fallback is used. " +
+                                "requests go to that provider or proxy you configured. Voice synthesis runs 100% locally on-device via " +
+                                "Mithi v1 Edge (ONNX Runtime + native eSpeak-NG); your spoken replies are never sent to external TTS APIs. " +
                                 "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->
                             "Built with AndroidX / Jetpack Compose (Apache 2.0), Kotlin Coroutines (Apache 2.0), " +

@@ -70,16 +70,17 @@ object OrbAudioBus {
 
     fun publishSpeakingFft(fft: ByteArray?, sampleRate: Int) {
         val bands = CoreAudioAnalysis.bandsFromFft(fft, waveform = null, sampleRate = sampleRate)
+        publishSpeakingBands(bands)
+    }
+
+    /** Publishes directly analyzed PCM spectral bands while Mithi AudioTrack plays. */
+    fun publishSpeakingBands(bands: AudioBands) {
         synchronized(lock) {
             val now = SystemClock.elapsedRealtime()
             bass = bands.bass
             mid = bands.mid
             treble = bands.treble
-            amplitude = if (waveformAt != 0L && now - waveformAt <= 250L) {
-                amplitude
-            } else {
-                bands.amplitude
-            }
+            amplitude = bands.amplitude
             hasSpectrum = true
             source = Source.SPEAKING
             updatedAt = now

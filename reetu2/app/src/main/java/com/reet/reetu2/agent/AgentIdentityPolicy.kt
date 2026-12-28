@@ -8,11 +8,10 @@ import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AgentProfileConfig
 import com.reet.reetu2.core.AgentToolPermissions
 import com.reet.reetu2.core.AppSettings
-import com.reet.reetu2.core.FISH_AUDIO_DEFAULT_REFERENCE_ID
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
-import com.reet.reetu2.core.TtsProviderType
+import com.reet.reetu2.voice.MithiVoiceCatalog
 import org.json.JSONObject
 import java.util.Locale
 
@@ -22,10 +21,8 @@ import java.util.Locale
  */
 object AgentConfigPolicy {
 
-    const val DEFAULT_REET_EDGE_VOICE = "en-IN-NeerjaExpressiveNeural - en-IN (Female)"
-    const val DEFAULT_JARVIS_EDGE_VOICE = "en-IN-PrabhatNeural - en-IN (Male)"
-    const val DEFAULT_REET_ELEVEN_VOICE = "JNaMjd7t4u3EhgkVknn3"
-    const val DEFAULT_JARVIS_ELEVEN_VOICE = "cjdvj1xfq4kI74qe4wz1"
+    const val DEFAULT_REET_MITHI_VOICE = MithiVoiceCatalog.DEFAULT_REET_VOICE_ID
+    const val DEFAULT_JARVIS_MITHI_VOICE = MithiVoiceCatalog.DEFAULT_JARVIS_VOICE_ID
 
     private val NON_CONTROL_SAFE_TOOLS = setOf(
         "wait",
@@ -79,10 +76,7 @@ object AgentConfigPolicy {
         customInstructions = "",
         responseStyle = ResponseStyle.BALANCED,
         language = "auto",
-        ttsProvider = TtsProviderType.EDGE_FREE,
-        edgeVoice = DEFAULT_REET_EDGE_VOICE,
-        elevenLabsVoiceId = DEFAULT_REET_ELEVEN_VOICE,
-        fishAudioReferenceId = FISH_AUDIO_DEFAULT_REFERENCE_ID,
+        mithiVoiceId = DEFAULT_REET_MITHI_VOICE,
         voiceSpeed = 1.0f,
         voicePitch = 1.03f,
         speechLanguage = "en-IN",
@@ -105,10 +99,7 @@ object AgentConfigPolicy {
         customInstructions = "",
         responseStyle = ResponseStyle.CONCISE,
         language = "auto",
-        ttsProvider = TtsProviderType.EDGE_FREE,
-        edgeVoice = DEFAULT_JARVIS_EDGE_VOICE,
-        elevenLabsVoiceId = DEFAULT_JARVIS_ELEVEN_VOICE,
-        fishAudioReferenceId = FISH_AUDIO_DEFAULT_REFERENCE_ID,
+        mithiVoiceId = DEFAULT_JARVIS_MITHI_VOICE,
         voiceSpeed = 1.04f,
         voicePitch = 0.97f,
         speechLanguage = "en-IN",
@@ -149,10 +140,7 @@ object AgentConfigPolicy {
                     customInstructions = settings.customInstructions,
                     responseStyle = settings.responseStyle,
                     language = settings.language,
-                    ttsProvider = settings.ttsProvider,
-                    edgeVoice = settings.edgeVoice.ifBlank { DEFAULT_REET_EDGE_VOICE },
-                    elevenLabsVoiceId = settings.elevenLabsVoiceId.ifBlank { DEFAULT_REET_ELEVEN_VOICE },
-                    fishAudioReferenceId = settings.fishAudioReferenceId,
+                    mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.mithiVoiceId).id,
                     voiceSpeed = settings.voiceSpeed,
                     voicePitch = settings.voicePitch,
                     speechLanguage = settings.speechLanguage,
@@ -162,21 +150,24 @@ object AgentConfigPolicy {
                 )
             } else {
                 // Legacy migration keeps the user's existing flat permissions/model/instructions,
-                // but JARVIS keeps its own tactical mode, concise style, and male voice defaults.
+                // while JARVIS enforces its tactical mode, concise style, and male Mithi voice.
                 base.copy(
                     customInstructions = settings.customInstructions,
                     language = settings.language,
-                    ttsProvider = settings.ttsProvider,
+                    mithiVoiceId = DEFAULT_JARVIS_MITHI_VOICE,
                     modelKey = settings.activeModelKey,
                     fallbackModelKey = settings.fallbackModelKey,
                     permissions = flatPermissions,
                 )
             }
         }
-        return when (agentId) {
+        val stored = when (agentId) {
             AgentId.REET -> settings.reetProfile.copy(agentId = AgentId.REET)
             AgentId.JARVIS -> settings.jarvisProfile.copy(agentId = AgentId.JARVIS)
         }
+        return stored.copy(
+            mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(agentId, stored.mithiVoiceId).id,
+        )
     }
 
     /**
@@ -186,7 +177,8 @@ object AgentConfigPolicy {
     fun effectiveSettings(settings: AppSettings): AppSettings {
         val agent = activeAgent(settings)
         if (!settings.agentProfilesConfigured && agent == AgentId.REET) {
-            return settings
+            val safeVoice = MithiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.mithiVoiceId).id
+            return if (safeVoice == settings.mithiVoiceId) settings else settings.copy(mithiVoiceId = safeVoice)
         }
         val profile = profileFor(settings, agent)
         return settings.copy(
@@ -196,10 +188,7 @@ object AgentConfigPolicy {
             customInstructions = profile.customInstructions,
             responseStyle = profile.responseStyle,
             language = profile.language,
-            ttsProvider = profile.ttsProvider,
-            edgeVoice = profile.edgeVoice,
-            elevenLabsVoiceId = profile.elevenLabsVoiceId,
-            fishAudioReferenceId = profile.fishAudioReferenceId,
+            mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(agent, profile.mithiVoiceId).id,
             voiceSpeed = profile.voiceSpeed,
             voicePitch = profile.voicePitch,
             speechLanguage = profile.speechLanguage,
@@ -250,7 +239,10 @@ object AgentConfigPolicy {
                 jarvisProfile = profileFor(settings, AgentId.JARVIS),
             )
         }
-        val updatedProfile = transform(profileFor(initialized, target)).copy(agentId = target)
+        val updatedRaw = transform(profileFor(initialized, target)).copy(agentId = target)
+        val updatedProfile = updatedRaw.copy(
+            mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(target, updatedRaw.mithiVoiceId).id,
+        )
         val next = when (target) {
             AgentId.REET -> initialized.copy(reetProfile = updatedProfile)
             AgentId.JARVIS -> initialized.copy(jarvisProfile = updatedProfile)
@@ -374,10 +366,7 @@ object AgentConfigPolicy {
             .put("customInstructions", profile.customInstructions)
             .put("responseStyle", profile.responseStyle.name)
             .put("language", profile.language)
-            .put("ttsProvider", profile.ttsProvider.name)
-            .put("edgeVoice", profile.edgeVoice)
-            .put("elevenLabsVoiceId", profile.elevenLabsVoiceId)
-            .put("fishAudioReferenceId", profile.fishAudioReferenceId)
+            .put("mithiVoiceId", MithiVoiceCatalog.enforceVoiceForAgent(profile.agentId, profile.mithiVoiceId).id)
             .put("voiceSpeed", profile.voiceSpeed.toDouble())
             .put("voicePitch", profile.voicePitch.toDouble())
             .put("speechLanguage", profile.speechLanguage)
@@ -399,17 +388,17 @@ object AgentConfigPolicy {
             val obj = JSONObject(raw)
             val mode = runCatching { AgentMode.valueOf(obj.optString("mode")) }.getOrDefault(fallback.mode)
             val style = runCatching { ResponseStyle.valueOf(obj.optString("responseStyle")) }.getOrDefault(fallback.responseStyle)
-            val tts = TtsProviderType.fromStored(obj.optString("ttsProvider", fallback.ttsProvider.name))
+            val safeVoice = MithiVoiceCatalog.enforceVoiceForAgent(
+                fallback.agentId,
+                obj.optString("mithiVoiceId", fallback.mithiVoiceId),
+            ).id
             AgentProfileConfig(
                 agentId = fallback.agentId,
                 mode = mode,
                 customInstructions = obj.optString("customInstructions", fallback.customInstructions),
                 responseStyle = style,
                 language = obj.optString("language", fallback.language).ifBlank { "auto" },
-                ttsProvider = tts,
-                edgeVoice = obj.optString("edgeVoice", fallback.edgeVoice).ifBlank { fallback.edgeVoice },
-                elevenLabsVoiceId = obj.optString("elevenLabsVoiceId", fallback.elevenLabsVoiceId),
-                fishAudioReferenceId = obj.optString("fishAudioReferenceId", fallback.fishAudioReferenceId),
+                mithiVoiceId = safeVoice,
                 voiceSpeed = obj.optDouble("voiceSpeed", fallback.voiceSpeed.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
                 voicePitch = obj.optDouble("voicePitch", fallback.voicePitch.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
                 speechLanguage = obj.optString("speechLanguage", fallback.speechLanguage).ifBlank { "en-IN" },
