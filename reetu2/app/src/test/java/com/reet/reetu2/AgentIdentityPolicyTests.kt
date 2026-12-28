@@ -279,8 +279,16 @@ class AgentIdentityPolicyTests {
             profile.copy(permissions = profile.permissions.copy(notificationsAndEmailEnabled = false))
         }
         assertFalse(notificationsOff.notificationFeedEnabled)
-        assertTrue(notificationsOff.jarvisProfile.permissions.notificationsAndEmailEnabled)
-        val notificationsBackOn = AgentConfigPolicy.updateProfile(notificationsOff, AgentId.REET) { profile ->
+        val jarvisNotificationsOn = AgentConfigPolicy.updateProfile(notificationsOff, AgentId.JARVIS) { profile ->
+            profile.copy(permissions = profile.permissions.copy(notificationsAndEmailEnabled = true))
+        }
+        // Editing JARVIS must not mutate the active REET agent's effective permissions.
+        assertFalse(jarvisNotificationsOn.notificationFeedEnabled)
+        val switchedToJarvis = AgentConfigPolicy.switchAgent(jarvisNotificationsOn, AgentId.JARVIS)
+        assertTrue(switchedToJarvis.notificationFeedEnabled)
+        val switchedBackToReet = AgentConfigPolicy.switchAgent(switchedToJarvis, AgentId.REET)
+        assertFalse(switchedBackToReet.notificationFeedEnabled)
+        val notificationsBackOn = AgentConfigPolicy.updateProfile(switchedBackToReet, AgentId.REET) { profile ->
             profile.copy(permissions = profile.permissions.copy(notificationsAndEmailEnabled = true))
         }
         assertTrue(notificationsBackOn.notificationFeedEnabled)
