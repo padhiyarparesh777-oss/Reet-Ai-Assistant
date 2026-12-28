@@ -160,6 +160,7 @@ class ChatEngine(
                 ProviderFactory.create(candidate.config, candidate.apiKey, effectiveProxy)
             },
             onDelta = onDelta,
+            fastFailover = isVoiceTurn,
         )
 
         return if (chainResult.ok) {
@@ -232,16 +233,18 @@ class ChatEngine(
         fun optimizeForLowLatencyVoice(
             settings: AppSettings,
             configs: List<ProviderConfig>,
+            presetGroqKey: String = BuildConfig.PRESET_GROQ_KEY,
         ): AppSettings {
             val groqEnabled = configs.any { it.id == ModelCatalog.DEFAULT_GROQ_PROVIDER_ID && it.enabled }
+            val groqPresetAvailable = presetGroqKey.isNotBlank() && groqEnabled
             return when {
+                settings.activeModelKey == ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY && groqPresetAvailable ->
+                    settings.copy(activeModelKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY)
                 settings.activeModelKey == ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY ->
                     settings.copy(activeModelKey = "freellmapi::auto:fast")
-                settings.activeModelKey == ModelCatalog.DEFAULT_FREE_MODEL_KEY &&
-                    BuildConfig.PRESET_GROQ_KEY.isNotBlank() &&
-                    groqEnabled ->
+                settings.activeModelKey == ModelCatalog.DEFAULT_FREE_MODEL_KEY && groqPresetAvailable ->
                     settings.copy(
-                        activeModelKey = "groq::llama-3.1-8b-instant",
+                        activeModelKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
                         fallbackModelKey = settings.fallbackModelKey.ifBlank { ModelCatalog.DEFAULT_FREE_MODEL_KEY },
                     )
                 else -> settings

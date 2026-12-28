@@ -279,6 +279,7 @@ object ProviderChain {
             withContext(Dispatchers.IO) { HostedFreeLlmApi.warmUp(hosted) }
         },
         cooldownTracker: ProviderCooldownTracker = defaultCooldownTracker,
+        fastFailover: Boolean = false,
     ): ExecutionResult {
         if (candidates.isEmpty()) {
             return ExecutionResult(
@@ -299,8 +300,15 @@ object ProviderChain {
 
         val attempted = mutableListOf<String>()
         var lastError = ""
+        val skippedHostedAutoProviders = mutableSetOf<String>()
 
         for ((index, candidate) in orderedCandidates.withIndex()) {
+            // Interactive voice turns stay snappy: once a hosted auto-router fails
+            // with a cold-start/outage error, don't replay every auto strategy on
+            // the same unreachable server before reaching the next provider.
+            if (fastFailover && candidate.autoRouted && candidate.config.id in skippedHostedAutoProviders) {
+                continue
+            }
             val provider = providerFor(candidate)
             if (provider == null) {
                 lastError = "${candidate.config.label} configuration incomplete."
@@ -310,7 +318,11 @@ object ProviderChain {
 
             attempted.add(candidate.label)
             val hosted = hostedFor(candidate)
-            val maxColdStartRetries = if (hosted != null) HostedFreeLlmApi.HOSTED_COLD_START_RETRIES else 0
+            val maxColdStartRetries = if (hosted != null && !fastFailover) {
+                HostedFreeLlmApi.HOSTED_COLD_START_RETRIES
+            } else {
+                0
+            }
             var emitted = 0
             var reply: ProviderReply
             var coldStartAttempt = 0
@@ -366,6 +378,11 @@ object ProviderChain {
                             error = "${finalReply.message} (Stream mid-way interrupted — switched nahi kiya.)",
                             attemptedLabels = attempted,
                         )
+                    }
+                    if (fastFailover && hosted != null && candidate.autoRouted &&
+                        isHostedColdStartFailure(finalReply)
+                    ) {
+                        skippedHostedAutoProviders.add(candidate.config.id)
                     }
                     cooldownTracker.recordFailure(healthKey, finalReply.message)
                     lastError = finalReply.message

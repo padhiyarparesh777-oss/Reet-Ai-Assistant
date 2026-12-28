@@ -1,9 +1,16 @@
 package com.reet.reetu2
 
 import com.reet.reetu2.ai.AgentLoopRunner
+import com.reet.reetu2.ai.AiProvider
 import com.reet.reetu2.ai.ChatEngine
+import com.reet.reetu2.ai.ChatRequest
 import com.reet.reetu2.ai.ChatTurn
+import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
+import com.reet.reetu2.ai.ProviderChain
+import com.reet.reetu2.ai.ProviderCooldownTracker
+import com.reet.reetu2.ai.ProviderReply
+import com.reet.reetu2.ai.TokenUsage
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ProviderConfig
@@ -120,16 +127,108 @@ class VoicePipelineSpeedTests {
         val autoOptimized = ChatEngine.optimizeForLowLatencyVoice(
             AppSettings(activeModelKey = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY),
             providers,
+            presetGroqKey = "gsk_test",
         )
-        assertEquals("freellmapi::auto:fast", autoOptimized.activeModelKey)
+        assertEquals(ModelCatalog.DEFAULT_GROQ_MODEL_KEY, autoOptimized.activeModelKey)
+
+        val autoWithoutPresetGroq = ChatEngine.optimizeForLowLatencyVoice(
+            AppSettings(activeModelKey = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY),
+            providers,
+            presetGroqKey = "",
+        )
+        assertEquals("freellmapi::auto:fast", autoWithoutPresetGroq.activeModelKey)
+
+        val freeOptimized = ChatEngine.optimizeForLowLatencyVoice(
+            AppSettings(activeModelKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY),
+            providers,
+            presetGroqKey = "gsk_test",
+        )
+        assertEquals(ModelCatalog.DEFAULT_GROQ_MODEL_KEY, freeOptimized.activeModelKey)
+        assertEquals(ModelCatalog.DEFAULT_FREE_MODEL_KEY, freeOptimized.fallbackModelKey)
 
         val customKept = ChatEngine.optimizeForLowLatencyVoice(
             AppSettings(activeModelKey = "gemini::gemini-2.5-flash"),
             providers,
+            presetGroqKey = "gsk_test",
         )
         assertEquals("gemini::gemini-2.5-flash", customKept.activeModelKey)
 
         assertTrue(NeuralTtsUtils.edgeVoicesFor(AgentId.REET).first().first.contains("(Female)"))
         assertTrue(NeuralTtsUtils.edgeVoicesFor(AgentId.JARVIS).any { it.first.contains("AndrewMultilingualNeural") && it.first.contains("(Male)") })
+    }
+
+    @Test
+    fun voiceFastFailoverSkipsHostedColdStartRetriesAndRemainingAutoVariants() = runBlocking {
+        val hostedConfig = ProviderConfig(
+            "freellmapi",
+            ProviderType.FREELLMAPI,
+            HostedFreeLlmApi.HOSTED_PROVIDER_LABEL,
+            "https://hosted.example/v1",
+            "auto",
+        )
+        val hostedModels = ModelCatalog.modelsFor(hostedConfig)
+        val autoCandidates = listOf("auto", "auto:fast", "auto:smart").map { id ->
+            ProviderChain.Candidate(
+                config = hostedConfig,
+                model = hostedModels.first { it.id == id },
+                apiKey = "hosted_key",
+                label = "$id · Hosted",
+                autoRouted = true,
+            )
+        }
+        val freeConfig = ProviderConfig(
+            "free",
+            ProviderType.FREE,
+            "Free AI",
+            "https://free.example/openai",
+            "openai-fast",
+        )
+        val freeCandidate = ProviderChain.Candidate(
+            config = freeConfig,
+            model = ModelCatalog.modelsFor(freeConfig).first { it.id == "openai-fast" },
+            apiKey = "",
+            label = "Free AI Fast",
+        )
+        val hosted = HostedFreeLlmApi.Hosted("https://hosted.example/v1", "hosted_key")
+        var hostedAttempts = 0
+        var freeAttempts = 0
+        var warmUps = 0
+        var emitted = ""
+        val result = ProviderChain.execute(
+            candidates = autoCandidates + freeCandidate,
+            requestFor = { candidate ->
+                ChatRequest(candidate.model.id, "", listOf(ChatTurn("user", "hi")))
+            },
+            providerFor = { candidate ->
+                object : AiProvider {
+                    override val label: String = candidate.label
+                    override suspend fun stream(
+                        request: ChatRequest,
+                        onDelta: suspend (String) -> Unit,
+                    ): ProviderReply {
+                        if (candidate.config.type == ProviderType.FREELLMAPI) {
+                            hostedAttempts++
+                            return ProviderReply.Failure("Could not reach FreeLLMAPI (Hosted): (502)")
+                        }
+                        freeAttempts++
+                        onDelta("Done")
+                        return ProviderReply.Success("Done", TokenUsage(1, 1))
+                    }
+                }
+            },
+            onDelta = { emitted += it },
+            hostedFor = { candidate ->
+                hosted.takeIf { HostedFreeLlmApi.isSameHostedUrl(candidate.config.baseUrl, it) }
+            },
+            warmUpHosted = { warmUps++ },
+            cooldownTracker = ProviderCooldownTracker(),
+            fastFailover = true,
+        )
+        assertTrue(result.ok)
+        assertEquals("Done", emitted)
+        assertEquals(1, hostedAttempts)
+        assertEquals(1, freeAttempts)
+        assertEquals(0, warmUps)
+        assertFalse(result.attemptedLabels.any { it.contains("auto:fast") || it.contains("auto:smart") })
     }
 }

@@ -538,6 +538,9 @@ internal object EdgeDirectTtsClient {
         val socket = (factory.createSocket() as SSLSocket).apply {
             soTimeout = READ_TIMEOUT_MS
             tcpNoDelay = true
+            sslParameters = sslParameters.apply {
+                endpointIdentificationAlgorithm = "HTTPS"
+            }
         }
         socket.connect(java.net.InetSocketAddress(HOST, PORT), CONNECT_TIMEOUT_MS)
         socket.startHandshake()
