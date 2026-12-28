@@ -455,17 +455,17 @@ fun VoiceSettingsScreen(
                                 shape = RoundedCornerShape(ReetuRadius.sm),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ReetuColors.accent,
-                                    contentColor = ReetuColors.onAccent,
+                                    contentColor = ReetuColors.accentInk,
                                 ),
                             ) {
                                 if (state.voxcpmTesting) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = ReetuColors.onAccent,
+                                        color = ReetuColors.accentInk,
                                     )
                                 } else {
-                                    Text("Test connection", style = type.label)
+                                    Text("Test connection", style = type.label, color = ReetuColors.accentInk)
                                 }
                             }
                             if (settings.voxcpmServerUrl.isNotBlank()) {
