@@ -6,17 +6,26 @@ import com.reet.reetu2.voice.VoxCpmClient
 import com.reet.reetu2.voice.VoxCpmException
 import com.reet.reetu2.voice.VoxCpmTextProcessor
 import com.reet.reetu2.voice.VoxCpmVoiceCatalog
-import com.sun.net.httpserver.HttpServer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
-import java.net.InetSocketAddress
+import java.io.Closeable
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class VoxCpmEngineTests {
 
@@ -28,7 +37,6 @@ class VoxCpmEngineTests {
         assertTrue(reetVoices.all { it.gender == VoxCpmVoiceCatalog.VoiceGender.FEMALE })
         assertTrue(jarvisVoices.all { it.gender == VoxCpmVoiceCatalog.VoiceGender.MALE })
 
-        // Cross-gender IDs must fall back cleanly to the target agent's own default gender
         val reetFallback = VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, "jarvis_deep")
         assertEquals(VoxCpmVoiceCatalog.VoiceGender.FEMALE, reetFallback.gender)
         assertEquals("reet_warm", reetFallback.id)
@@ -37,7 +45,6 @@ class VoxCpmEngineTests {
         assertEquals(VoxCpmVoiceCatalog.VoiceGender.MALE, jarvisFallback.gender)
         assertEquals("jarvis_tactical", jarvisFallback.id)
 
-        // Custom instruction overrides are sanitized (parentheses stripped) and gender-anchored
         val jarvisCustom = VoxCpmVoiceCatalog.resolveControlInstruction(
             agentId = AgentId.JARVIS,
             voiceId = "jarvis_tactical",
@@ -68,45 +75,38 @@ class VoxCpmEngineTests {
     fun directServerHealthAndStreamingPcmDecodeWorkEndToEnd() {
         val sampleRate = 48_000
         val expectedSamples = ShortArray(2400) { i -> ((i * 73) % 10_000 - 5000).toShort() }
-        var capturedPayload: JSONObject? = null
-        var capturedAuth: String? = null
+        val capturedPayload = AtomicReference<JSONObject?>(null)
+        val capturedAuth = AtomicReference<String?>(null)
 
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/health") { ex ->
-            val body = JSONObject()
-                .put("ok", true)
-                .put("ready", true)
-                .put("model", "openbmb/VoxCPM2")
-                .put("sample_rate", sampleRate)
-                .put("streaming", true)
-                .toString()
-                .toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-        }
-        server.createContext("/v1/tts/stream") { ex ->
-            capturedAuth = ex.requestHeaders.getFirst("Authorization")
-            val reqText = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            capturedPayload = JSONObject(reqText)
-
-            val header = ByteArrayOutputStream().apply {
-                write("VCPM".toByteArray(Charsets.US_ASCII))
-                write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(sampleRate).array())
-            }.toByteArray()
-            val pcmBytes = ByteBuffer.allocate(expectedSamples.size * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
-                expectedSamples.forEach { putShort(it) }
-            }.array()
-
-            val full = header + pcmBytes
-            ex.responseHeaders.add("Content-Type", "application/octet-stream")
-            ex.sendResponseHeaders(200, full.size.toLong())
-            ex.responseBody.use { it.write(full) }
-        }
-        server.start()
-
-        try {
-            val baseUrl = "http://127.0.0.1:${server.address.port}"
+        MiniHttpServer { req ->
+            when {
+                req.method == "GET" && req.path == "/health" -> {
+                    val body = JSONObject()
+                        .put("ok", true)
+                        .put("ready", true)
+                        .put("model", "openbmb/VoxCPM2")
+                        .put("sample_rate", sampleRate)
+                        .put("streaming", true)
+                        .toString()
+                        .toByteArray()
+                    MiniHttpResponse(200, "application/json", body)
+                }
+                req.method == "POST" && req.path == "/v1/tts/stream" -> {
+                    capturedAuth.set(req.headers["authorization"])
+                    capturedPayload.set(JSONObject(req.body.toString(Charsets.UTF_8)))
+                    val header = ByteArrayOutputStream().apply {
+                        write("VCPM".toByteArray(Charsets.US_ASCII))
+                        write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(sampleRate).array())
+                    }.toByteArray()
+                    val pcmBytes = ByteBuffer.allocate(expectedSamples.size * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        expectedSamples.forEach { putShort(it) }
+                    }.array()
+                    MiniHttpResponse(200, "application/octet-stream", header + pcmBytes)
+                }
+                else -> MiniHttpResponse(404, "text/plain", "Not found".toByteArray())
+            }
+        }.use { server ->
+            val baseUrl = "http://127.0.0.1:${server.port}"
             val health = VoxCpmClient.checkHealth(baseUrl)
             assertTrue(health.ok)
             assertEquals("openbmb/VoxCPM2", health.modelId)
@@ -120,7 +120,7 @@ class VoxCpmEngineTests {
                 apiToken = "secret-token",
                 text = "Hello (parenthetical) **world**!",
                 agentId = AgentId.REET,
-                voiceId = "jarvis_deep", // Deliberately mismatched -> must enforce female reet_warm
+                voiceId = "jarvis_deep",
                 controlInstruction = "",
                 cfgValue = 2.2f,
                 inferenceSteps = 12,
@@ -132,10 +132,10 @@ class VoxCpmEngineTests {
                 chunk.forEach { received.add(it) }
             }
 
-            assertEquals("Bearer secret-token", capturedAuth)
-            assertEquals("reet_warm", capturedPayload?.getString("voice"))
-            assertEquals("REET", capturedPayload?.getString("agent"))
-            assertEquals("Hello parenthetical world!", capturedPayload?.getString("text"))
+            assertEquals("Bearer secret-token", capturedAuth.get())
+            assertEquals("reet_warm", capturedPayload.get()?.getString("voice"))
+            assertEquals("REET", capturedPayload.get()?.getString("agent"))
+            assertEquals("Hello parenthetical world!", capturedPayload.get()?.getString("text"))
             assertEquals(sampleRate, resolvedRate)
             assertEquals(expectedSamples.size, received.size)
             assertEquals(expectedSamples.toList(), received)
@@ -143,8 +143,6 @@ class VoxCpmEngineTests {
 
             val bands = CoreAudioAnalysis.bandsFromPcm16(expectedSamples, sampleRate = sampleRate)
             assertTrue(bands.amplitude > 0f)
-        } finally {
-            server.stop(0)
         }
     }
 
@@ -154,59 +152,57 @@ class VoxCpmEngineTests {
         val wavSamples = ShortArray(960) { i -> (i * 15).toShort() }
         val wavBytes = encodeTestWavPcm16(wavSamples, wavRate)
         val gradioCalls = AtomicInteger(0)
+        val returnWavOnV1Tts = AtomicBoolean(true)
 
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/tts/stream") { ex ->
-            ex.sendResponseHeaders(404, 0)
-            ex.responseBody.close()
+        var serverRef: MiniHttpServer? = null
+        val server = MiniHttpServer { req ->
+            val port = serverRef!!.port
+            when {
+                req.method == "POST" && req.path == "/v1/tts/stream" ->
+                    MiniHttpResponse(404, "text/plain", ByteArray(0))
+                req.method == "POST" && req.path == "/v1/tts" ->
+                    if (returnWavOnV1Tts.get()) {
+                        MiniHttpResponse(200, "audio/wav", wavBytes)
+                    } else {
+                        MiniHttpResponse(404, "text/plain", ByteArray(0))
+                    }
+                req.method == "GET" && req.path == "/gradio_api/info" -> {
+                    val info = JSONObject()
+                        .put(
+                            "named_endpoints",
+                            JSONObject().put(
+                                "/generate",
+                                JSONObject().put(
+                                    "parameters",
+                                    JSONArray((1..10).map { JSONObject().put("parameter_name", "p$it") }),
+                                ),
+                            ),
+                        )
+                        .toString()
+                        .toByteArray()
+                    MiniHttpResponse(200, "application/json", info)
+                }
+                req.method == "POST" && req.path == "/gradio_api/call/generate" -> {
+                    val bodyJson = JSONObject(req.body.toString(Charsets.UTF_8))
+                    assertEquals(10, bodyJson.getJSONArray("data").length())
+                    gradioCalls.incrementAndGet()
+                    val resp = JSONObject().put("event_id", "ev1").toString().toByteArray()
+                    MiniHttpResponse(200, "application/json", resp)
+                }
+                req.method == "GET" && req.path == "/gradio_api/call/generate/ev1" -> {
+                    val sse = "event: complete\ndata: [{\"url\": \"http://127.0.0.1:$port/gradio_api/file=out.wav\"}]\n\n"
+                        .toByteArray()
+                    MiniHttpResponse(200, "text/event-stream", sse)
+                }
+                req.method == "GET" && req.path == "/gradio_api/file=out.wav" ->
+                    MiniHttpResponse(200, "audio/wav", wavBytes)
+                else -> MiniHttpResponse(404, "text/plain", ByteArray(0))
+            }
         }
-        server.createContext("/v1/tts") { ex ->
-            ex.responseHeaders.add("Content-Type", "audio/wav")
-            ex.sendResponseHeaders(200, wavBytes.size.toLong())
-            ex.responseBody.use { it.write(wavBytes) }
-        }
-        server.createContext("/gradio_api/info") { ex ->
-            val info = JSONObject()
-                .put(
-                    "named_endpoints",
-                    JSONObject().put(
-                        "/generate",
-                        JSONObject().put(
-                            "parameters",
-                            org.json.JSONArray((1..10).map { JSONObject().put("parameter_name", "p$it") }),
-                        ),
-                    ),
-                )
-                .toString()
-                .toByteArray()
-            ex.sendResponseHeaders(200, info.size.toLong())
-            ex.responseBody.use { it.write(info) }
-        }
-        server.createContext("/gradio_api/call/generate/ev1") { ex ->
-            val port = server.address.port
-            val sse = "event: complete\ndata: [{\"url\": \"http://127.0.0.1:$port/gradio_api/file=out.wav\"}]\n\n"
-                .toByteArray()
-            ex.responseHeaders.add("Content-Type", "text/event-stream")
-            ex.sendResponseHeaders(200, sse.size.toLong())
-            ex.responseBody.use { it.write(sse) }
-        }
-        server.createContext("/gradio_api/call/generate") { ex ->
-            val bodyJson = JSONObject(ex.requestBody.readBytes().toString(Charsets.UTF_8))
-            assertEquals(10, bodyJson.getJSONArray("data").length())
-            gradioCalls.incrementAndGet()
-            val resp = JSONObject().put("event_id", "ev1").toString().toByteArray()
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
-        }
-        server.createContext("/gradio_api/file=out.wav") { ex ->
-            ex.responseHeaders.add("Content-Type", "audio/wav")
-            ex.sendResponseHeaders(200, wavBytes.size.toLong())
-            ex.responseBody.use { it.write(wavBytes) }
-        }
-        server.start()
+        serverRef = server
 
-        try {
-            val baseUrl = "http://127.0.0.1:${server.address.port}"
+        server.use {
+            val baseUrl = "http://127.0.0.1:${server.port}"
 
             // 1) Direct /v1/tts WAV fallback when /v1/tts/stream returns 404
             val wavReceived = mutableListOf<Short>()
@@ -224,11 +220,7 @@ class VoxCpmEngineTests {
             assertEquals(wavSamples.toList(), wavReceived)
 
             // 2) Gradio fallback when direct server endpoints return 404 (e.g. Cloudflare -> OpenBMB app.py)
-            server.removeContext("/v1/tts")
-            server.createContext("/v1/tts") { ex ->
-                ex.sendResponseHeaders(404, 0)
-                ex.responseBody.close()
-            }
+            returnWavOnV1Tts.set(false)
             val healthGradio = VoxCpmClient.checkHealth(baseUrl)
             assertTrue(healthGradio.ok)
             assertEquals("HF Gradio Space", healthGradio.transportLabel)
@@ -263,11 +255,10 @@ class VoxCpmEngineTests {
                 failedHonestly = true
             }
             assertTrue(failedHonestly)
+
             val prepared = VoxCpmTextProcessor.prepareSpeechText("No (x) here")
             assertFalse(prepared.contains('(') || prepared.contains(')'))
             assertEquals("No x here", prepared)
-        } finally {
-            server.stop(0)
         }
     }
 
@@ -279,8 +270,8 @@ class VoxCpmEngineTests {
         buf.put("WAVE".toByteArray(Charsets.US_ASCII))
         buf.put("fmt ".toByteArray(Charsets.US_ASCII))
         buf.putInt(16)
-        buf.putShort(1) // PCM
-        buf.putShort(1) // Mono
+        buf.putShort(1)
+        buf.putShort(1)
         buf.putInt(sampleRate)
         buf.putInt(sampleRate * 2)
         buf.putShort(2)
@@ -289,5 +280,106 @@ class VoxCpmEngineTests {
         buf.putInt(dataSize)
         samples.forEach { buf.putShort(it) }
         return buf.array()
+    }
+
+    private data class MiniHttpRequest(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+        val body: ByteArray,
+    )
+
+    private data class MiniHttpResponse(
+        val status: Int,
+        val contentType: String,
+        val body: ByteArray,
+    )
+
+    private class MiniHttpServer(
+        private val handler: (MiniHttpRequest) -> MiniHttpResponse,
+    ) : Closeable {
+        private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val port: Int = socket.localPort
+        @Volatile
+        private var running = true
+        private val thread = Thread({
+            while (running) {
+                val client: Socket = try {
+                    socket.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread { handleClient(client) }.apply { isDaemon = true }.start()
+            }
+        }, "mini-http-test-$port").apply {
+            isDaemon = true
+            start()
+        }
+
+        private fun handleClient(client: Socket) {
+            client.use { sock ->
+                val input = sock.getInputStream()
+                val headerText = readHeaders(input) ?: return
+                val lines = headerText.split("\r\n")
+                val requestLine = lines.firstOrNull()?.split(" ") ?: return
+                val method = requestLine.getOrNull(0).orEmpty()
+                val path = requestLine.getOrNull(1).orEmpty()
+                val headers = mutableMapOf<String, String>()
+                for (i in 1 until lines.size) {
+                    val idx = lines[i].indexOf(':')
+                    if (idx > 0) {
+                        val k = lines[i].substring(0, idx).trim().lowercase(Locale.US)
+                        val v = lines[i].substring(idx + 1).trim()
+                        headers[k] = v
+                    }
+                }
+                val contentLength = headers["content-length"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val body = ByteArray(contentLength)
+                if (contentLength > 0) {
+                    try {
+                        DataInputStream(input).readFully(body)
+                    } catch (_: EOFException) {
+                        return
+                    }
+                }
+                val res = handler(MiniHttpRequest(method, path, headers, body))
+                val head = buildString {
+                    append("HTTP/1.1 ").append(res.status).append(" OK\r\n")
+                    append("Content-Type: ").append(res.contentType).append("\r\n")
+                    append("Content-Length: ").append(res.body.size).append("\r\n")
+                    append("Connection: close\r\n\r\n")
+                }.toByteArray(Charsets.US_ASCII)
+                sock.getOutputStream().apply {
+                    write(head)
+                    write(res.body)
+                    flush()
+                }
+            }
+        }
+
+        private fun readHeaders(input: InputStream): String? {
+            val out = ByteArrayOutputStream()
+            var match = 0
+            while (true) {
+                val b = input.read()
+                if (b < 0) return null
+                out.write(b)
+                match = when {
+                    (match == 0 || match == 2) && b == '\r'.code -> match + 1
+                    (match == 1 || match == 3) && b == '\n'.code -> match + 1
+                    b == '\r'.code -> 1
+                    else -> 0
+                }
+                if (match == 4) {
+                    return out.toString(Charsets.US_ASCII.name()).removeSuffix("\r\n\r\n")
+                }
+            }
+        }
+
+        override fun close() {
+            running = false
+            runCatching { socket.close() }
+            thread.interrupt()
+        }
     }
 }
