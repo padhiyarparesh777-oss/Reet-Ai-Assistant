@@ -1,6 +1,7 @@
 package com.reet.reetu2.ai
 
 import com.reet.reetu2.agent.AgentActivityLog
+import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.agent.AgentPhase
 import com.reet.reetu2.agent.ScreenObservation
 import com.reet.reetu2.agent.StateVerificationEngine
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * Pure-Kotlin request & streaming lifecycle coordinator preventing double-send races
@@ -150,6 +152,25 @@ object AgentLoopRunner {
         val allActionOutcomes = mutableListOf<PhoneExecutionResult>()
         val allActionSteps = mutableListOf<ActionStep>()
         val savedMemoryFacts = mutableListOf<String>()
+
+        // Agent Mode capability gate: only enforce when multi-agent profiles are configured,
+        // preserving legacy flat-settings behavior for existing installs/tests.
+        val agentProfile = if (settings.agentProfilesConfigured) AgentConfigPolicy.profileFor(settings) else null
+        val allowedToolNames: Set<String>? = agentProfile?.let { profile ->
+            AgentConfigPolicy.filterAllowedTools(profile, null)
+                .map { it.name.lowercase(Locale.ROOT) }
+                .toSet()
+        }
+        fun agentGateOutcome(call: PhoneActionCall): PhoneExecutionResult? {
+            val profile = agentProfile ?: return null
+            val toolName = call.tool.lowercase(Locale.ROOT)
+            if (allowedToolNames?.contains(toolName) == true) return null
+            return PhoneExecutionResult(
+                tool = call.tool,
+                ok = false,
+                message = "${call.tool} is disabled for ${profile.agentId.displayName} in ${profile.mode.label} mode.",
+            )
+        }
 
         val maxRounds = if (settings.phoneControlEnabled && settings.multiStepAgent) {
             settings.phoneAgentMaxSteps.coerceIn(1, 12)
@@ -307,6 +328,20 @@ object AgentLoopRunner {
             if (!settings.autoExecuteActions) {
                 val rawFirst = validatedCalls.firstOrNull { !it.tool.equals("done", ignoreCase = true) }
                     ?: break
+                val blockedFirst = agentGateOutcome(rawFirst)
+                if (blockedFirst != null) {
+                    allActionOutcomes.add(blockedFirst)
+                    allActionSteps.add(toActionStep(rawFirst, blockedFirst, 0L))
+                    onActionStepProgress(allActionSteps.toList())
+                    AgentActivityLog.record(
+                        phase = AgentPhase.SAFETY_CHECK,
+                        title = "Blocked by ${agentProfile?.agentId?.displayName ?: "agent"} policy (${rawFirst.tool})",
+                        detail = blockedFirst.message,
+                        ok = false,
+                        nowMs = nowMs(),
+                    )
+                    break
+                }
                 val enriched = enrichCall(rawFirst)
                 val preflight = preflightTool(enriched)
                 if (preflight.error != null) {
@@ -393,6 +428,22 @@ object AgentLoopRunner {
             var doneCalled = false
 
             for (rawCall in validatedCalls) {
+                val blockedCall = agentGateOutcome(rawCall)
+                if (blockedCall != null) {
+                    roundOutcomes.add(blockedCall)
+                    allActionOutcomes.add(blockedCall)
+                    allActionSteps.add(toActionStep(rawCall, blockedCall, 0L))
+                    onActionStepProgress(allActionSteps.toList())
+                    AgentActivityLog.record(
+                        phase = AgentPhase.SAFETY_CHECK,
+                        title = "Blocked by ${agentProfile?.agentId?.displayName ?: "agent"} policy (${rawCall.tool})",
+                        detail = blockedCall.message,
+                        ok = false,
+                        nowMs = nowMs(),
+                    )
+                    hardStopOnFailure = true
+                    break
+                }
                 val enrichedCall = enrichCall(rawCall)
                 val preflight = preflightTool(enrichedCall)
                 if (preflight.error != null) {

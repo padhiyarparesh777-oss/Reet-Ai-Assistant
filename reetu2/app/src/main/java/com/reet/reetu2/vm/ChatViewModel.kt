@@ -54,6 +54,7 @@ import com.reet.reetu2.phone.ForegroundTurnState
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.PhoneControlManager
+import com.reet.reetu2.phone.PhoneExecutionResult
 import com.reet.reetu2.phone.ReetAccessibilityService
 import com.reet.reetu2.phone.ReetForegroundTurnBus
 import com.reet.reetu2.ui.hud.OrbCaptionBus
@@ -251,7 +252,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (agentChanged) {
-                    refreshConversations()
+                    if (!isRequestActive() && !_state.value.isStreaming) {
+                        restoreAgentConversation(nextAgent, effective)
+                    } else {
+                        refreshConversations()
+                    }
                     refreshModels()
                 }
             }
@@ -428,6 +433,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         stop()
         stopSpeaking()
         viewModelScope.launch {
+            _state.update { it.copy(activeAgent = target, banner = null) }
             app.settingsRepository.switchActiveAgent(target)
             val latest = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             settings = latest
@@ -479,6 +485,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val archived = agentConvs.filter { it.archived }
         val candidate = targetConvId?.let { id -> agentConvs.firstOrNull { it.id == id } }
             ?: nonArchived.firstOrNull()
+        if (targetConvId != candidate?.id) {
+            app.settingsRepository.setAgentActiveConversation(target, candidate?.id)
+        }
         if (candidate != null) {
             val messages = withContext(Dispatchers.IO) { app.chatRepository.messages(candidate.id) }
             val project = candidate.projectId?.let { pid -> projects.firstOrNull { it.id == pid } }
@@ -542,6 +551,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun newChat() {
         stop()
         stopSpeaking()
+        val agent = _state.value.activeAgent
+        viewModelScope.launch {
+            app.settingsRepository.setAgentActiveConversation(agent, null)
+        }
         _state.update {
             it.copy(
                 activeConversationId = null,
@@ -565,6 +578,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         stop()
         stopSpeaking()
         viewModelScope.launch {
+            app.settingsRepository.setAgentActiveConversation(_state.value.activeAgent, null)
             val project = withContext(Dispatchers.IO) { app.projectRepository.get(projectId) }
             _state.update {
                 it.copy(
@@ -625,6 +639,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { app.projectRepository.get(pid) }
             }
             if (conversation.agentId != _state.value.activeAgent) {
+                _state.update { it.copy(activeAgent = conversation.agentId) }
                 app.settingsRepository.switchActiveAgent(conversation.agentId)
                 settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             }
@@ -730,7 +745,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun addAttachments(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val currentSettings = app.settingsRepository.current()
+            val currentSettings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val inspected = withContext(Dispatchers.IO) {
                 uris.mapNotNull { uri ->
                     runCatching { FileIngest.inspect(app, uri) }.getOrNull()
@@ -880,7 +895,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (requestGuard.requestInFlight || _state.value.isStreaming) return
         stopSpeaking()
         launchRequest {
-            settings = app.settingsRepository.current()
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val conversationId = existingConversationIdOrNull(pending.conversationId)
                 ?: ensureActiveConversation(pending.detail.ifBlank { "Action confirmation" }, settings)
             _state.update { it.copy(pendingConfirmation = null) }
@@ -911,7 +926,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val pending = _state.value.pendingConfirmation ?: return
         stopSpeaking()
         viewModelScope.launch {
-            settings = app.settingsRepository.current()
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val conversationId = existingConversationIdOrNull(pending.conversationId)
                 ?: existingConversationIdOrNull(_state.value.activeConversationId)
             _state.update { it.copy(pendingConfirmation = null) }
@@ -980,6 +995,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Persists a Jarvis / Reet agent transition and returns confirmation spoken to the user. */
     private suspend fun applyJarvisModeToggle(enabled: Boolean): String {
         val target = if (enabled) AgentId.JARVIS else AgentId.REET
+        _state.update { it.copy(activeAgent = target, jarvisModeEnabled = enabled, banner = null) }
         app.settingsRepository.switchActiveAgent(target)
         val raw = app.settingsRepository.current()
         if (raw.hudDashboardMode != HudDashboardMode.JARVIS_DASHBOARD) {
@@ -1013,6 +1029,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         stop()
         stopSpeaking()
         viewModelScope.launch {
+            _state.update { it.copy(activeAgent = target, banner = null) }
             app.settingsRepository.switchActiveAgent(target)
             val latest = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             settings = latest
@@ -1044,15 +1061,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val reply = applyJarvisModeToggle(enabled)
             if (!isRequestActive() && !_state.value.isStreaming) {
-                val conversationId = ensureActiveConversation(reply, settings)
+                val targetAgent = if (enabled) AgentId.JARVIS else AgentId.REET
+                val switched = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+                settings = switched
+                restoreAgentConversation(targetAgent, switched)
+                val conversationId = ensureActiveConversation(reply, switched)
                 appendAssistantOutcomeMessage(
                     conversationId = conversationId,
                     content = reply,
-                    modelLabel = phoneModelLabel(settings),
+                    modelLabel = phoneModelLabel(switched),
                     isError = false,
                     steps = emptyList(),
                     speakTextIfEnabled = reply,
-                    currentSettings = settings,
+                    currentSettings = switched,
                     speakOverride = true,
                 )
             } else {
@@ -1153,7 +1174,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         launchRequest {
             app.ensureReetMemoriesSeeded()
-            settings = app.settingsRepository.current()
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val conversationId = ensureActiveConversation(text, settings)
 
             val userMessage = Message(
@@ -1241,6 +1262,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             // Agent switching and Jarvis Mode on/off are always available, even when Phone Control is switched off.
             if (attachments.isEmpty()) {
                 AgentConfigPolicy.parseVoiceAgentSwitch(text)?.let { targetAgent ->
+                    _state.update { it.copy(activeAgent = targetAgent, banner = null) }
                     app.settingsRepository.switchActiveAgent(targetAgent)
                     val switched = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
                     settings = switched
@@ -1249,8 +1271,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         "Reet AI activated. Haan bolo, main sun rahi hoon."
                     }
+                    restoreAgentConversation(targetAgent, switched)
+                    val targetConvId = ensureActiveConversation(reply, switched)
                     appendAssistantOutcomeMessage(
-                        conversationId = conversationId,
+                        conversationId = targetConvId,
                         content = reply,
                         modelLabel = phoneModelLabel(switched),
                         isError = false,
@@ -1262,15 +1286,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     return@launchRequest
                 }
                 JarvisModePolicy.parseCommand(text)?.let { action ->
-                    val reply = applyJarvisModeToggle(action == JarvisModePolicy.Action.ENABLE)
+                    val enabled = action == JarvisModePolicy.Action.ENABLE
+                    val targetAgent = if (enabled) AgentId.JARVIS else AgentId.REET
+                    val reply = applyJarvisModeToggle(enabled)
+                    val switched = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+                    settings = switched
+                    restoreAgentConversation(targetAgent, switched)
+                    val targetConvId = ensureActiveConversation(reply, switched)
                     appendAssistantOutcomeMessage(
-                        conversationId = conversationId,
+                        conversationId = targetConvId,
                         content = reply,
-                        modelLabel = phoneModelLabel(settings),
+                        modelLabel = phoneModelLabel(switched),
                         isError = false,
                         steps = emptyList(),
                         speakTextIfEnabled = reply,
-                        currentSettings = settings,
+                        currentSettings = switched,
                         speakOverride = speakOverride,
                     )
                     return@launchRequest
@@ -1311,30 +1341,49 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun ensureActiveConversation(seedTitle: String, currentSettings: AppSettings): Long {
+        val effectiveAgent = AgentConfigPolicy.activeAgent(currentSettings)
         var snapshot = _state.value
+        if (snapshot.activeAgent != effectiveAgent) {
+            restoreAgentConversation(effectiveAgent, currentSettings)
+            snapshot = _state.value
+        }
         val existingId = snapshot.activeConversationId
         if (existingId != null) {
-            if (existingConversationIdOrNull(existingId) != null) return existingId
-            // Active conversation was deleted or the database was cleared: never
-            // write orphan messages under the stale id, start a fresh conversation.
-            // Do not touch requestInFlight/isStreaming here: this runs inside the
-            // active launchRequest and resetting them would drop follow-up commands
-            // and open the background microphone gate mid-turn.
-            _state.update {
-                it.copy(
-                    activeConversationId = null,
-                    activeTitle = "",
-                    activeAssistantId = null,
-                    activeProjectId = null,
-                    activeProjectName = "",
-                    messages = emptyList(),
-                    currentActionSteps = emptyList(),
-                    messageActionSteps = emptyMap(),
-                    pendingConfirmation = null,
-                    streamingMessageId = null,
-                )
+            val existingConversation = withContext(Dispatchers.IO) {
+                runCatching { app.chatRepository.conversation(existingId) }.getOrNull()
             }
-            snapshot = _state.value
+            if (existingConversation != null && existingConversation.agentId == effectiveAgent) {
+                return existingId
+            }
+            if (existingConversation != null && existingConversation.agentId != effectiveAgent) {
+                // Active conversation belongs to the other agent: restore this agent's own
+                // persisted conversation (or start fresh) instead of cross-contaminating history.
+                restoreAgentConversation(effectiveAgent, currentSettings)
+                snapshot = _state.value
+                val restoredId = snapshot.activeConversationId
+                if (restoredId != null && restoredId != existingId) return restoredId
+            } else {
+                // Active conversation was deleted or the database was cleared: never
+                // write orphan messages under the stale id, start a fresh conversation.
+                // Do not touch requestInFlight/isStreaming here: this runs inside the
+                // active launchRequest and resetting them would drop follow-up commands
+                // and open the background microphone gate mid-turn.
+                _state.update {
+                    it.copy(
+                        activeConversationId = null,
+                        activeTitle = "",
+                        activeAssistantId = null,
+                        activeProjectId = null,
+                        activeProjectName = "",
+                        messages = emptyList(),
+                        currentActionSteps = emptyList(),
+                        messageActionSteps = emptyMap(),
+                        pendingConfirmation = null,
+                        streamingMessageId = null,
+                    )
+                }
+                snapshot = _state.value
+            }
         }
 
         val title = if (seedTitle.isNotBlank()) {
@@ -1342,7 +1391,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "New chat"
         }
-        val effectiveAgent = AgentConfigPolicy.activeAgent(currentSettings)
         val newId = withContext(Dispatchers.IO) {
             app.chatRepository.createConversation(
                 title = title,
@@ -1364,6 +1412,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return newId
     }
 
+    private fun actionToolGate(currentSettings: AppSettings, tool: String): Pair<Boolean, String> {
+        val profile = AgentConfigPolicy.profileFor(currentSettings)
+        if (!profile.permissions.phoneControlEnabled || !profile.permissions.aiPhoneActionsEnabled) {
+            return false to "${ToolCatalog.titleFor(tool)} is disabled for ${profile.agentId.displayName} (${profile.mode.label} mode). Phone Control & AI Phone Actions are OFF."
+        }
+        if (!currentSettings.agentProfilesConfigured) return true to ""
+        val allowed = AgentConfigPolicy.filterAllowedTools(profile, null)
+            .any { it.name.equals(tool, ignoreCase = true) }
+        return if (allowed) {
+            true to ""
+        } else {
+            false to "${ToolCatalog.titleFor(tool)} is disabled for ${profile.agentId.displayName} in ${profile.mode.label} mode."
+        }
+    }
+
     private suspend fun handleDirectPhoneCommand(
         conversationId: Long,
         action: PhoneActionCall,
@@ -1371,6 +1434,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         speakOverride: Boolean,
         commandToken: Long = AgentActionCoordinator.currentToken(),
     ) {
+        val (toolAllowed, blockedReason) = actionToolGate(currentSettings, action.tool)
+        if (!toolAllowed) {
+            val blocked = PhoneExecutionResult(tool = action.tool, ok = false, message = blockedReason)
+            val step = AgentLoopRunner.toActionStep(action, blocked, 0L)
+            appendAssistantOutcomeMessage(
+                conversationId = conversationId,
+                content = blockedReason,
+                modelLabel = phoneModelLabel(currentSettings),
+                isError = true,
+                steps = listOf(step),
+                speakTextIfEnabled = blockedReason,
+                currentSettings = currentSettings,
+                speakOverride = speakOverride,
+            )
+            return
+        }
         val enriched = enrichCallForGate(action)
         val preflight = PhoneControlManager.preflightTarget(app, enriched, currentSettings)
         if (preflight.error != null) {
@@ -1516,8 +1595,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             title = ToolCatalog.titleFor(call.tool),
             detail = AgentLoopRunner.formatArgsSummary(call.args),
         )
-        val result = AgentActionCoordinator.runExclusiveUi(commandToken) {
-            PhoneControlManager.execute(app, call, currentSettings)
+        val (toolAllowed, blockedReason) = actionToolGate(currentSettings, call.tool)
+        val result = if (!toolAllowed) {
+            PhoneExecutionResult(tool = call.tool, ok = false, message = blockedReason)
+        } else {
+            AgentActionCoordinator.runExclusiveUi(commandToken) {
+                PhoneControlManager.execute(app, call, currentSettings)
+            }
         }
         val durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
         VoiceSessionBus.publish(VoiceSessionState.VERIFYING)
@@ -2089,14 +2173,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val remaining = snapshot.messages.take(index + 1)
                 withContext(Dispatchers.IO) { app.chatRepository.truncateFrom(conversationId, messageId + 1) }
                 _state.update { it.copy(messages = remaining, isStreaming = false, streamingMessageId = null) }
-                val current = app.settingsRepository.current()
+                val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
                 generateReply(conversationId, remaining, current)
             } else {
                 val remaining = snapshot.messages.take(index)
                 withContext(Dispatchers.IO) { app.chatRepository.truncateFrom(conversationId, messageId) }
                 _state.update { it.copy(messages = remaining, isStreaming = false, streamingMessageId = null) }
                 if (remaining.isEmpty()) return@launchRequest
-                val current = app.settingsRepository.current()
+                val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
                 generateReply(conversationId, remaining, current)
             }
         }
@@ -2118,7 +2202,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             val updated = snapshot.messages.take(index) + message.copy(content = clean)
             _state.update { it.copy(messages = updated) }
-            val current = app.settingsRepository.current()
+            val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             generateReply(conversationId, updated, current)
         }
     }
@@ -2156,7 +2240,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         speechJob?.cancel()
         speechJob = viewModelScope.launch {
             if (!ttsPlaybackAllowed) return@launch
-            val current = app.settingsRepository.current()
+            val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             speakText(message.content, current)
         }
     }

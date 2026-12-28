@@ -258,7 +258,11 @@ class ChatEngine(
             allowedToolsOverride: List<ToolSpec>? = null,
         ): String = buildString {
             val activeAgent = AgentConfigPolicy.activeAgent(settings)
-            val jarvisIdentity = activeAgent == AgentId.JARVIS || settings.jarvisModeEnabled || settings.reetuStyle == ReetuStyle.JARVIS
+            val jarvisIdentity = if (settings.agentProfilesConfigured) {
+                activeAgent == AgentId.JARVIS
+            } else {
+                activeAgent == AgentId.JARVIS || settings.jarvisModeEnabled || settings.reetuStyle == ReetuStyle.JARVIS
+            }
             if (jarvisIdentity) {
                 if (activeAgent == AgentId.JARVIS || settings.jarvisModeEnabled) {
                     appendLine(

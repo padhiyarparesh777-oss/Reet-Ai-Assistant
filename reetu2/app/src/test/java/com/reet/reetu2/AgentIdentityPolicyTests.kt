@@ -3,7 +3,10 @@ package com.reet.reetu2
 import com.reet.reetu2.agent.AgentActivityLog
 import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.agent.AgentPhase
+import com.reet.reetu2.ai.AgentLoopRunner
 import com.reet.reetu2.ai.ChatEngine
+import com.reet.reetu2.ai.ChatTurn
+import com.reet.reetu2.ai.PhoneActionCall
 import com.reet.reetu2.ai.ToolPermission
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AgentMode
@@ -11,10 +14,13 @@ import com.reet.reetu2.core.AgentToolPermissions
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.ResponseStyle
+import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.core.TtsProviderType
+import com.reet.reetu2.phone.PhoneExecutionResult
 import com.reet.reetu2.ui.hud.JarvisCoreGeometryFactory
 import com.reet.reetu2.voice.NeuralTtsUtils
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -223,5 +229,118 @@ class AgentIdentityPolicyTests {
 
         assertEquals(6, NeuralTtsUtils.EDGE_FEMALE_VOICES.size)
         assertTrue(NeuralTtsUtils.edgeVoicesFor(AgentId.JARVIS).any { it.first.contains("PrabhatNeural") })
+    }
+
+    @Test
+    fun legacyMigrationKeepsFlatConfigWhileSeparatingAgentDefaultsAndPrompts() {
+        val legacy = AppSettings(
+            phoneControlEnabled = false,
+            allowAiPhoneActions = false,
+            autoSaveMemories = false,
+            notificationFeedEnabled = false,
+            customInstructions = "Keep it short",
+            activeModelKey = "groq::llama-3.3-70b-versatile",
+            reetuStyle = ReetuStyle.JARVIS,
+            jarvisModeEnabled = true,
+        )
+        val jarvisProfile = AgentConfigPolicy.profileFor(legacy, AgentId.JARVIS)
+        assertEquals(AgentMode.SYSTEM_CONTROL, jarvisProfile.mode)
+        assertEquals(ResponseStyle.CONCISE, jarvisProfile.responseStyle)
+        assertEquals("Keep it short", jarvisProfile.customInstructions)
+        assertEquals("groq::llama-3.3-70b-versatile", jarvisProfile.modelKey)
+        assertFalse(jarvisProfile.permissions.phoneControlEnabled)
+        assertFalse(jarvisProfile.permissions.memoryEnabled)
+        assertFalse(jarvisProfile.permissions.notificationsAndEmailEnabled)
+        assertTrue(jarvisProfile.edgeVoice.contains("PrabhatNeural"))
+
+        val reetProfile = AgentConfigPolicy.profileFor(legacy, AgentId.REET)
+        assertEquals(legacy.responseStyle, reetProfile.responseStyle)
+        assertTrue(reetProfile.edgeVoice.contains("NeerjaExpressiveNeural"))
+        assertFalse(reetProfile.permissions.notificationsAndEmailEnabled)
+
+        // Configured REET remains REET even if the legacy flat style was JARVIS.
+        val configuredReet = AgentConfigPolicy.switchAgent(
+            legacy.copy(activeAgent = AgentId.REET, jarvisModeEnabled = false),
+            AgentId.REET,
+        )
+        assertTrue(configuredReet.agentProfilesConfigured)
+        assertEquals(AgentId.REET, configuredReet.activeAgent)
+        assertEquals(ReetuStyle.JARVIS, configuredReet.reetuStyle)
+        val reetPrompt = ChatEngine.buildSystemPrompt(settings = configuredReet)
+        assertTrue(reetPrompt.contains("You are REET AI"))
+        assertFalse(reetPrompt.contains("You are JARVIS AI"))
+
+        // Independent notification/email permission projects through effective settings.
+        val notificationsOff = AgentConfigPolicy.updateProfile(configuredReet, AgentId.REET) { profile ->
+            profile.copy(permissions = profile.permissions.copy(notificationsAndEmailEnabled = false))
+        }
+        assertFalse(notificationsOff.notificationFeedEnabled)
+        assertTrue(notificationsOff.jarvisProfile.permissions.notificationsAndEmailEnabled)
+        val notificationsBackOn = AgentConfigPolicy.updateProfile(notificationsOff, AgentId.REET) { profile ->
+            profile.copy(permissions = profile.permissions.copy(notificationsAndEmailEnabled = true))
+        }
+        assertTrue(notificationsBackOn.notificationFeedEnabled)
+    }
+
+    @Test
+    fun configuredResearchAgentBlocksDisallowedToolsBeforeExecution() = runBlocking {
+        val base = AppSettings(
+            activeModelKey = "free::openai-fast",
+            phoneControlEnabled = true,
+            allowAiPhoneActions = true,
+            autoExecuteActions = true,
+            multiStepAgent = true,
+            screenVisionContextEnabled = true,
+            autoSaveMemories = true,
+            notificationFeedEnabled = true,
+        )
+        var settings = AgentConfigPolicy.switchAgent(base, AgentId.JARVIS)
+        settings = AgentConfigPolicy.updateProfile(settings, AgentId.JARVIS) { profile ->
+            profile.copy(
+                mode = AgentMode.RESEARCH_AGENT,
+                permissions = profile.permissions.copy(
+                    phoneControlEnabled = true,
+                    aiPhoneActionsEnabled = true,
+                    memoryEnabled = true,
+                ),
+            )
+        }
+        assertEquals(AgentId.JARVIS, settings.activeAgent)
+        val researchProfile = AgentConfigPolicy.profileFor(settings)
+        val researchTools = AgentConfigPolicy.filterAllowedTools(
+            researchProfile,
+            setOf(ToolPermission.NONE, ToolPermission.ACCESSIBILITY, ToolPermission.WRITE_SETTINGS, ToolPermission.DND_ACCESS),
+        ).map { it.name }.toSet()
+        assertTrue("done" in researchTools)
+        assertTrue("wait" in researchTools)
+        assertFalse("open_app" in researchTools)
+
+        var executed = 0
+        val outcome = AgentLoopRunner.run(
+            initialTurns = listOf(ChatTurn("user", "Research karo aur YouTube kholo")),
+            settings = settings,
+            conversationId = 9L,
+            lastUserPrompt = "Research karo aur YouTube kholo",
+            speakOverride = false,
+            voiceMuted = true,
+            streamRound = { _, _, _ ->
+                AgentLoopRunner.StreamRoundResult(
+                    ok = true,
+                    text = "Research shuru kar raha hoon.",
+                    modelLabel = "Test",
+                    toolCalls = listOf(PhoneActionCall("open_app", mapOf("app" to "YouTube"))),
+                )
+            },
+            executeTool = { call, _ ->
+                executed++
+                PhoneExecutionResult(tool = call.tool, ok = true, message = "Should not execute")
+            },
+            delayFn = {},
+        )
+        assertEquals(0, executed)
+        val blocked = outcome.actionOutcomes.single()
+        assertFalse(blocked.ok)
+        assertTrue(blocked.message.contains("disabled for JARVIS AI"))
+        assertTrue(blocked.message.contains(AgentMode.RESEARCH_AGENT.label))
     }
 }

@@ -740,16 +740,7 @@ private fun SettingsRoot(
                         subtitle = "Sci-fi tunnel intro, sky-blue + black room, enlarged yellow orb and auto-switching Jarvis agent. Bolo: \"Jarvis mode on\".",
                         checked = settings.jarvisModeEnabled,
                         onCheckedChange = { enabled ->
-                            viewModel.updateSettings {
-                                it.copy(
-                                    jarvisModeEnabled = enabled,
-                                    hudDashboardMode = if (enabled) {
-                                        HudDashboardMode.JARVIS_DASHBOARD
-                                    } else {
-                                        it.hudDashboardMode
-                                    },
-                                )
-                            }
+                            viewModel.setJarvisModeEnabled(enabled)
                         },
                         icon = Icons.Outlined.AutoAwesome,
                     )

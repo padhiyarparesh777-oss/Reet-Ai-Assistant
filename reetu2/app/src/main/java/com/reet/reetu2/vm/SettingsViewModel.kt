@@ -16,7 +16,9 @@ import com.reet.reetu2.ai.ProxyConfig
 import com.reet.reetu2.cloud.FirebaseConfigParser
 import com.reet.reetu2.cloud.GoogleProfile
 import com.reet.reetu2.cloud.ProfileIdentity
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.MemoryItem
 import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.ProviderConfig
@@ -130,6 +132,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(settings = transform(it.settings)) }
         viewModelScope.launch {
             app.settingsRepository.update(transform)
+        }
+    }
+
+    /** Switches between JARVIS AI and REET AI atomically like the HUD/voice toggle. */
+    fun setJarvisModeEnabled(enabled: Boolean) {
+        val target = if (enabled) AgentId.JARVIS else AgentId.REET
+        _state.update {
+            val next = it.settings.copy(
+                activeAgent = target,
+                jarvisModeEnabled = enabled,
+                hudDashboardMode = if (enabled) HudDashboardMode.JARVIS_DASHBOARD else it.settings.hudDashboardMode,
+            )
+            it.copy(settings = next)
+        }
+        viewModelScope.launch {
+            app.settingsRepository.switchActiveAgent(target)
+            if (enabled) app.settingsRepository.setHudDashboardMode(HudDashboardMode.JARVIS_DASHBOARD)
         }
     }
 

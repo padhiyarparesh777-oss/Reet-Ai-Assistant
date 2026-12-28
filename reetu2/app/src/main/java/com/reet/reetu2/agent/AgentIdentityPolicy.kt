@@ -61,6 +61,8 @@ object AgentConfigPolicy {
     )
 
     private val RESEARCH_TOOLS = setOf(
+        "wait",
+        "done",
         "device_status",
         "get_battery",
         "list_memories",
@@ -133,6 +135,15 @@ object AgentConfigPolicy {
     fun profileFor(settings: AppSettings, agentId: AgentId = activeAgent(settings)): AgentProfileConfig {
         if (!settings.agentProfilesConfigured) {
             val base = if (agentId == AgentId.JARVIS) defaultJarvisProfile() else defaultReetProfile()
+            val flatPermissions = AgentToolPermissions(
+                phoneControlEnabled = settings.phoneControlEnabled,
+                aiPhoneActionsEnabled = settings.allowAiPhoneActions,
+                multiStepAutomationEnabled = settings.multiStepAgent,
+                screenVisionEnabled = settings.screenVisionContextEnabled,
+                webSearchEnabled = settings.webSearchEnabled,
+                memoryEnabled = settings.autoSaveMemories,
+                notificationsAndEmailEnabled = settings.notificationFeedEnabled,
+            )
             return if (agentId == AgentId.REET) {
                 base.copy(
                     customInstructions = settings.customInstructions,
@@ -147,18 +158,19 @@ object AgentConfigPolicy {
                     speechLanguage = settings.speechLanguage,
                     modelKey = settings.activeModelKey,
                     fallbackModelKey = settings.fallbackModelKey,
-                    permissions = AgentToolPermissions(
-                        phoneControlEnabled = settings.phoneControlEnabled,
-                        aiPhoneActionsEnabled = settings.allowAiPhoneActions,
-                        multiStepAutomationEnabled = settings.multiStepAgent,
-                        screenVisionEnabled = settings.screenVisionContextEnabled,
-                        webSearchEnabled = settings.webSearchEnabled,
-                        memoryEnabled = settings.autoSaveMemories,
-                        notificationsAndEmailEnabled = settings.notificationFeedEnabled,
-                    ),
+                    permissions = flatPermissions,
                 )
             } else {
-                base
+                // Legacy migration keeps the user's existing flat permissions/model/instructions,
+                // but JARVIS keeps its own tactical mode, concise style, and male voice defaults.
+                base.copy(
+                    customInstructions = settings.customInstructions,
+                    language = settings.language,
+                    ttsProvider = settings.ttsProvider,
+                    modelKey = settings.activeModelKey,
+                    fallbackModelKey = settings.fallbackModelKey,
+                    permissions = flatPermissions,
+                )
             }
         }
         return when (agentId) {
@@ -199,6 +211,7 @@ object AgentConfigPolicy {
             multiStepAgent = profile.permissions.multiStepAutomationEnabled,
             screenVisionContextEnabled = profile.permissions.screenVisionEnabled,
             autoSaveMemories = profile.permissions.memoryEnabled,
+            notificationFeedEnabled = profile.permissions.notificationsAndEmailEnabled,
             agentProfilesConfigured = true,
         )
     }
@@ -269,31 +282,11 @@ object AgentConfigPolicy {
         }
         return baseOsAllowed.filter { spec ->
             if (!perms.memoryEnabled && spec.name in MEMORY_TOOLS) return@filter false
-            if (!perms.screenVisionEnabled && spec.name in SCREEN_VISION_TOOLS) {
-                if (spec.requiredPermission == ToolPermission.ACCESSIBILITY) return@filter false
-            }
-            when (agentConfig.mode) {
-                AgentMode.RESEARCH_AGENT ->
-                    spec.name in RESEARCH_TOOLS || (perms.memoryEnabled && spec.name in MEMORY_TOOLS)
-                AgentMode.PERSONAL_COMPANION ->
-                    spec.name in RESEARCH_TOOLS || spec.name in MEMORY_TOOLS || spec.name in NON_CONTROL_SAFE_TOOLS ||
-                        spec.name in setOf(
-                            "open_app",
-                            "play_music",
-                            "media_control",
-                            "play_youtube",
-                            "play_spotify",
-                            "set_alarm",
-                            "set_timer",
-                            "set_auto_rotate",
-                            "quick_toggle",
-                            "set_brightness",
-                            "set_volume",
-                            "toggle_flashlight",
-                        )
-                AgentMode.INTELLIGENT_ASSISTANT,
-                AgentMode.SYSTEM_CONTROL,
-                AgentMode.AUTOMATION_AGENT -> true
+            if (!perms.screenVisionEnabled && spec.name in SCREEN_VISION_TOOLS) return@filter false
+            if (agentConfig.mode == AgentMode.RESEARCH_AGENT) {
+                spec.name in RESEARCH_TOOLS
+            } else {
+                true
             }
         }
     }
