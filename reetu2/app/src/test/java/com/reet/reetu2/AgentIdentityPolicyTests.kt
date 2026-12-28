@@ -255,7 +255,11 @@ class AgentIdentityPolicyTests {
 
         val reetProfile = AgentConfigPolicy.profileFor(legacy, AgentId.REET)
         assertEquals(legacy.responseStyle, reetProfile.responseStyle)
-        assertTrue(reetProfile.edgeVoice.contains("NeerjaExpressiveNeural"))
+        assertEquals(legacy.edgeVoice, reetProfile.edgeVoice)
+        assertEquals(
+            AgentConfigPolicy.DEFAULT_REET_EDGE_VOICE,
+            AgentConfigPolicy.profileFor(legacy.copy(edgeVoice = ""), AgentId.REET).edgeVoice,
+        )
         assertFalse(reetProfile.permissions.notificationsAndEmailEnabled)
 
         // Configured REET remains REET even if the legacy flat style was JARVIS.
