@@ -15,27 +15,38 @@ import com.reet.reetu2.audio.OrbAudioBus
 /**
  * Speech-to-text wrapper around Android's [SpeechRecognizer].
  *
- * Designed for continuous, low-latency hands-free sessions:
- * - Reuses an active [SpeechRecognizer] instance across consecutive turns when mode matches
- *   to minimize teardown/bind latency and redundant Google earcon chimes.
- * - Briefly suppresses system/media earcon beeps around `startListening()` and restores the
- *   exact original unmuted streams on `onReadyForSpeech()` (or a 350ms failsafe timeout).
- * - Reports raw error codes via [onErrorCode] so continuous callers can restart immediately on
- *   `ERROR_NO_MATCH` / `ERROR_SPEECH_TIMEOUT` while halting cleanly on permission denial.
+ * Designed for glitch-free continuous hands-free sessions:
+ * - Binds every [RecognitionListener] instance to a monotonic [sessionSeq] so late Binder IPC
+ *   callbacks from an older cancelled/stopped recognizer can NEVER kill a newly started session.
+ * - Uses a short settle delay when tearing down & recreating an active/errored recognizer so
+ *   Android's RecognitionService & AudioRecord HAL release cleanly without `ERROR_RECOGNIZER_BUSY`.
+ * - Avoids muting `STREAM_MUSIC` (which triggers OEM audio routing resets during capture).
+ * - Configures conversational silence lengths so natural pauses while speaking do not chop words.
  */
 class SpeechInput(private val context: Context) {
 
     private var recognizer: SpeechRecognizer? = null
+
     @Volatile
     private var sessionActive = false
+
     @Volatile
     private var resultDelivered = false
+
+    @Volatile
     private var sessionSeq = 0
+
+    @Volatile
+    private var recognizerBusyInService = false
+
+    @Volatile
+    private var speechDetectedInSession = false
+
     private var activeLanguageTag = "en-IN"
     private var usingOnDevice = false
     private var fallbackAttempted = false
     private var onDeviceAvailable = false
-    private var recognizerOnDevice = false
+    private var pendingStartRunnable: Runnable? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mutedStreams = mutableListOf<Int>()
@@ -49,10 +60,14 @@ class SpeechInput(private val context: Context) {
     var onError: ((String) -> Unit)? = null
     var onErrorCode: ((Int, String) -> Unit)? = null
     var onListeningChanged: ((Boolean) -> Unit)? = null
+
     /** Emitted while the recognizer has stopped hearing speech and is finalizing results. */
     var onTranscribing: ((Boolean) -> Unit)? = null
+
     /** Normalized microphone RMS energy in 0f..1f for HUD orb reactivity. */
     var onRmsChanged: ((Float) -> Unit)? = null
+
+    fun isBusyOrStarting(): Boolean = sessionActive || pendingStartRunnable != null
 
     fun isAvailable(): Boolean =
         SpeechRecognizer.isRecognitionAvailable(context) ||
@@ -60,7 +75,12 @@ class SpeechInput(private val context: Context) {
                 runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false))
 
     fun start(languageTag: String = "en-IN") {
+        val hadActiveOrOldRecognizer = recognizer != null || recognizerBusyInService || pendingStartRunnable != null
+        val settleMs = if (recognizerBusyInService) RESTART_AFTER_ACTIVE_DELAY_MS else if (recognizer != null) RESTART_AFTER_CLEAN_DELAY_MS else 0L
         cancelPendingSessionOnly()
+        if (hadActiveOrOldRecognizer) {
+            cleanupRecognizer()
+        }
         activeLanguageTag = languageTag
         onDeviceAvailable = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -78,20 +98,31 @@ class SpeechInput(private val context: Context) {
             return
         }
         fallbackAttempted = false
-        startInternal(useOnDevice = !SpeechRecognizer.isRecognitionAvailable(context) && onDeviceAvailable)
+        val preferOnDevice = !SpeechRecognizer.isRecognitionAvailable(context) && onDeviceAvailable
+        sessionActive = true
+        resultDelivered = false
+        val seq = ++sessionSeq
+        if (settleMs > 0L) {
+            val runnable = Runnable {
+                pendingStartRunnable = null
+                if (seq == sessionSeq && sessionActive) {
+                    startInternal(useOnDevice = preferOnDevice, expectedSeq = seq)
+                }
+            }
+            pendingStartRunnable = runnable
+            mainHandler.postDelayed(runnable, settleMs)
+        } else {
+            startInternal(useOnDevice = preferOnDevice, expectedSeq = seq)
+        }
     }
 
-    private fun startInternal(useOnDevice: Boolean) {
-        val canReuse = recognizer != null && recognizerOnDevice == useOnDevice
-        if (!canReuse) {
-            cleanupRecognizer()
-        } else {
-            runCatching { recognizer?.cancel() }
-        }
-        sessionActive = false
+    private fun startInternal(useOnDevice: Boolean, expectedSeq: Int) {
+        if (expectedSeq != sessionSeq || !sessionActive) return
+        cleanupRecognizer()
         resultDelivered = false
+        speechDetectedInSession = false
 
-        val speech = recognizer ?: runCatching {
+        val speech = runCatching {
             if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             } else {
@@ -99,16 +130,17 @@ class SpeechInput(private val context: Context) {
             }
         }.getOrNull()?.also { created ->
             recognizer = created
-            recognizerOnDevice = useOnDevice
-            attachListener(created)
+            attachListener(created, expectedSeq)
         }
 
         if (speech == null) {
             if (!useOnDevice && onDeviceAvailable && !fallbackAttempted) {
                 fallbackAttempted = true
-                startInternal(useOnDevice = true)
+                startInternal(useOnDevice = true, expectedSeq = expectedSeq)
                 return
             }
+            sessionActive = false
+            recognizerBusyInService = false
             onListeningChanged?.invoke(false)
             onTranscribing?.invoke(false)
             onErrorCode?.invoke(SpeechRecognizer.ERROR_CLIENT, UNAVAILABLE_MESSAGE)
@@ -117,9 +149,6 @@ class SpeechInput(private val context: Context) {
         }
 
         usingOnDevice = useOnDevice
-        sessionActive = true
-        resultDelivered = false
-        sessionSeq++
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -127,9 +156,9 @@ class SpeechInput(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguageTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 250L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 800L)
             if (useOnDevice) {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
@@ -137,13 +166,14 @@ class SpeechInput(private val context: Context) {
         if (silentActivation) {
             suppressStartEarconBriefly()
         }
+        recognizerBusyInService = true
         runCatching { speech.startListening(intent) }
             .onFailure { failure ->
                 restoreSuppressedEarconStreams()
                 cleanupRecognizer()
                 if (!useOnDevice && onDeviceAvailable && !fallbackAttempted) {
                     fallbackAttempted = true
-                    startInternal(useOnDevice = true)
+                    startInternal(useOnDevice = true, expectedSeq = expectedSeq)
                     return@onFailure
                 }
                 sessionActive = false
@@ -156,19 +186,22 @@ class SpeechInput(private val context: Context) {
             }
     }
 
-    private fun attachListener(speech: SpeechRecognizer) {
+    private fun attachListener(speech: SpeechRecognizer, boundSeq: Int) {
         speech.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                if (boundSeq != sessionSeq || !sessionActive) return
                 restoreSuppressedEarconStreams()
-                if (!sessionActive) return
                 onTranscribing?.invoke(false)
                 onListeningChanged?.invoke(true)
             }
 
-            override fun onBeginningOfSpeech() = Unit
+            override fun onBeginningOfSpeech() {
+                if (boundSeq != sessionSeq || !sessionActive) return
+                speechDetectedInSession = true
+            }
 
             override fun onRmsChanged(rmsdB: Float) {
-                if (!sessionActive) return
+                if (boundSeq != sessionSeq || !sessionActive) return
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                 emitRms(normalized)
             }
@@ -176,14 +209,18 @@ class SpeechInput(private val context: Context) {
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
-                if (!sessionActive || resultDelivered) return
+                if (boundSeq != sessionSeq || !sessionActive || resultDelivered) return
                 emitRms(0f)
-                onTranscribing?.invoke(true)
+                if (speechDetectedInSession) {
+                    onTranscribing?.invoke(true)
+                }
                 onListeningChanged?.invoke(false)
             }
 
             override fun onError(error: Int) {
+                if (boundSeq != sessionSeq) return
                 restoreSuppressedEarconStreams()
+                recognizerBusyInService = false
                 if (!sessionActive || resultDelivered) return
                 val canFallback = !usingOnDevice &&
                     onDeviceAvailable &&
@@ -193,21 +230,14 @@ class SpeechInput(private val context: Context) {
                         error == SpeechRecognizer.ERROR_SERVER)
                 if (canFallback) {
                     fallbackAttempted = true
-                    sessionActive = false
                     cleanupRecognizer()
                     emitRms(0f)
                     onTranscribing?.invoke(false)
-                    startInternal(useOnDevice = true)
+                    startInternal(useOnDevice = true, expectedSeq = boundSeq)
                     return
                 }
                 sessionActive = false
-                if (error == SpeechRecognizer.ERROR_CLIENT ||
-                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                    error == SpeechRecognizer.ERROR_AUDIO ||
-                    error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
-                ) {
-                    cleanupRecognizer()
-                }
+                cleanupRecognizer()
                 emitRms(0f)
                 onTranscribing?.invoke(false)
                 onListeningChanged?.invoke(false)
@@ -217,7 +247,9 @@ class SpeechInput(private val context: Context) {
             }
 
             override fun onResults(results: Bundle?) {
+                if (boundSeq != sessionSeq) return
                 restoreSuppressedEarconStreams()
+                recognizerBusyInService = false
                 if (!sessionActive || resultDelivered) return
                 resultDelivered = true
                 sessionActive = false
@@ -239,31 +271,36 @@ class SpeechInput(private val context: Context) {
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
-                if (!sessionActive || resultDelivered) return
+                if (boundSeq != sessionSeq || !sessionActive || resultDelivered) return
                 val text = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                     ?.trim()
                     .orEmpty()
-                if (text.isNotEmpty()) onPartial?.invoke(text)
+                if (text.isNotEmpty()) {
+                    speechDetectedInSession = true
+                    onPartial?.invoke(text)
+                }
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
     }
 
-    /** Stops the active utterance cleanly without destroying a reusable recognizer. */
+    /** Stops the active utterance cleanly and releases recognizer resources. */
     fun stop() {
         cancelPendingSessionOnly()
         cleanupRecognizer()
     }
 
     private fun cancelPendingSessionOnly() {
+        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStartRunnable = null
         sessionSeq++
         sessionActive = false
         resultDelivered = false
+        speechDetectedInSession = false
         restoreSuppressedEarconStreams()
-        runCatching { recognizer?.cancel() }
         emitRms(0f)
         onTranscribing?.invoke(false)
         onListeningChanged?.invoke(false)
@@ -280,17 +317,10 @@ class SpeechInput(private val context: Context) {
         restoreSuppressedEarconStreams()
         val am = runCatching { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull() ?: return
         runCatching {
-            val candidates = buildList {
-                add(AudioManager.STREAM_SYSTEM)
-                if (!am.isMusicActive) add(AudioManager.STREAM_MUSIC)
-            }
-            for (stream in candidates) {
-                if (!am.isStreamMute(stream)) {
-                    am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
-                    mutedStreams.add(stream)
-                }
-            }
-            if (mutedStreams.isNotEmpty()) {
+            // Mute only STREAM_SYSTEM briefly to suppress Google's start chime without disrupting STREAM_MUSIC / HAL routing.
+            if (!am.isStreamMute(AudioManager.STREAM_SYSTEM)) {
+                am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+                mutedStreams.add(AudioManager.STREAM_SYSTEM)
                 mainHandler.postDelayed(unmuteRunnable, EARCON_MUTE_MAX_MS)
             }
         }
@@ -322,9 +352,10 @@ class SpeechInput(private val context: Context) {
     private fun cleanupRecognizer() {
         val current = recognizer
         recognizer = null
-        recognizerOnDevice = false
+        val wasBusy = recognizerBusyInService
+        recognizerBusyInService = false
         runCatching {
-            current?.cancel()
+            if (wasBusy) current?.cancel()
             current?.destroy()
         }
     }
@@ -353,7 +384,9 @@ class SpeechInput(private val context: Context) {
     }
 
     companion object {
-        private const val EARCON_MUTE_MAX_MS = 350L
+        private const val EARCON_MUTE_MAX_MS = 260L
+        private const val RESTART_AFTER_CLEAN_DELAY_MS = 70L
+        private const val RESTART_AFTER_ACTIVE_DELAY_MS = 160L
         const val UNAVAILABLE_MESSAGE =
             "Voice recognition is device par available nahi hai — Chat me type karke use karein."
     }

@@ -231,4 +231,35 @@ class VoicePipelineSpeedTests {
         assertEquals(0, warmUps)
         assertFalse(result.attemptedLabels.any { it.contains("auto:fast") || it.contains("auto:smart") })
     }
+
+    @Test
+    fun continuousMicBackoffAndForegroundExclusivityPreventStopStartGlitches() {
+        val busyCode = android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+        assertFalse(com.reet.reetu2.voice.ContinuousListeningPolicy.isFastRestartError(busyCode))
+        assertEquals(250L, com.reet.reetu2.voice.ContinuousListeningPolicy.retryDelayMs(busyCode, 1))
+        assertEquals(600L, com.reet.reetu2.voice.ContinuousListeningPolicy.retryDelayMs(busyCode, 2))
+        assertEquals(1_200L, com.reet.reetu2.voice.ContinuousListeningPolicy.retryDelayMs(busyCode, 3))
+
+        val fgAction = com.reet.reetu2.phone.BackgroundListeningPolicy.decide(
+            stopping = false,
+            settingsLoaded = true,
+            foreground = true,
+            screenInteractive = true,
+            deviceLocked = false,
+            hasMicPermission = true,
+            micForegroundTypeReady = true,
+            floatingPetEnabled = true,
+            backgroundListeningEnabled = true,
+            speaking = false,
+            speechPending = false,
+            streaming = false,
+            requestInFlight = false,
+            awaitingReply = false,
+            activeOrPending = true,
+            nowElapsed = 10_000L,
+            notBeforeElapsed = 0L,
+            audioBusy = false,
+        )
+        assertEquals(com.reet.reetu2.phone.BackgroundListeningAction.PAUSE, fgAction)
+    }
 }

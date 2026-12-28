@@ -1387,7 +1387,11 @@ class ReetFloatingPetService : Service() {
                 ContinuousListeningPolicy.isFastRestartError(code) -> {
                     consecutiveSpeechErrors = 0
                     listenNotBeforeElapsed = 0L
-                    if (!voiceSessionPausedByUser && lastSettings.backgroundListeningEnabled) {
+                    if (!voiceSessionPausedByUser &&
+                        lastSettings.backgroundListeningEnabled &&
+                        !ReetForegroundBus.isForeground.value &&
+                        !stopping
+                    ) {
                         VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
                         mainHandler.removeCallbacks(resumeListeningRunnable)
                         mainHandler.postDelayed(
@@ -1400,7 +1404,12 @@ class ReetFloatingPetService : Service() {
                     consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
                     val delayMs = ContinuousListeningPolicy.retryDelayMs(code, consecutiveSpeechErrors)
                     listenNotBeforeElapsed = SystemClock.elapsedRealtime() + delayMs
-                    if (!voiceSessionPausedByUser && lastSettings.backgroundListeningEnabled && delayMs < 10_000L) {
+                    if (!voiceSessionPausedByUser &&
+                        lastSettings.backgroundListeningEnabled &&
+                        !ReetForegroundBus.isForeground.value &&
+                        !stopping &&
+                        delayMs < 10_000L
+                    ) {
                         mainHandler.removeCallbacks(resumeListeningRunnable)
                         mainHandler.postDelayed(resumeListeningRunnable, delayMs)
                     }

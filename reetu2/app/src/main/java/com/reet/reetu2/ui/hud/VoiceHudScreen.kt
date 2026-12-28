@@ -181,9 +181,12 @@ fun VoiceHudScreen(
 
     var listening by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
+    var startPending by remember { mutableStateOf(false) }
     var rmsLevel by remember { mutableFloatStateOf(0f) }
     var continuousVoiceMode by rememberSaveable { mutableStateOf(false) }
     var hudErrorRestartTick by remember { mutableIntStateOf(0) }
+    var consecutiveSpeechErrors by remember { mutableIntStateOf(0) }
+    var restartDelayMs by remember { mutableLongStateOf(ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS) }
     var micDeniedNeedsSettings by remember {
         mutableStateOf(PermissionPrefs.isMicPermanentlyDenied(context))
     }
@@ -255,6 +258,7 @@ fun VoiceHudScreen(
                 refreshPermissions()
             }
             if (event == Lifecycle.Event.ON_STOP) {
+                startPending = false
                 speech.stop()
                 listening = false
                 transcribing = false
@@ -306,14 +310,17 @@ fun VoiceHudScreen(
     }
 
     fun startSpeechNow() {
-        listening = false
-        transcribing = false
-        rmsLevel = 0f
+        if (listening || transcribing || startPending || speech.isBusyOrStarting()) return
         if (!speech.isAvailable()) {
+            startPending = false
             localActing = false
             toast(SpeechInput.UNAVAILABLE_MESSAGE)
             return
         }
+        startPending = true
+        listening = false
+        transcribing = false
+        rmsLevel = 0f
         chatViewModel.stopSpeaking()
         chatViewModel.warmUpVoiceEngine()
         speech.start(latestSettings.speechLanguage)
@@ -386,21 +393,30 @@ fun VoiceHudScreen(
         }
         speech.onListeningChanged = { active ->
             listening = active
-            if (active) transcribing = false
+            if (active) {
+                startPending = false
+                transcribing = false
+                consecutiveSpeechErrors = 0
+                restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
+            }
             if (!active) rmsLevel = 0f
         }
         speech.onTranscribing = { active ->
             transcribing = active
             if (active) {
+                startPending = false
                 listening = false
                 rmsLevel = 0f
             }
         }
         speech.onRmsChanged = { rmsLevel = it }
         speech.onFinal = { finalText ->
+            startPending = false
             listening = false
             transcribing = false
             rmsLevel = 0f
+            consecutiveSpeechErrors = 0
+            restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
 
             val currentSettings = latestSettings
             val nowElapsed = SystemClock.elapsedRealtime()
@@ -418,6 +434,7 @@ fun VoiceHudScreen(
                     val wakeLabel = currentSettings.customWakeWord.trim().ifBlank { "Reet" }
                     OrbCaptionBus.publishStatus("Bolo \"$wakeLabel\"...")
                     if (continuousVoiceMode) {
+                        restartDelayMs = 260L
                         hudErrorRestartTick += 1
                     }
                 }
@@ -444,6 +461,7 @@ fun VoiceHudScreen(
             }
         }
         speech.onErrorCode = { code, err ->
+            startPending = false
             listening = false
             transcribing = false
             rmsLevel = 0f
@@ -451,6 +469,7 @@ fun VoiceHudScreen(
             OrbCaptionBus.finalizeUtterance()
             when {
                 ContinuousListeningPolicy.isFatalStopError(code) -> {
+                    consecutiveSpeechErrors = 0
                     continuousVoiceMode = false
                     VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
                     toast(
@@ -463,16 +482,28 @@ fun VoiceHudScreen(
                     if (err.contains("permission", ignoreCase = true)) onOpenPermissions()
                 }
                 continuousVoiceMode && ContinuousListeningPolicy.isFastRestartError(code) -> {
+                    consecutiveSpeechErrors = 0
+                    restartDelayMs = 260L
                     VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
                     hudErrorRestartTick += 1
                 }
                 else -> {
-                    toast(err)
-                    if (!isRingerSilent()) {
-                        view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-                    }
                     if (continuousVoiceMode) {
-                        hudErrorRestartTick += 1
+                        consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
+                        if (consecutiveSpeechErrors >= 5) {
+                            continuousVoiceMode = false
+                            VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
+                            toast("Mic service busy hai — dubara start karne ke liye orb tap karein.")
+                        } else {
+                            restartDelayMs = ContinuousListeningPolicy.retryDelayMs(code, consecutiveSpeechErrors)
+                                .coerceAtLeast(350L)
+                            hudErrorRestartTick += 1
+                        }
+                    } else {
+                        toast(err)
+                        if (!isRingerSilent()) {
+                            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                        }
                     }
                 }
             }
@@ -513,23 +544,38 @@ fun VoiceHudScreen(
         }
     }
 
-    // Auto-resume continuous voice listening on foreground HUD immediately after reply/action finishes,
-    // and keep the mic available mid-task (unless TTS is speaking) so follow-up instructions queue up.
+    // Start-watchdog: recovers cleanly if Google SpeechRecognizer stalls before onReadyForSpeech().
+    LaunchedEffect(startPending) {
+        if (!startPending) return@LaunchedEffect
+        delay(4_500L)
+        if (startPending && !listening && !transcribing) {
+            startPending = false
+            speech.stop()
+            consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
+            if (continuousVoiceMode && consecutiveSpeechErrors < 5) {
+                restartDelayMs = 600L
+                hudErrorRestartTick += 1
+            } else if (consecutiveSpeechErrors >= 5) {
+                continuousVoiceMode = false
+            }
+        }
+    }
+
+    // Auto-resume continuous voice listening on foreground HUD without double-starting while binding.
     LaunchedEffect(
         continuousVoiceMode,
         hudErrorRestartTick,
         listening,
         transcribing,
-        localActing,
-        chatState.isStreaming,
-        chatState.requestInFlight,
+        startPending,
         chatState.speaking,
         chatState.speechPending,
         chatState.pendingConfirmation?.createdAtMs,
     ) {
         if (!continuousVoiceMode) return@LaunchedEffect
         if (chatState.speaking || chatState.speechPending) {
-            if (listening || transcribing) {
+            if (listening || transcribing || startPending) {
+                startPending = false
                 speech.stop()
                 listening = false
                 transcribing = false
@@ -537,12 +583,15 @@ fun VoiceHudScreen(
             }
             return@LaunchedEffect
         }
-        if (listening || transcribing) return@LaunchedEffect
+        if (listening || transcribing || startPending || speech.isBusyOrStarting()) return@LaunchedEffect
         if (chatState.pendingConfirmation != null) return@LaunchedEffect
-        delay(ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS)
-        if (continuousVoiceMode && !listening && !transcribing &&
-            !chatState.speaking && !chatState.speechPending
+        delay(restartDelayMs.coerceAtLeast(ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS))
+        if (continuousVoiceMode && !listening && !transcribing && !startPending &&
+            !speech.isBusyOrStarting() &&
+            !chatState.speaking && !chatState.speechPending &&
+            chatState.pendingConfirmation == null
         ) {
+            restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
             beginListeningOrRequestMic()
         }
     }
@@ -551,6 +600,8 @@ fun VoiceHudScreen(
         if (stopBusSeq > handledStopBusSeq) {
             handledStopBusSeq = stopBusSeq
             continuousVoiceMode = false
+            startPending = false
+            consecutiveSpeechErrors = 0
             speech.stop()
             listening = false
             transcribing = false
@@ -646,6 +697,8 @@ fun VoiceHudScreen(
                     context,
                     Manifest.permission.RECORD_AUDIO,
                 ) == PackageManager.PERMISSION_GRANTED
+                consecutiveSpeechErrors = 0
+                restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
                 lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
                 if (hasMic && speech.isAvailable()) {
                     continuousVoiceMode = true
@@ -657,6 +710,8 @@ fun VoiceHudScreen(
             }
             OrbState.LISTENING -> {
                 continuousVoiceMode = false
+                startPending = false
+                consecutiveSpeechErrors = 0
                 VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 speech.stop()
                 listening = false
@@ -672,6 +727,8 @@ fun VoiceHudScreen(
                         context,
                         Manifest.permission.RECORD_AUDIO,
                     ) == PackageManager.PERMISSION_GRANTED
+                    consecutiveSpeechErrors = 0
+                    restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
                     lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
                     if (hasMic && speech.isAvailable()) {
                         continuousVoiceMode = true
@@ -686,6 +743,8 @@ fun VoiceHudScreen(
             }
             OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING -> {
                 continuousVoiceMode = false
+                startPending = false
+                consecutiveSpeechErrors = 0
                 VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 speech.stop()
                 listening = false
@@ -735,6 +794,7 @@ fun VoiceHudScreen(
     )
 
     val onStopListeningOnly: () -> Unit = {
+        startPending = false
         speech.stop()
         listening = false
         transcribing = false
@@ -742,6 +802,9 @@ fun VoiceHudScreen(
     }
 
     val onStopAgentAll: () -> Unit = {
+        continuousVoiceMode = false
+        startPending = false
+        consecutiveSpeechErrors = 0
         speech.stop()
         listening = false
         transcribing = false
