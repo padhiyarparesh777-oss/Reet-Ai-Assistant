@@ -38,14 +38,14 @@ class MithiVoiceEngineTests {
         tmp.deleteOnExit()
         var compressedBytes = 0L
         val gzPairs = listOf(
-            "bert.onnx.gz" to "bert.onnx",
-            "decoder.onnx.gz" to "decoder.onnx",
-            "reader.onnx.gz" to "reader.onnx",
-            "writer_kv.onnx.gz" to "writer_kv.onnx",
-            "writer_mem.onnx.gz" to "writer_mem.onnx",
-            "depth.bin.gz" to "depth.bin",
-            "spiece.model.gz" to "spiece.model",
-            "old2new.npy.gz" to "old2new.npy",
+            "bert.onnx.mgz" to "bert.onnx",
+            "decoder.onnx.mgz" to "decoder.onnx",
+            "reader.onnx.mgz" to "reader.onnx",
+            "writer_kv.onnx.mgz" to "writer_kv.onnx",
+            "writer_mem.onnx.mgz" to "writer_mem.onnx",
+            "depth.bin.mgz" to "depth.bin",
+            "spiece.model.mgz" to "spiece.model",
+            "old2new.npy.mgz" to "old2new.npy",
         )
         for ((srcName, dstName) in gzPairs) {
             val src = File(assetsDir, srcName)
@@ -63,7 +63,7 @@ class MithiVoiceEngineTests {
             compressedBytes += src.length()
             src.copyTo(File(tmp, plain), overwrite = true)
         }
-        for (extra in listOf("espeak-ng-data.zip", "us_gold.json.gz", "us_silver.json.gz")) {
+        for (extra in listOf("espeak-ng-data.zip", "us_gold.json.mgz", "us_silver.json.mgz")) {
             val f = File(assetsDir, extra)
             assertTrue("Missing frontend asset $extra", f.isFile)
             compressedBytes += f.length()

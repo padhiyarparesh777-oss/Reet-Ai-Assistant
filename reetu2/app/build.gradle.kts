@@ -88,7 +88,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("gz", "json", "zip")
+        noCompress += listOf("mgz", "json", "zip")
     }
 
     testOptions {
