@@ -18,6 +18,7 @@ object VoxCpmTextProcessor {
     private val emojiAndSymbolsRegex = Regex("""[\p{So}\uFE0F\u200D✓✗•●▪]+""")
     private val parensRegex = Regex("""[()（）]""")
     private val multiSpaceRegex = Regex("""\s+""")
+    private val spaceBeforePunctRegex = Regex("""\s+([.,!?;:])""")
 
     fun prepareSpeechText(raw: String): String {
         val cleaned = raw
@@ -34,6 +35,7 @@ object VoxCpmTextProcessor {
             .replace("—", ", ")
             .replace("–", ", ")
             .replace(multiSpaceRegex, " ")
+            .replace(spaceBeforePunctRegex, "$1")
             .trim()
         if (cleaned.isBlank()) return ""
         return if (cleaned.length > 1100) {
