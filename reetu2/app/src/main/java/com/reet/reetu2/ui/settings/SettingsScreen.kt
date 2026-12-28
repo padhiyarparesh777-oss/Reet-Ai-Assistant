@@ -957,9 +957,11 @@ private fun SettingsRoot(
                 // 3) Voice & companion (voice controls live once in VoiceSettingsScreen)
                 SectionHeader("Voice & companion")
                 SettingsGroup {
+                    val voiceAgent = com.reet.reetu2.agent.AgentConfigPolicy.activeAgent(settings)
+                    val voiceSpec = com.reet.reetu2.voice.MithiVoiceCatalog.enforceVoiceForAgent(voiceAgent, settings.mithiVoiceId)
                     SettingRow(
                         title = "Voice replies & wake word",
-                        subtitle = "${settings.ttsProvider.label} · ${settings.speechLanguage} · Wake word ${if (settings.wakeWordEnabled) "on" else "off"}",
+                        subtitle = "Mithi v1 Edge · ${voiceSpec.displayName} · ${settings.speechLanguage} · Wake word ${if (settings.wakeWordEnabled) "on" else "off"}",
                         value = if (settings.voiceEnabled) "On" else "Off",
                         icon = Icons.Outlined.RecordVoiceOver,
                         showChevron = true,

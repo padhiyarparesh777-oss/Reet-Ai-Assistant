@@ -266,7 +266,7 @@ class SettingsRepository(context: Context) {
         transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
         transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
         mithiVoiceId = MithiVoiceCatalog.enforceVoiceForAgent(
-            if (this[Keys.ACTIVE_AGENT] == AgentId.JARVIS.name || (this[Keys.JARVIS_MODE] == true && this[Keys.ACTIVE_AGENT] == null)) {
+            if (this[Keys.ACTIVE_AGENT] == AgentId.JARVIS.name || (this[Keys.JARVIS_MODE_ENABLED] == true && this[Keys.ACTIVE_AGENT] == null)) {
                 AgentId.JARVIS
             } else {
                 AgentId.REET
