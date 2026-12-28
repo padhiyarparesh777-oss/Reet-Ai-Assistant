@@ -143,6 +143,7 @@ object AgentLoopRunner {
         onActionStepProgress: (List<ActionStep>) -> Unit = {},
         onPendingConfirmation: (PendingConfirmation) -> Unit = {},
         onSpeakEarlyChunk: suspend (String) -> Unit = {},
+        onSpeakFollowUpChunk: suspend (String) -> Unit = {},
         onPhaseChanged: (AgentPhase) -> Unit = {},
         nowMs: () -> Long = { System.currentTimeMillis() },
         elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
@@ -189,6 +190,9 @@ object AgentLoopRunner {
         var latestVisibleText = ""
         var pendingFromLoop: PendingConfirmation? = null
         var earlySpoken = false
+        var spokenRawCursor = 0
+        var spokenWordCount = 0
+        var firstRoundRawText = ""
 
         onPhaseChanged(AgentPhase.UNDERSTANDING)
         AgentActivityLog.record(
@@ -236,12 +240,29 @@ object AgentLoopRunner {
                     lastFlush = now
                     onVisiblePreview(PhoneActionProtocol.stripControlTagsForDisplay(buffer.toString()))
                 }
-                if (shouldSpeak && stepIndex == 0 && !earlySpoken && !roundEarlySpoken) {
-                    val earlyChunk = extractFirstSpeechChunk(buffer.toString())
-                    if (earlyChunk != null) {
-                        roundEarlySpoken = true
-                        earlySpoken = true
-                        onSpeakEarlyChunk(earlyChunk)
+                if (shouldSpeak && stepIndex == 0) {
+                    val snapshot = buffer.toString()
+                    if (!earlySpoken && !roundEarlySpoken) {
+                        extractFirstSpeechChunkWithCursor(
+                            rawStream = snapshot,
+                            minChars = 12,
+                            maxChars = 85,
+                        )?.let { (earlyChunk, cursor) ->
+                            roundEarlySpoken = true
+                            earlySpoken = true
+                            spokenRawCursor = cursor
+                            spokenWordCount += countWords(earlyChunk)
+                            onSpeakEarlyChunk(earlyChunk)
+                        }
+                    } else if (earlySpoken && spokenWordCount < 32 && spokenRawCursor < snapshot.length) {
+                        extractNextSpeechChunk(
+                            rawStream = snapshot,
+                            fromIndex = spokenRawCursor,
+                        )?.let { (nextChunk, nextCursor) ->
+                            spokenRawCursor = nextCursor
+                            spokenWordCount += countWords(nextChunk)
+                            onSpeakFollowUpChunk(nextChunk)
+                        }
                     }
                 }
             }
@@ -251,6 +272,9 @@ object AgentLoopRunner {
                 streamRound(workingTurns, screenSnapshot, onDelta)
             }
             finalResult = result
+            if (stepIndex == 0 && result.ok && firstRoundRawText.isEmpty()) {
+                firstRoundRawText = buffer.toString().ifBlank { result.text }
+            }
             if (!result.ok) {
                 onPhaseChanged(AgentPhase.ERROR)
                 AgentActivityLog.record(
@@ -833,6 +857,26 @@ object AgentLoopRunner {
             spokenSummary.isNotBlank() &&
             (!earlySpoken || allActionOutcomes.isNotEmpty() || pendingFromLoop != null)
 
+        if (shouldSpeak &&
+            earlySpoken &&
+            allActionOutcomes.isEmpty() &&
+            pendingFromLoop == null &&
+            resolvedResult?.ok == true &&
+            spokenWordCount < 35 &&
+            firstRoundRawText.length > spokenRawCursor
+        ) {
+            val rawTail = firstRoundRawText.substring(spokenRawCursor)
+            if (!rawTail.contains('[') && !rawTail.contains("REET_ACTION", ignoreCase = true)) {
+                val tailClean = conciseSpokenText(
+                    raw = rawTail,
+                    maxWords = (36 - spokenWordCount).coerceAtLeast(6),
+                )
+                if (tailClean.length >= 3) {
+                    onSpeakFollowUpChunk(tailClean)
+                }
+            }
+        }
+
         return RunOutcome(
             assembledBody = assembledBody,
             ok = ok,
@@ -856,30 +900,55 @@ object AgentLoopRunner {
         rawStream: String,
         minChars: Int = 20,
         maxChars: Int = 120,
-    ): String? {
+    ): String? = extractFirstSpeechChunkWithCursor(rawStream, minChars, maxChars)?.first
+
+    private fun extractFirstSpeechChunkWithCursor(
+        rawStream: String,
+        minChars: Int = 12,
+        maxChars: Int = 85,
+    ): Pair<String, Int>? {
         if (rawStream.contains('[') || rawStream.contains("REET_ACTION", ignoreCase = true)) {
             return null
         }
-        val clean = PhoneActionProtocol.stripControlTagsForDisplay(rawStream)
-            .replace(Regex("""[*_`#>|~]"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (clean.length < minChars) return null
-
-        for (i in minChars until minOf(clean.length, maxChars)) {
-            val ch = clean[i]
+        val clean = rawStream
+            .substringBefore("**Phone Actions**")
+            .substringBefore("**Sources**")
+        var nonSpace = 0
+        var lastSpaceIdx = -1
+        for (idx in clean.indices) {
+            val ch = clean[idx]
+            if (!ch.isWhitespace()) nonSpace++ else lastSpaceIdx = idx
+            if (nonSpace < minChars) continue
             val isTerminator = ch == '।' || ch == '!' || ch == '?' || ch == '\n' ||
-                (ch == '.' && (i == clean.lastIndex || clean[i + 1].isWhitespace()))
+                (ch == '.' && (idx == clean.lastIndex || clean[idx + 1].isWhitespace()))
             if (isTerminator) {
-                return conciseSpokenText(clean.substring(0, i + 1)).takeIf { it.isNotBlank() }
+                val text = conciseSpokenText(clean.substring(0, idx + 1))
+                return if (text.isNotBlank()) text to (idx + 1) else null
             }
-        }
-        if (clean.length >= maxChars) {
-            val cutEnd = clean.lastIndexOf(' ', maxChars).takeIf { it >= minChars } ?: maxChars
-            return conciseSpokenText(clean.substring(0, cutEnd)).takeIf { it.isNotBlank() }
+            if (nonSpace >= maxChars) {
+                val cutIdx = if (lastSpaceIdx > 0) lastSpaceIdx else (idx + 1)
+                val text = conciseSpokenText(clean.substring(0, cutIdx))
+                return if (text.isNotBlank()) text to cutIdx else null
+            }
         }
         return null
     }
+
+    private fun extractNextSpeechChunk(
+        rawStream: String,
+        fromIndex: Int,
+        minChars: Int = 12,
+        maxChars: Int = 110,
+    ): Pair<String, Int>? {
+        if (fromIndex >= rawStream.length) return null
+        val slice = rawStream.substring(fromIndex)
+        if (slice.contains('[') || slice.contains("REET_ACTION", ignoreCase = true)) return null
+        val pair = extractFirstSpeechChunkWithCursor(slice, minChars, maxChars) ?: return null
+        return pair.first to (fromIndex + pair.second)
+    }
+
+    private fun countWords(text: String): Int =
+        text.trim().split(Regex("""\s+""")).count { it.isNotBlank() }
 
     /** Limits spoken replies to <= 25 words / 1-2 short sentences (outcome-first). */
     fun conciseSpokenText(

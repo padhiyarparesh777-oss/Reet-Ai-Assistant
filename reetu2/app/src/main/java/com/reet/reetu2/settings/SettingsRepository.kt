@@ -384,16 +384,22 @@ class SettingsRepository(context: Context) {
         agentProfilesConfigured = this[Keys.AGENT_PROFILES_CONFIGURED] ?: false,
         reetProfile = AgentConfigPolicy.decodeProfileJson(
             this[Keys.REET_PROFILE_JSON].orEmpty(),
-            AgentConfigPolicy.defaultReetProfile(),
+            AgentConfigPolicy.defaultReetProfile(defaultProfileModelKey()),
         ),
         jarvisProfile = AgentConfigPolicy.decodeProfileJson(
             this[Keys.JARVIS_PROFILE_JSON].orEmpty(),
-            AgentConfigPolicy.defaultJarvisProfile(),
+            AgentConfigPolicy.defaultJarvisProfile(defaultProfileModelKey()),
         ),
         reetActiveConversationId = this[Keys.REET_ACTIVE_CONVERSATION_ID],
         jarvisActiveConversationId = this[Keys.JARVIS_ACTIVE_CONVERSATION_ID],
     ).let { raw ->
         if (raw.agentProfilesConfigured) AgentConfigPolicy.effectiveSettings(raw) else raw
+    }
+
+    private fun defaultProfileModelKey(): String = when {
+        HostedFreeLlmApi.current() != null -> ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY
+        com.reet.reetu2.BuildConfig.PRESET_GROQ_KEY.isNotBlank() -> "groq::llama-3.1-8b-instant"
+        else -> ModelCatalog.DEFAULT_FREE_MODEL_KEY
     }
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(settings: AppSettings) {

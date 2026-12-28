@@ -268,6 +268,7 @@ fun VoiceHudScreen(
 
     LaunchedEffect(Unit) {
         chatViewModel.refreshFromSettings()
+        chatViewModel.warmUpVoiceEngine()
         refreshPermissions()
     }
 
@@ -314,6 +315,7 @@ fun VoiceHudScreen(
             return
         }
         chatViewModel.stopSpeaking()
+        chatViewModel.warmUpVoiceEngine()
         speech.start(latestSettings.speechLanguage)
     }
 

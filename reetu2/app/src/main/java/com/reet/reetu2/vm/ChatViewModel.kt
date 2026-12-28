@@ -75,6 +75,8 @@ import com.reet.reetu2.voice.TtsPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -173,6 +175,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 thinking = state.isStreaming || state.requestInFlight,
             ),
         )
+    }
+
+    @Volatile
+    private var memoriesSeededOnce = false
+
+    fun warmUpVoiceEngine() {
+        val eff = AgentConfigPolicy.effectiveSettings(settings)
+        if (eff.voiceEnabled && eff.ttsProvider == com.reet.reetu2.core.TtsProviderType.EDGE_FREE) {
+            tts().warmUp()
+        }
     }
 
     private var ttsPlayer: TtsPlayer? = null
@@ -1158,6 +1170,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (voiceText != null) {
             VoiceSessionBus.publish(VoiceSessionState.COMMAND_DETECTED)
             beginCaptionTurn(text)
+            warmUpVoiceEngine()
         }
 
         if (attachments.any { it.kind == AttachmentKind.IMAGE } &&
@@ -1173,7 +1186,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         launchRequest {
-            app.ensureReetMemoriesSeeded()
+            if (!memoriesSeededOnce) {
+                app.ensureReetMemoriesSeeded()
+                memoriesSeededOnce = true
+            }
             settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val conversationId = ensureActiveConversation(text, settings)
 
@@ -1760,18 +1776,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val baseTurns = buildTurns(history)
-            val assistant = _state.value.activeAssistantId?.let { id ->
-                withContext(Dispatchers.IO) { app.assistantRepository.get(id) }
+            val (baseTurns, assistant, project, projectFiles, memories, perms) = coroutineScope {
+                val turnsDef = async(Dispatchers.IO) { buildTurns(history) }
+                val assistantDef = async(Dispatchers.IO) {
+                    _state.value.activeAssistantId?.let { id -> app.assistantRepository.get(id) }
+                }
+                val projectDef = async(Dispatchers.IO) {
+                    _state.value.activeProjectId?.let { id -> app.projectRepository.get(id) }
+                }
+                val memoriesDef = async(Dispatchers.IO) { app.memoryRepository.list() }
+                val permsDef = async(Dispatchers.IO) { PermissionHub.snapshot(app) }
+                val proj = projectDef.await()
+                val files = proj?.let { withContext(Dispatchers.IO) { app.projectRepository.files(it.id) } }.orEmpty()
+                ContextBundle(
+                    turns = turnsDef.await(),
+                    assistant = assistantDef.await(),
+                    project = proj,
+                    projectFiles = files,
+                    memories = memoriesDef.await(),
+                    perms = permsDef.await(),
+                )
             }
-            val project = _state.value.activeProjectId?.let { id ->
-                withContext(Dispatchers.IO) { app.projectRepository.get(id) }
-            }
-            val projectFiles = project?.let {
-                withContext(Dispatchers.IO) { app.projectRepository.files(it.id) }
-            }.orEmpty()
-            val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }
-            val perms = withContext(Dispatchers.IO) { PermissionHub.snapshot(app) }
             val grantedSet = toToolPermissions(perms)
             val visionStatus = ScreenVisionBus.state.value.status
             val permsSummary =
@@ -1813,6 +1838,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         phonePermissionsSummary = permsSummary,
                         screenContext = screenSnapshot,
                         grantedPermissions = grantedSet,
+                        isVoiceTurn = speakOverride,
                         onDelta = onDelta,
                     )
                     AgentLoopRunner.StreamRoundResult(
@@ -1837,6 +1863,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         screenContext = screenSnapshot,
                         screenFrameDataUri = screenFrameDataUri,
                         grantedPermissions = grantedSet,
+                        isVoiceTurn = speakOverride,
                         onDelta = onDelta,
                     )
                     AgentLoopRunner.StreamRoundResult(
@@ -1934,6 +1961,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 onSpeakEarlyChunk = { speechChunk ->
                     withContext(Dispatchers.Main) {
                         speakText(speechChunk, currentSettings)
+                    }
+                },
+                onSpeakFollowUpChunk = { followUpChunk ->
+                    withContext(Dispatchers.Main) {
+                        enqueueFollowUpSpeech(followUpChunk, currentSettings)
                     }
                 },
                 onPhaseChanged = { phase ->
@@ -2243,6 +2275,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             speakText(message.content, current)
         }
+    }
+
+    private data class ContextBundle(
+        val turns: List<ChatTurn>,
+        val assistant: com.reet.reetu2.core.Assistant?,
+        val project: Project?,
+        val projectFiles: List<com.reet.reetu2.core.ProjectFile>,
+        val memories: List<com.reet.reetu2.core.MemoryItem>,
+        val perms: PermissionSnapshot,
+    )
+
+    private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
+        if (text.isBlank() || !ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
+        val (elevenKey, fishKey) = withContext(Dispatchers.IO) {
+            app.providerRepository.elevenLabsKey() to app.providerRepository.fishAudioKey()
+        }
+        if (!ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
+        tts().enqueueNext(
+            text = text,
+            settings = current,
+            elevenLabsKey = elevenKey,
+            fishAudioKey = fishKey,
+        )
     }
 
     private suspend fun speakText(text: String, current: AppSettings) {

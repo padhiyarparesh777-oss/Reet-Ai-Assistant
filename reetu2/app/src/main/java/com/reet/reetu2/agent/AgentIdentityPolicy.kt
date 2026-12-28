@@ -73,7 +73,7 @@ object AgentConfigPolicy {
         "open_url",
     )
 
-    fun defaultReetProfile(): AgentProfileConfig = AgentProfileConfig(
+    fun defaultReetProfile(defaultModelKey: String = "free::openai-fast"): AgentProfileConfig = AgentProfileConfig(
         agentId = AgentId.REET,
         mode = AgentMode.PERSONAL_COMPANION,
         customInstructions = "",
@@ -86,7 +86,7 @@ object AgentConfigPolicy {
         voiceSpeed = 1.0f,
         voicePitch = 1.03f,
         speechLanguage = "en-IN",
-        modelKey = "free::openai-fast",
+        modelKey = defaultModelKey.ifBlank { "free::openai-fast" },
         fallbackModelKey = "",
         permissions = AgentToolPermissions(
             phoneControlEnabled = true,
@@ -99,7 +99,7 @@ object AgentConfigPolicy {
         ),
     )
 
-    fun defaultJarvisProfile(): AgentProfileConfig = AgentProfileConfig(
+    fun defaultJarvisProfile(defaultModelKey: String = "free::openai-fast"): AgentProfileConfig = AgentProfileConfig(
         agentId = AgentId.JARVIS,
         mode = AgentMode.SYSTEM_CONTROL,
         customInstructions = "",
@@ -112,7 +112,7 @@ object AgentConfigPolicy {
         voiceSpeed = 1.04f,
         voicePitch = 0.97f,
         speechLanguage = "en-IN",
-        modelKey = "free::openai-fast",
+        modelKey = defaultModelKey.ifBlank { "free::openai-fast" },
         fallbackModelKey = "",
         permissions = AgentToolPermissions(
             phoneControlEnabled = true,

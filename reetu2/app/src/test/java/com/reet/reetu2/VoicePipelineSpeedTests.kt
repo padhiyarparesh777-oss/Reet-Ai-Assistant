@@ -1,0 +1,135 @@
+package com.reet.reetu2
+
+import com.reet.reetu2.ai.AgentLoopRunner
+import com.reet.reetu2.ai.ChatEngine
+import com.reet.reetu2.ai.ChatTurn
+import com.reet.reetu2.ai.ModelCatalog
+import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.ProviderConfig
+import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.voice.EdgeDirectTtsClient
+import com.reet.reetu2.voice.EdgeDrmV2
+import com.reet.reetu2.voice.NeuralTtsUtils
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VoicePipelineSpeedTests {
+
+    @Test
+    fun edgeDrmV2ProducesBitExactTokensAndCalibratesClockSkew() {
+        assertEquals(
+            "2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2",
+            EdgeDrmV2.generateSecMsGecV2(1_700_000_000.0),
+        )
+        assertEquals(
+            "F818742D1B5C9301-78034CADDD647F6395E2A1758601E111B312176D685D38CB4E1DB8200AC18758",
+            EdgeDrmV2.generateSecMsGecV2(1_798_443_230.0),
+        )
+
+        val prevSkew = EdgeDrmV2.clockSkewSeconds
+        try {
+            EdgeDrmV2.clockSkewSeconds = 0L
+            assertTrue(
+                EdgeDrmV2.adjustClockSkewFromDateHeader(
+                    "Mon, 28 Dec 2026 07:34:22 GMT",
+                    clientUnixSec = 1_798_443_200L,
+                ),
+            )
+            assertEquals(62L, EdgeDrmV2.clockSkewSeconds)
+        } finally {
+            EdgeDrmV2.clockSkewSeconds = prevSkew
+        }
+    }
+
+    @Test
+    fun directEdgeVoiceFormattingProducesValidSsmlInputs() {
+        val (reetVoice, reetLocale) = EdgeDirectTtsClient.parseVoiceShortAndLocale(
+            "en-IN-NeerjaExpressiveNeural - en-IN (Female)",
+        )
+        assertEquals("en-IN-NeerjaExpressiveNeural", reetVoice)
+        assertEquals("en-IN", reetLocale)
+
+        val (jarvisVoice, jarvisLocale) = EdgeDirectTtsClient.parseVoiceShortAndLocale(
+            "en-IN-PrabhatNeural - en-IN (Male)",
+        )
+        assertEquals("en-IN-PrabhatNeural", jarvisVoice)
+        assertEquals("en-IN", jarvisLocale)
+
+        assertEquals("+2Hz", EdgeDirectTtsClient.pitchHzTag(1.03f))
+        assertEquals("-2Hz", EdgeDirectTtsClient.pitchHzTag(0.97f))
+        assertEquals("+4%", EdgeDirectTtsClient.rateTag(4))
+        assertEquals(
+            "A &amp; B &lt;tag&gt; &quot;hi&quot; &apos;ok&apos;",
+            EdgeDirectTtsClient.escapeXml("A & B <tag> \"hi\" 'ok'"),
+        )
+    }
+
+    @Test
+    fun agentLoopRunnerPipelinesMultiSentenceFollowUpChunksWithoutDroppingText() = runBlocking {
+        val early = mutableListOf<String>()
+        val followUps = mutableListOf<String>()
+
+        val outcome = AgentLoopRunner.run(
+            initialTurns = listOf(ChatTurn("user", "Battery aur time batao")),
+            settings = AppSettings(
+                phoneControlEnabled = false,
+                speakInlineVoiceReplies = true,
+            ),
+            conversationId = 1L,
+            lastUserPrompt = "Battery aur time batao",
+            speakOverride = true,
+            voiceMuted = false,
+            streamRound = { _, _, onDelta ->
+                onDelta("Battery abhi 84 percent hai aur charging chal rahi hai. ")
+                onDelta("Abhi shaam ke ek baj rahe hain. ")
+                onDelta("Kya aur kuch check karun?")
+                AgentLoopRunner.StreamRoundResult(
+                    ok = true,
+                    text = "Battery abhi 84 percent hai aur charging chal rahi hai. Abhi shaam ke ek baj rahe hain. Kya aur kuch check karun?",
+                )
+            },
+            executeTool = { _, _ -> error("No tools") },
+            onSpeakEarlyChunk = { early.add(it) },
+            onSpeakFollowUpChunk = { followUps.add(it) },
+            delayFn = {},
+        )
+
+        assertTrue(outcome.earlySpoken)
+        assertEquals(1, early.size)
+        assertEquals("Battery abhi 84 percent hai aur charging chal rahi hai.", early.first())
+        assertTrue(
+            "Follow-up sentences must stream seamlessly to TTS queue",
+            followUps.joinToString(" ").contains("ek baj rahe hain"),
+        )
+        assertFalse(outcome.shouldSpeakFinal)
+    }
+
+    @Test
+    fun voiceLatencyOptimizerPromotesFastRoutesWithoutOverridingCustomModels() {
+        val providers = listOf(
+            ProviderConfig("free", ProviderType.FREE, "Free AI", "https://text.pollinations.ai/openai", "openai-fast"),
+            ProviderConfig("groq", ProviderType.GROQ, "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b"),
+            ProviderConfig("gemini", ProviderType.GEMINI, "Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash"),
+            ProviderConfig("freellmapi", ProviderType.FREELLMAPI, "FreeLLMAPI", "https://example.com/v1", "auto"),
+        )
+
+        val autoOptimized = ChatEngine.optimizeForLowLatencyVoice(
+            AppSettings(activeModelKey = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY),
+            providers,
+        )
+        assertEquals("freellmapi::auto:fast", autoOptimized.activeModelKey)
+
+        val customKept = ChatEngine.optimizeForLowLatencyVoice(
+            AppSettings(activeModelKey = "gemini::gemini-2.5-flash"),
+            providers,
+        )
+        assertEquals("gemini::gemini-2.5-flash", customKept.activeModelKey)
+
+        assertTrue(NeuralTtsUtils.edgeVoicesFor(AgentId.REET).first().first.contains("(Female)"))
+        assertTrue(NeuralTtsUtils.edgeVoicesFor(AgentId.JARVIS).any { it.first.contains("AndrewMultilingualNeural") && it.first.contains("(Male)") })
+    }
+}

@@ -34,8 +34,10 @@ object NeuralTtsUtils {
     )
 
     val EDGE_JARVIS_VOICES: List<Pair<String, String>> = listOf(
-        "en-IN-PrabhatNeural - en-IN (Male)" to "Prabhat · Analytical Indian English Male (Free)",
+        "en-IN-PrabhatNeural - en-IN (Male)" to "Prabhat · Natural Indian English Male (Free)",
+        "en-US-AndrewMultilingualNeural - en-US (Male)" to "Andrew · Warm Hindi + English Male (Free)",
         "hi-IN-MadhurNeural - hi-IN (Male)" to "Madhur · Natural Hindi + Hinglish Male (Free)",
+        "en-US-BrianMultilingualNeural - en-US (Male)" to "Brian · Calm Expressive Male (Free)",
         "en-US-GuyNeural - en-US (Male)" to "Guy · Composed Tactical English Male (Free)",
     )
 
@@ -185,11 +187,52 @@ object NeuralTtsUtils {
     }
 }
 
-/** Downloads real female Hindi+English MP3 speech audio from ElevenLabs, Fish Audio or Free Pro Female Voice (Edge neural TTS). */
+/** Downloads real neural Hindi+English MP3 speech audio from ElevenLabs, Fish Audio or Edge Neural TTS (Direct WS primary + HF fallback). */
 internal object NeuralTtsClient {
+
+    data class SynthesizedAudio(
+        val file: File,
+        val nativeProsodyApplied: Boolean = false,
+    )
 
     private const val EDGE_GRADIO_ENDPOINT = "https://innoai-edge-tts-text-to-speech.hf.space/gradio_api/call/tts_interface"
     private const val ELEVENLABS_BASE = "https://api.elevenlabs.io/v1/text-to-speech"
+
+    suspend fun synthesizeToMp3Result(
+        cacheDir: File,
+        text: String,
+        settings: AppSettings,
+        elevenLabsKey: String = "",
+        fishAudioKey: String = "",
+    ): SynthesizedAudio = when (settings.ttsProvider) {
+        TtsProviderType.ELEVENLABS -> SynthesizedAudio(
+            file = synthesizeElevenLabs(
+                cacheDir = cacheDir,
+                text = text,
+                voiceId = settings.elevenLabsVoiceId.ifBlank { "cjdvj1xfq4kI74qe4wz1" },
+                modelId = settings.elevenLabsModel.ifBlank { "eleven_multilingual_v2" },
+                apiKey = elevenLabsKey,
+            ),
+            nativeProsodyApplied = false,
+        )
+        TtsProviderType.EDGE_FREE -> synthesizeEdgeFreeWithProsody(
+            cacheDir = cacheDir,
+            text = text,
+            voice = settings.edgeVoice.ifBlank { NeuralTtsUtils.EDGE_FEMALE_VOICES.first().first },
+            ratePercent = NeuralTtsUtils.ratePercentFromSpeed(settings.voiceSpeed),
+            pitch = settings.voicePitch,
+        )
+        TtsProviderType.FISH_AUDIO -> SynthesizedAudio(
+            file = synthesizeFishAudio(
+                cacheDir = cacheDir,
+                text = text,
+                referenceId = NeuralTtsUtils.fishAudioReferenceOrDefault(settings.fishAudioReferenceId),
+                modelId = NeuralTtsUtils.fishAudioModelOrDefault(settings.fishAudioModel),
+                apiKey = fishAudioKey,
+            ),
+            nativeProsodyApplied = false,
+        )
+    }
 
     suspend fun synthesizeToMp3File(
         cacheDir: File,
@@ -197,28 +240,7 @@ internal object NeuralTtsClient {
         settings: AppSettings,
         elevenLabsKey: String = "",
         fishAudioKey: String = "",
-    ): File = when (settings.ttsProvider) {
-        TtsProviderType.ELEVENLABS -> synthesizeElevenLabs(
-            cacheDir = cacheDir,
-            text = text,
-            voiceId = settings.elevenLabsVoiceId.ifBlank { "cjdvj1xfq4kI74qe4wz1" },
-            modelId = settings.elevenLabsModel.ifBlank { "eleven_multilingual_v2" },
-            apiKey = elevenLabsKey,
-        )
-        TtsProviderType.EDGE_FREE -> synthesizeEdgeFree(
-            cacheDir = cacheDir,
-            text = text,
-            voice = settings.edgeVoice.ifBlank { NeuralTtsUtils.EDGE_FEMALE_VOICES.first().first },
-            ratePercent = NeuralTtsUtils.ratePercentFromSpeed(settings.voiceSpeed),
-        )
-        TtsProviderType.FISH_AUDIO -> synthesizeFishAudio(
-            cacheDir = cacheDir,
-            text = text,
-            referenceId = NeuralTtsUtils.fishAudioReferenceOrDefault(settings.fishAudioReferenceId),
-            modelId = NeuralTtsUtils.fishAudioModelOrDefault(settings.fishAudioModel),
-            apiKey = fishAudioKey,
-        )
-    }
+    ): File = synthesizeToMp3Result(cacheDir, text, settings, elevenLabsKey, fishAudioKey).file
 
     private suspend fun synthesizeElevenLabs(
         cacheDir: File,
@@ -277,7 +299,41 @@ internal object NeuralTtsClient {
         }
     }
 
-    private suspend fun synthesizeEdgeFree(
+    private suspend fun synthesizeEdgeFreeWithProsody(
+        cacheDir: File,
+        text: String,
+        voice: String,
+        ratePercent: Int,
+        pitch: Float,
+    ): SynthesizedAudio {
+        // Primary: direct Microsoft Edge Neural WebSocket (~0.35s-1.2s, native neural pitch & rate).
+        val directResult = try {
+            val dir = File(cacheDir, "tts").apply { mkdirs() }
+            SynthesizedAudio(
+                file = EdgeDirectTtsClient.synthesizeToMp3File(
+                    cacheDir = dir,
+                    text = text,
+                    voice = voice,
+                    ratePercent = ratePercent,
+                    pitch = pitch,
+                ),
+                nativeProsodyApplied = true,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
+        if (directResult != null) return directResult
+
+        // Fallback: Hugging Face Edge-TTS Space.
+        return SynthesizedAudio(
+            file = synthesizeEdgeGradioFallback(cacheDir, text, voice, ratePercent),
+            nativeProsodyApplied = false,
+        )
+    }
+
+    private suspend fun synthesizeEdgeGradioFallback(
         cacheDir: File,
         text: String,
         voice: String,
@@ -294,8 +350,8 @@ internal object NeuralTtsClient {
 
         val postConn = (URL(EDGE_GRADIO_ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 15_000
+            connectTimeout = 7_000
+            readTimeout = 10_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("User-Agent", "Reetu2.0/2.0")
@@ -316,8 +372,8 @@ internal object NeuralTtsClient {
 
         val sseConn = (URL("$EDGE_GRADIO_ENDPOINT/$eventId").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 20_000
+            connectTimeout = 7_000
+            readTimeout = 14_000
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("User-Agent", "Reetu2.0/2.0")
         }
@@ -337,8 +393,8 @@ internal object NeuralTtsClient {
 
         val dlConn = (URL(fileUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 15_000
+            connectTimeout = 7_000
+            readTimeout = 10_000
             setRequestProperty("User-Agent", "Reetu2.0/2.0")
         }
         val cancelDl = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { dlConn.disconnect() } }

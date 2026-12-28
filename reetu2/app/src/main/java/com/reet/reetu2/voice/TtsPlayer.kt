@@ -9,26 +9,23 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.TtsProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * Online neural female voice playback for Reetu2.0:
- * - Free Pro Female Voice (Hindi + English female via Edge neural TTS, no key required)
- * - ElevenLabs Multilingual v2 female voices (preset or user key)
- * - Fish Audio S3 Pro Free / selected reference voice (preset or user key)
+ * Low-latency online neural voice playback for REET AI & JARVIS AI:
+ * - Free Neural Voice (Direct Edge WS primary ~0.35-1.2s + HF Space fallback, zero key)
+ * - ElevenLabs Multilingual v2 / Fish Audio when user supplies a key
  *
- * Android's built-in TextToSpeech engine is intentionally never used. If the selected
- * online voice fails, Reetu retries with the fallback chain (Fish Audio → Free Pro
- * Female Voice → ElevenLabs when a key is available; Free Pro Female Voice → ElevenLabs)
- * before reporting an honest error.
- *
- * `onSpeakingChanged(true)` is only emitted once audio playback actually starts,
- * never while remote synthesis is still in flight.
+ * Android's built-in TextToSpeech engine (`android.speech.tts.TextToSpeech`) is NEVER used.
+ * Supports pipelined sentence prefetching via [enqueueNext] so sentence N+1 synthesizes
+ * concurrently while sentence N plays cleanly without mid-reply silence gaps.
  */
 class TtsPlayer(context: Context) {
 
@@ -37,11 +34,15 @@ class TtsPlayer(context: Context) {
 
     @Volatile
     private var released = false
+
     @Volatile
     private var playbackToken = 0
+
     @Volatile
     private var synthesisToken = 0
-    private var synthesisJob: Job? = null
+    private var playbackDriverJob: Job? = null
+    private val pendingQueue = ArrayDeque<Deferred<SynthesizedSpeech>>()
+    private var queueDrainActive = false
     private var mediaPlayer: MediaPlayer? = null
     private var visualizer: Visualizer? = null
     private var currentAudioFile: File? = null
@@ -49,7 +50,14 @@ class TtsPlayer(context: Context) {
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
 
-    /** Returns true when background synthesis actually started for [text]. */
+    /** Pre-warms the Edge Neural WebSocket connection in the background while mic listens. */
+    fun warmUp() {
+        if (!released) {
+            EdgeDirectTtsClient.warmUpAsync()
+        }
+    }
+
+    /** Returns true when background synthesis actually started for [text] (interrupts prior playback). */
     fun speak(
         text: String,
         settings: AppSettings,
@@ -67,34 +75,83 @@ class TtsPlayer(context: Context) {
         onSpeakingChanged?.invoke(false)
 
         val token = ++synthesisToken
-        synthesisJob = scope.launch {
-            val result = runCatching {
-                synthesizeWithFallback(clean, settings, elevenLabsKey, fishAudioKey)
+        val deferred = startChunkSynthesis(clean, settings, elevenLabsKey, fishAudioKey)
+        pendingQueue.addLast(deferred)
+        startQueueDrainIfIdle(token)
+        return true
+    }
+
+    /**
+     * Appends a follow-up sentence to the currently speaking/synthesizing turn and prefetches its
+     * audio immediately so it plays seamlessly right after the active chunk finishes.
+     */
+    fun enqueueNext(
+        text: String,
+        settings: AppSettings,
+        elevenLabsKey: String = "",
+        fishAudioKey: String = "",
+    ): Boolean {
+        if (released || !settings.voiceEnabled) return false
+        val clean = NeuralTtsUtils.prepareSpeechText(text)
+        if (clean.isBlank()) return false
+        val token = synthesisToken
+        if (token == 0 || (!queueDrainActive && mediaPlayer == null)) {
+            return speak(text, settings, elevenLabsKey, fishAudioKey)
+        }
+        if (pendingQueue.size >= 4) return false
+        pendingQueue.addLast(startChunkSynthesis(clean, settings, elevenLabsKey, fishAudioKey))
+        return true
+    }
+
+    private fun startChunkSynthesis(
+        clean: String,
+        settings: AppSettings,
+        elevenLabsKey: String,
+        fishAudioKey: String,
+    ): Deferred<SynthesizedSpeech> = scope.async(Dispatchers.IO) {
+        synthesizeWithFallback(clean, settings, elevenLabsKey, fishAudioKey)
+    }
+
+    private fun startQueueDrainIfIdle(token: Int) {
+        if (queueDrainActive || token != synthesisToken) return
+        queueDrainActive = true
+        playbackDriverJob = scope.launch {
+            val nextItem = pendingQueue.removeFirstOrNull()
+            if (nextItem == null) {
+                queueDrainActive = false
+                if (token == synthesisToken && mediaPlayer == null) {
+                    onSpeakingChanged?.invoke(false)
+                }
+                return@launch
             }
-            if (token != synthesisToken) return@launch
+            val result = runCatching { nextItem.await() }
+            if (token != synthesisToken || released) {
+                result.getOrNull()?.let { runCatching { it.file.delete() } }
+                return@launch
+            }
             result.fold(
                 onSuccess = { speech ->
-                    if (token != synthesisToken) {
+                    if (token != synthesisToken || released) {
                         runCatching { speech.file.delete() }
-                        return@launch
+                        return@fold
                     }
                     playMp3File(
                         file = speech.file,
-                        // EDGE_FREE already encodes voiceSpeed server-side via ratePercent.
-                        speed = if (speech.provider == TtsProviderType.EDGE_FREE) 1.0f else settings.voiceSpeed,
-                        pitch = settings.voicePitch,
+                        speed = if (speech.provider == TtsProviderType.EDGE_FREE) 1.0f else speech.voiceSpeed,
+                        pitch = if (speech.nativeProsodyApplied) 1.0f else speech.voicePitch,
+                        sessionToken = token,
                     )
                 },
                 onFailure = { error ->
-                    if (token != synthesisToken) return@fold
-                    if (error is CancellationException) return@fold
+                    queueDrainActive = false
+                    clearPendingQueue(error = true)
+                    if (token != synthesisToken || error is CancellationException) return@fold
                     OrbAudioBus.clearSpeaking()
                     onSpeakingChanged?.invoke(false)
                     onError?.invoke(NeuralTtsUtils.friendlyTtsError(error))
                 },
             )
         }
-        return true
     }
 
     fun pauseOrStop() {
@@ -111,6 +168,9 @@ class TtsPlayer(context: Context) {
     private data class SynthesizedSpeech(
         val file: File,
         val provider: TtsProviderType,
+        val nativeProsodyApplied: Boolean,
+        val voiceSpeed: Float,
+        val voicePitch: Float,
     )
 
     private suspend fun synthesizeWithFallback(
@@ -131,14 +191,20 @@ class TtsPlayer(context: Context) {
         var lastError: Exception? = null
         for (provider in providers) {
             try {
-                val file = NeuralTtsClient.synthesizeToMp3File(
+                val res = NeuralTtsClient.synthesizeToMp3Result(
                     cacheDir = appContext.cacheDir,
                     text = text,
                     settings = settings.copy(ttsProvider = provider),
                     elevenLabsKey = elevenLabsKey,
                     fishAudioKey = fishAudioKey,
                 )
-                return SynthesizedSpeech(file = file, provider = provider)
+                return SynthesizedSpeech(
+                    file = res.file,
+                    provider = provider,
+                    nativeProsodyApplied = res.nativeProsodyApplied,
+                    voiceSpeed = settings.voiceSpeed,
+                    voicePitch = settings.voicePitch,
+                )
             } catch (c: CancellationException) {
                 throw c
             } catch (error: Exception) {
@@ -150,11 +216,26 @@ class TtsPlayer(context: Context) {
         throw IllegalStateException(combinedErrors.ifBlank { "Voice synthesis failed." }, lastError)
     }
 
+    private fun clearPendingQueue(error: Boolean = false) {
+        val items = pendingQueue.toList()
+        pendingQueue.clear()
+        items.forEach { d ->
+            d.invokeOnCompletion { throwable ->
+                if (throwable == null) {
+                    runCatching { d.getCompleted().file.delete() }
+                }
+            }
+            if (!error || !d.isCompleted) d.cancel()
+        }
+    }
+
     private fun stopPlaybackOnly() {
         synthesisToken++
         playbackToken++
-        synthesisJob?.cancel()
-        synthesisJob = null
+        queueDrainActive = false
+        playbackDriverJob?.cancel()
+        playbackDriverJob = null
+        clearPendingQueue()
         releaseMediaPlayer()
     }
 
@@ -224,8 +305,13 @@ class TtsPlayer(context: Context) {
         }
     }
 
-    private fun playMp3File(file: File, speed: Float, pitch: Float) {
-        if (released) {
+    private fun playMp3File(
+        file: File,
+        speed: Float,
+        pitch: Float,
+        sessionToken: Int,
+    ) {
+        if (released || sessionToken != synthesisToken) {
             runCatching { file.delete() }
             return
         }
@@ -242,17 +328,23 @@ class TtsPlayer(context: Context) {
                 )
                 setDataSource(file.absolutePath)
                 setOnPreparedListener { mp ->
-                    if (token != playbackToken) return@setOnPreparedListener
-                    runCatching {
-                        mp.playbackParams = mp.playbackParams
-                            .setSpeed(speed.coerceIn(0.6f, 1.6f))
-                            .setPitch(pitch.coerceIn(0.6f, 1.6f))
+                    if (token != playbackToken || sessionToken != synthesisToken) return@setOnPreparedListener
+                    val needCustomParams = kotlin.math.abs(speed - 1.0f) > 0.02f ||
+                        kotlin.math.abs(pitch - 1.0f) > 0.02f
+                    if (needCustomParams) {
+                        runCatching {
+                            mp.playbackParams = mp.playbackParams
+                                .setSpeed(speed.coerceIn(0.6f, 1.6f))
+                                .setPitch(pitch.coerceIn(0.6f, 1.6f))
+                        }
                     }
                     val started = runCatching { mp.start() }.isSuccess
                     if (!started) {
                         if (token == playbackToken) {
                             playbackToken++
+                            queueDrainActive = false
                             releaseMediaPlayer()
+                            clearPendingQueue()
                             onSpeakingChanged?.invoke(false)
                             onError?.invoke("Voice audio play nahi hua. Dobara try karo.")
                         }
@@ -264,15 +356,22 @@ class TtsPlayer(context: Context) {
                     }
                 }
                 setOnCompletionListener {
-                    if (token != playbackToken) return@setOnCompletionListener
+                    if (token != playbackToken || sessionToken != synthesisToken) return@setOnCompletionListener
                     playbackToken++
                     releaseMediaPlayer()
-                    onSpeakingChanged?.invoke(false)
+                    queueDrainActive = false
+                    if (pendingQueue.isNotEmpty()) {
+                        startQueueDrainIfIdle(sessionToken)
+                    } else {
+                        onSpeakingChanged?.invoke(false)
+                    }
                 }
                 setOnErrorListener { _, _, _ ->
-                    if (token == playbackToken) {
+                    if (token == playbackToken && sessionToken == synthesisToken) {
                         playbackToken++
+                        queueDrainActive = false
                         releaseMediaPlayer()
+                        clearPendingQueue()
                         onSpeakingChanged?.invoke(false)
                         onError?.invoke("Voice audio play nahi hua. Dobara try karo.")
                     }
@@ -282,13 +381,14 @@ class TtsPlayer(context: Context) {
             }
             mediaPlayer = player
         }.onFailure { err ->
-            if (token == playbackToken) {
+            if (token == playbackToken && sessionToken == synthesisToken) {
                 playbackToken++
+                queueDrainActive = false
                 releaseMediaPlayer()
+                clearPendingQueue()
                 onSpeakingChanged?.invoke(false)
                 onError?.invoke("Voice audio play nahi hua: ${err.message ?: "error"}")
             }
         }
     }
-
 }

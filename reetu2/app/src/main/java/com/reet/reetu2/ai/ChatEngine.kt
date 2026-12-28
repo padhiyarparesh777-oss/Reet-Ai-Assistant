@@ -51,16 +51,22 @@ class ChatEngine(
         screenContext: String = "",
         screenFrameDataUri: String = "",
         grantedPermissions: Set<ToolPermission>? = ToolCatalog.permissionsFromSummary(phonePermissionsSummary),
+        isVoiceTurn: Boolean = false,
         onDelta: suspend (String) -> Unit,
     ): Result {
         val configs = providers.list()
         val effectiveSettings = AgentConfigPolicy.effectiveSettings(settings)
-        val agentProfile = AgentConfigPolicy.profileFor(settings, effectiveSettings.activeAgent)
-        val proxy = ProxyConfig(effectiveSettings.proxyEnabled, effectiveSettings.proxyUrl, providers.proxyToken())
+        val routedSettings = if (isVoiceTurn) {
+            optimizeForLowLatencyVoice(effectiveSettings, configs)
+        } else {
+            effectiveSettings
+        }
+        val agentProfile = AgentConfigPolicy.profileFor(settings, routedSettings.activeAgent)
+        val proxy = ProxyConfig(routedSettings.proxyEnabled, routedSettings.proxyUrl, providers.proxyToken())
 
         val rawCandidates = ProviderChain.buildCandidates(
             configs = configs,
-            settings = effectiveSettings,
+            settings = routedSettings,
             proxy = proxy,
             apiKeyFor = { providers.apiKey(it) },
             presetGroqKey = BuildConfig.PRESET_GROQ_KEY,
@@ -145,7 +151,7 @@ class ChatEngine(
                     systemPrompt = systemPrompt,
                     turns = modelTurns,
                     temperature = temperature,
-                    maxTokens = 2048,
+                    maxTokens = if (isVoiceTurn) 480 else 2048,
                     tools = if (candidate.model.supportsToolCalling) toolSpecs else emptyList(),
                 )
             },
@@ -218,6 +224,29 @@ class ChatEngine(
     }
 
     companion object {
+
+        /**
+         * Avoids ~4s slow default endpoint hops during interactive voice turns when
+         * a fast provider key or fast router variant is available in this build.
+         */
+        fun optimizeForLowLatencyVoice(
+            settings: AppSettings,
+            configs: List<ProviderConfig>,
+        ): AppSettings {
+            val groqEnabled = configs.any { it.id == ModelCatalog.DEFAULT_GROQ_PROVIDER_ID && it.enabled }
+            return when {
+                settings.activeModelKey == ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY ->
+                    settings.copy(activeModelKey = "freellmapi::auto:fast")
+                settings.activeModelKey == ModelCatalog.DEFAULT_FREE_MODEL_KEY &&
+                    BuildConfig.PRESET_GROQ_KEY.isNotBlank() &&
+                    groqEnabled ->
+                    settings.copy(
+                        activeModelKey = "groq::llama-3.1-8b-instant",
+                        fallbackModelKey = settings.fallbackModelKey.ifBlank { ModelCatalog.DEFAULT_FREE_MODEL_KEY },
+                    )
+                else -> settings
+            }
+        }
 
         fun sanitizeTurns(turns: List<ChatTurn>): List<ChatTurn> {
             val cleaned = turns.filter { it.text.isNotBlank() || it.imageDataUris.isNotEmpty() }
