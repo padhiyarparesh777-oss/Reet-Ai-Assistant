@@ -173,7 +173,7 @@ fun VoiceHudScreen(
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     var keyCheckSeq by remember { mutableIntStateOf(0) }
     var hasGeminiKey by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(keyCheckSeq, settings.voiceEngine, settings.activeAgent) {
+    LaunchedEffect(keyCheckSeq, settings.geminiLiveDuplexEnabled, settings.activeAgent) {
         hasGeminiKey = null
         hasGeminiKey = chatViewModel.hasGeminiKeyForLive()
     }
