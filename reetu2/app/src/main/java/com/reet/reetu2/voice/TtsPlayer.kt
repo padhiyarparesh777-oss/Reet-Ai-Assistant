@@ -1,11 +1,11 @@
 package com.reet.reetu2.voice
 
 import android.content.Context
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.media.audiofx.LoudnessEnhancer
 import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.audio.CoreAudioAnalysis
@@ -80,6 +80,9 @@ class TtsPlayer(context: Context) {
 
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
+
+    @Volatile
+    private var activeLoudnessEnhancer: LoudnessEnhancer? = null
 
     @Volatile
     private var activeConnection: HttpURLConnection? = null
@@ -397,25 +400,23 @@ class TtsPlayer(context: Context) {
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(sampleRate / 4 * 2)
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
+        val attrs = VoiceSpeakerOutput.loudspeakerAttributes()
         val format = AudioFormat.Builder()
             .setSampleRate(sampleRate)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
-        return AudioTrack(
+        val track = AudioTrack(
             attrs,
             format,
             minBuf,
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE,
-        ).apply {
-            applyPlaybackParams(this, speed, pitch)
-            runCatching { play() }
-        }
+        )
+        applyPlaybackParams(track, speed, pitch)
+        activeLoudnessEnhancer = VoiceSpeakerOutput.routeToLoudspeaker(appContext, track)
+        runCatching { track.play() }
+        return track
     }
 
     private fun applyPlaybackParams(track: AudioTrack, speed: Float, pitch: Float) {
@@ -468,6 +469,9 @@ class TtsPlayer(context: Context) {
     }
 
     private fun releaseTrackQuietly(track: AudioTrack?) {
+        val enhancer = activeLoudnessEnhancer
+        activeLoudnessEnhancer = null
+        VoiceSpeakerOutput.release(enhancer)
         if (track == null) return
         runCatching { track.pause() }
         runCatching { track.flush() }

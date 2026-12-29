@@ -3,13 +3,13 @@ package com.reet.reetu2.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.LoudnessEnhancer
 import androidx.core.content.ContextCompat
 import com.reet.reetu2.ai.PhoneActionCall
 import com.reet.reetu2.ai.ToolSpec
@@ -100,6 +100,8 @@ class GeminiLiveSession(
 
     @Volatile
     private var audioTrack: AudioTrack? = null
+
+    private var loudnessEnhancer: LoudnessEnhancer? = null
 
     private val audioLock = Any()
     private val audioExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -557,25 +559,24 @@ class GeminiLiveSession(
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4800)
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
+        val attrs = VoiceSpeakerOutput.loudspeakerAttributes()
         val fmt = AudioFormat.Builder()
             .setSampleRate(GeminiVoiceCatalog.OUTPUT_SAMPLE_RATE)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
-        return AudioTrack(
+        val track = AudioTrack(
             attrs,
             fmt,
             minBuf * 2,
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE,
-        ).apply {
-            runCatching { play() }
-            audioTrack = this
-        }
+        )
+        // Route Live voice to the main bottom speaker (not the earpiece) before playback starts.
+        loudnessEnhancer = VoiceSpeakerOutput.routeToLoudspeaker(appContext, track)
+        runCatching { track.play() }
+        audioTrack = track
+        return track
     }
 
     private fun playLivePcmChunk(chunk: PlaybackChunk) {
@@ -624,6 +625,9 @@ class GeminiLiveSession(
         synchronized(audioLock) {
             val t = audioTrack
             audioTrack = null
+            val enhancer = loudnessEnhancer
+            loudnessEnhancer = null
+            VoiceSpeakerOutput.release(enhancer)
             if (t != null) {
                 runCatching { t.pause() }
                 runCatching { t.flush() }

@@ -17,6 +17,8 @@ import com.reet.reetu2.voice.GeminiLiveSession
 import com.reet.reetu2.voice.GeminiTtsClient
 import com.reet.reetu2.voice.GeminiTtsException
 import com.reet.reetu2.voice.GeminiVoiceCatalog
+import com.reet.reetu2.voice.VoiceSpeakerOutput
+import com.reet.reetu2.voice.VoxCpmTextProcessor
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -399,6 +401,30 @@ class GeminiVoiceAndLiveTests {
                 assertTrue(expected.message.orEmpty().contains("429"))
             }
         }
+    }
+
+    @Test
+    fun liveInstructionsSupportHindiHinglishForBothAgentsAndSpeakerBoostIsLoud() {
+        for (agent in listOf(AgentId.REET, AgentId.JARVIS)) {
+            val instruction = GeminiVoiceCatalog.buildLiveSystemInstruction(
+                agentId = agent,
+                settings = AppSettings(language = "auto"),
+            )
+            assertTrue(instruction.contains("Hindi"))
+            assertTrue(instruction.contains("Hinglish"))
+            assertTrue(instruction.contains("same language"))
+        }
+        val hinglishInstruction = GeminiVoiceCatalog.buildLiveSystemInstruction(
+            agentId = AgentId.JARVIS,
+            settings = AppSettings(language = "Hinglish"),
+        )
+        assertTrue(hinglishInstruction.contains("Preferred language setting: Hinglish"))
+
+        // Main loudspeaker path applies meaningful loudness gain (10 dB).
+        assertTrue(VoiceSpeakerOutput.LOUDNESS_BOOST_MB >= 800)
+
+        // Hindi/Hinglish text must reach TTS untouched (no transliteration/stripping of Devanagari).
+        assertEquals("नमस्ते, कैसे हो? Aaj mausam accha hai.", VoxCpmTextProcessor.prepareSpeechText("नमस्ते, कैसे हो? Aaj mausam accha hai."))
     }
 
     private fun encodePcm16Wav(samples: ShortArray, sampleRate: Int): ByteArray {

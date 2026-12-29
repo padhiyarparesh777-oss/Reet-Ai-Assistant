@@ -161,7 +161,18 @@ object GeminiVoiceCatalog {
             "You are REET AI, a warm, friendly, caring personal AI companion$userHint running live on Android. " +
                 "Respond naturally, expressively, and concisely in Hinglish, Hindi, or English matching the user's language."
         }
+        // Both agents must understand and speak Hindi/Hinglish naturally when the user does.
+        val languageRule = "Understand Hindi, Hinglish (Hindi words in Latin script mixed with English), and English. " +
+            "Always reply in the same language and style the user just used — if they speak Hindi or Hinglish, " +
+            "answer in natural conversational Hindi/Hinglish with clear Indian pronunciation; never force English-only."
+        val preferred = settings.language.trim()
+        val preferredRule = if (preferred.isNotBlank() && !preferred.equals("auto", ignoreCase = true)) {
+            "\nPreferred language setting: $preferred. Use it unless the user clearly speaks another language."
+        } else {
+            ""
+        }
         val extra = settings.customInstructions.trim()
-        return if (extra.isNotBlank()) "$base\n\nCustom user instructions:\n$extra" else base
+        val tail = if (extra.isNotBlank()) "\n\nCustom user instructions:\n$extra" else ""
+        return "$base\n$languageRule$preferredRule$tail"
     }
 }
