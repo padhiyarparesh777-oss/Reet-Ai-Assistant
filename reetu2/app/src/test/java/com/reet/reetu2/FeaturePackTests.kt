@@ -195,6 +195,8 @@ class FeaturePackTests {
             androidVersion = "Android 15",
             wifiConnected = true,
             wifiSsid = "Home5G",
+            nowMillis = 1_700_000_000_000L,
+            uptimeMillis = 3600_000L,
         )
         val summary = TelemetryAiContextBuilder.formatSummary(
             t = snap,
