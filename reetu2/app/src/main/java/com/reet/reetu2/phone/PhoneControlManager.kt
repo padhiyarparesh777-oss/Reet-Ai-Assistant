@@ -24,6 +24,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
@@ -33,6 +34,7 @@ import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.text.format.Formatter
 import android.view.KeyEvent
 import androidx.core.app.NotificationManagerCompat
@@ -1859,7 +1861,18 @@ object PhoneControlManager {
         val clean = resolved.digits!!
         val label = resolved.displayLabel ?: clean
         return if (PermissionHub.hasPermission(context, Manifest.permission.CALL_PHONE)) {
-            startSafeActivity(context, Intent(Intent.ACTION_CALL, Uri.parse("tel:$clean")), isFollowUpStep)
+            val telecomPlaced = runCatching {
+                val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                if (tm != null) {
+                    tm.placeCall(Uri.fromParts("tel", clean, null), Bundle())
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (!telecomPlaced) {
+                startSafeActivity(context, Intent(Intent.ACTION_CALL, Uri.parse("tel:$clean")), isFollowUpStep)
+            }
             ToolOutcome(true, "$label ko call laga diya.")
         } else {
             startSafeActivity(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")), isFollowUpStep)
@@ -2369,6 +2382,17 @@ object PhoneControlManager {
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
         )
+        fun canonicalPhoneKey(rawNumber: String): String {
+            val digitsOnly = rawNumber.filter { it.isDigit() }
+            return if (digitsOnly.length >= 10) digitsOnly.takeLast(10) else rawNumber.replace(Regex("""\s+"""), "")
+        }
+        fun addMatch(name: String, num: String) {
+            val key = "${name.lowercase(Locale.ROOT)}|${canonicalPhoneKey(num)}"
+            val existing = matches[key]
+            if (existing == null || (num.trim().startsWith("+") && !existing.second.trim().startsWith("+"))) {
+                matches[key] = name to num
+            }
+        }
         context.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             projection,
@@ -2379,9 +2403,30 @@ object PhoneControlManager {
             while (cursor.moveToNext() && matches.size < 6) {
                 val name = cursor.getString(0)?.trim().orEmpty()
                 val num = cursor.getString(1)?.trim().orEmpty()
-                val norm = num.replace(Regex("""\s+"""), "")
-                if (name.isNotEmpty() && norm.isNotEmpty()) {
-                    matches.putIfAbsent("$name|$norm", name to num)
+                if (name.isNotEmpty() && num.replace(Regex("""\s+"""), "").isNotEmpty()) {
+                    addMatch(name, num)
+                }
+            }
+        }
+        // Fallback: space/punctuation-insensitive match (e.g. "Pareshbhai" -> "Paresh Bhai")
+        if (matches.isEmpty()) {
+            val collapsedQuery = query.lowercase(Locale.ROOT).replace(Regex("""[\s._-]+"""), "")
+            if (collapsedQuery.length >= 2) {
+                context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext() && matches.size < 6) {
+                        val name = cursor.getString(0)?.trim().orEmpty()
+                        val num = cursor.getString(1)?.trim().orEmpty()
+                        val collapsedName = name.lowercase(Locale.ROOT).replace(Regex("""[\s._-]+"""), "")
+                        if (collapsedName.contains(collapsedQuery) && num.replace(Regex("""\s+"""), "").isNotEmpty()) {
+                            addMatch(name, num)
+                        }
+                    }
                 }
             }
         }

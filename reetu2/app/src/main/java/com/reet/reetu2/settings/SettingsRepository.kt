@@ -333,6 +333,7 @@ class SettingsRepository(context: Context) {
         autoExecuteActions = this[Keys.AUTO_EXECUTE] ?: true,
         youtubeAutoPlay = this[Keys.YOUTUBE_AUTO_PLAY] ?: true,
         voiceAutoExecute = this[Keys.VOICE_AUTO_EXECUTE] ?: true,
+        directVoiceCallEnabled = this[Keys.DIRECT_VOICE_CALL_ENABLED] ?: true,
         allowAiPhoneActions = this[Keys.ALLOW_AI_ACTIONS] ?: true,
         multiStepAgent = this[Keys.MULTI_STEP_AGENT] ?: true,
         phoneAgentMaxSteps = (this[Keys.PHONE_AGENT_STEPS] ?: 6).coerceIn(1, 12),
@@ -521,6 +522,7 @@ class SettingsRepository(context: Context) {
         this[Keys.VOICE_PITCH] = settings.voicePitch.coerceIn(0.6f, 1.6f)
         this[Keys.WAKE_WORD_ENABLED] = settings.wakeWordEnabled
         this[Keys.CUSTOM_WAKE_WORD] = settings.customWakeWord
+        this[Keys.DIRECT_VOICE_CALL_ENABLED] = settings.directVoiceCallEnabled
         this[Keys.VOICE_PITCH_DEFAULT_MIGRATED] = true
         this[Keys.GIRLFRIEND_PERSONALITY] = settings.girlfriendPersonality.name
         this[Keys.PET_NAME_FOR_USER] = settings.petNameForUser
@@ -650,6 +652,7 @@ class SettingsRepository(context: Context) {
         val VOICE_PITCH_DEFAULT_MIGRATED = booleanPreferencesKey("voice_pitch_default_migrated")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val CUSTOM_WAKE_WORD = stringPreferencesKey("custom_wake_word")
+        val DIRECT_VOICE_CALL_ENABLED = booleanPreferencesKey("direct_voice_call_enabled")
         val GIRLFRIEND_PERSONALITY = stringPreferencesKey("girlfriend_personality")
         val PET_NAME_FOR_USER = stringPreferencesKey("pet_name_for_user")
         val START_ON_BOOT = booleanPreferencesKey("start_on_boot")

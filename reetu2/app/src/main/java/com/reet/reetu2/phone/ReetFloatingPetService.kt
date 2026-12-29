@@ -1510,16 +1510,25 @@ class ReetFloatingPetService : Service() {
                     scheduleEdgePeekIfEligible()
                 }
                 wakeResult.strippedCommand.isBlank() -> {
+                    val woken = wakeResult.detectedAgent
                     lastWakeActiveElapsedMs = nowElapsed
-                    val petName = lastSettings.petNameForUser.trim().ifBlank { "Babyyy" }
-                    val prompt = "Haan $petName, bolo!"
-                    stickerView?.setPoseOverride(ReetPose.LISTENING, durationMs = 2_000L)
-                    bubbleTemporaryOverrideText = prompt
-                    bubbleTemporaryOverrideUntilMs = nowElapsed + 3_200L
-                    OrbCaptionBus.publishStatus(prompt)
-                    lastCaptionVisibleElapsed = nowElapsed
-                    refreshCaptionOverlay()
-                    refreshThoughtBubbleOverlay(forceTextRefresh = true)
+                    serviceScope.launch {
+                        woken?.let { runCatching { headlessViewModel().switchAgentFromWakeWord(it) } }
+                        val activeNow = woken ?: FloatingOverlayVisualPolicy.resolveAgentId(lastSettings)
+                        val petName = lastSettings.petNameForUser.trim().ifBlank { "Babyyy" }
+                        val prompt = if (activeNow == AgentId.JARVIS) {
+                            "Yes, Jarvis listening."
+                        } else {
+                            "Haan $petName, bolo!"
+                        }
+                        stickerView?.setPoseOverride(ReetPose.LISTENING, durationMs = 2_000L)
+                        bubbleTemporaryOverrideText = prompt
+                        bubbleTemporaryOverrideUntilMs = SystemClock.elapsedRealtime() + 3_200L
+                        OrbCaptionBus.publishStatus(prompt)
+                        lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
+                        refreshCaptionOverlay()
+                        refreshThoughtBubbleOverlay(forceTextRefresh = true)
+                    }
                     consecutiveSpeechErrors = 0
                     listenNotBeforeElapsed = 0L
                     publishHeadlessOrbState()
@@ -1538,7 +1547,7 @@ class ReetFloatingPetService : Service() {
                 }
                 else -> {
                     lastWakeActiveElapsedMs = nowElapsed
-                    dispatchHeadlessCommand(wakeResult.strippedCommand)
+                    dispatchHeadlessCommand(wakeResult.strippedCommand, wokenAgent = wakeResult.detectedAgent)
                 }
             }
         }
@@ -1614,7 +1623,7 @@ class ReetFloatingPetService : Service() {
         }
     }
 
-    private fun dispatchHeadlessCommand(rawText: String) {
+    private fun dispatchHeadlessCommand(rawText: String, wokenAgent: AgentId? = null) {
         val clean = rawText.trim()
         if (clean.isEmpty()) return
         listenNotBeforeElapsed = 0L
@@ -1631,7 +1640,7 @@ class ReetFloatingPetService : Service() {
             VoiceSessionBus.publish(VoiceSessionState.UNDERSTANDING, sessionActive = !voiceSessionPausedByUser)
         }
         publishHeadlessOrbState(force = true)
-        runCatching { headlessViewModel().sendVoiceCommand(clean, interrupt = true) }
+        runCatching { headlessViewModel().sendVoiceCommand(clean, interrupt = true, wokenAgent = wokenAgent) }
             .onFailure { error ->
                 if (!midTaskBusy) {
                     headlessAwaitingReply = false

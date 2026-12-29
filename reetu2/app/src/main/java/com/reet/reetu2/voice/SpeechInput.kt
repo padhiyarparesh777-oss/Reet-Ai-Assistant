@@ -10,6 +10,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.reet.reetu2.assist.ReetRecognitionService
 import com.reet.reetu2.audio.OrbAudioBus
 
 /**
@@ -70,7 +71,8 @@ class SpeechInput(private val context: Context) {
     fun isBusyOrStarting(): Boolean = sessionActive || pendingStartRunnable != null
 
     fun isAvailable(): Boolean =
-        SpeechRecognizer.isRecognitionAvailable(context) ||
+        ReetRecognitionService.findExternalRecognitionComponent(context) != null ||
+            SpeechRecognizer.isRecognitionAvailable(context) ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false))
 
@@ -126,7 +128,12 @@ class SpeechInput(private val context: Context) {
             if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             } else {
-                SpeechRecognizer.createSpeechRecognizer(context)
+                val external = ReetRecognitionService.findExternalRecognitionComponent(context)
+                if (external != null) {
+                    SpeechRecognizer.createSpeechRecognizer(context, external)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(context)
+                }
             }
         }.getOrNull()?.also { created ->
             recognizer = created

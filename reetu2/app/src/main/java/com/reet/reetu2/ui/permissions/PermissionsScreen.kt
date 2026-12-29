@@ -215,6 +215,24 @@ fun PermissionsScreen(
         refresh()
     }
 
+    val assistantRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        refresh()
+    }
+
+    fun launchDefaultAssistantPicker() {
+        val roleIntent = PermissionHub.createDefaultAssistantIntent(context)
+        if (roleIntent != null) {
+            runCatching { assistantRoleLauncher.launch(roleIntent) }
+                .onFailure {
+                    openSafely("Default Assistant") { PermissionHub.openAssistantSettings(context) }
+                }
+        } else {
+            openSafely("Default Assistant") { PermissionHub.openAssistantSettings(context) }
+        }
+    }
+
     fun launchSinglePermission(permission: String) {
         if (permission == Manifest.permission.RECORD_AUDIO) {
             PermissionPrefs.markMicAsked(context)
@@ -425,6 +443,24 @@ fun PermissionsScreen(
                         },
                         onGrantedAction = {
                             openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
+                        },
+                    )
+                    PermissionRowDivider()
+                    PermissionRow(
+                        title = "Default Digital Assistant (REET / JARVIS)",
+                        purpose = "Power/Home assist gesture par turant REET/JARVIS voice start karne ke liye.",
+                        hint = "Set REET / JARVIS AI as default Digital assistant app. Agar prompt na khule to System Settings → Default apps → Digital assistant app → REET / JARVIS AI select karein.",
+                        secondaryActionLabel = "System Settings",
+                        onSecondaryAction = {
+                            openSafely("Default Assistant") { PermissionHub.openAssistantSettings(context) }
+                        },
+                        granted = perms.defaultAssistantGranted,
+                        icon = Icons.Outlined.Mic,
+                        actionLabel = "Set Default",
+                        grantedActionLabel = "Change",
+                        onAction = { launchDefaultAssistantPicker() },
+                        onGrantedAction = {
+                            openSafely("Default Assistant") { PermissionHub.openAssistantSettings(context) }
                         },
                     )
                     PermissionRowDivider()

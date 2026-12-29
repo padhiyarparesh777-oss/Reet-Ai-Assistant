@@ -111,7 +111,12 @@ class PhoneActionProtocolTests {
             "tum kya yaad rakhti ho" to ("list_memories" to emptyMap()),
             "9876543210 pe call karo" to ("call_number" to mapOf("phone" to "9876543210")),
             "Rahul ko call karo" to ("call_number" to mapOf("name" to "Rahul")),
+            "Mummy ko call kar do" to ("call_number" to mapOf("name" to "Mummy")),
+            "Papa ko phone lagao" to ("call_number" to mapOf("name" to "Papa")),
+            "Call lagao Aman ko" to ("call_number" to mapOf("name" to "Aman")),
+            "Please call Neha" to ("call_number" to mapOf("name" to "Neha")),
             "राहुल को कॉल करो" to ("call_number" to mapOf("name" to "राहुल")),
+            "मम्मी को कॉल कर दो" to ("call_number" to mapOf("name" to "मम्मी")),
             "dial 9876543210" to ("dial_number" to mapOf("phone" to "9876543210")),
             "dial Rahul" to ("dial_number" to mapOf("name" to "Rahul")),
         )

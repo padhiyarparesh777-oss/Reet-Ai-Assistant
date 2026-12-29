@@ -437,6 +437,7 @@ data class AppSettings(
     val autoExecuteActions: Boolean = true,
     val youtubeAutoPlay: Boolean = true,
     val voiceAutoExecute: Boolean = true,
+    val directVoiceCallEnabled: Boolean = true,
     val allowAiPhoneActions: Boolean = true,
     val multiStepAgent: Boolean = true,
     val phoneAgentMaxSteps: Int = 6,

@@ -481,13 +481,22 @@ object AgentLoopRunner {
                 }
 
                 onPhaseChanged(AgentPhase.SAFETY_CHECK)
-                when (
-                    val decision = ActionGate.evaluate(
-                        call = preflight.call,
-                        nowMs = nowMs(),
-                        confirmTimeoutMs = confirmTimeoutMs,
-                    )
+                val evaluated = ActionGate.evaluate(
+                    call = preflight.call,
+                    nowMs = nowMs(),
+                    confirmTimeoutMs = confirmTimeoutMs,
+                )
+                val effectiveDecision = if (
+                    evaluated is GateDecision.RequireConfirmation &&
+                    evaluated.call.tool == "call_number" &&
+                    settings.directVoiceCallEnabled &&
+                    settings.autoExecuteActions
                 ) {
+                    GateDecision.Allow(RiskTier.T2_CONFIRM, evaluated.call)
+                } else {
+                    evaluated
+                }
+                when (val decision = effectiveDecision) {
                     is GateDecision.Refuse -> {
                         val outcome = PhoneExecutionResult(
                             tool = preflight.call.tool,

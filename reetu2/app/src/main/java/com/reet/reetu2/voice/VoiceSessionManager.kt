@@ -1,6 +1,7 @@
 package com.reet.reetu2.voice
 
 import android.speech.SpeechRecognizer
+import com.reet.reetu2.core.AgentId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,31 +83,91 @@ object VoiceSessionBus {
  * the start of an utterance, optionally preceded by a short greeting like "hey" or "सुनो".
  */
 object WakeWordMatcher {
-    data class WakeResult(val matched: Boolean, val strippedCommand: String)
+    data class WakeResult(
+        val matched: Boolean,
+        val strippedCommand: String,
+        val detectedAgent: AgentId? = null,
+    )
 
     private const val DEFAULT_WAKE_WORD = "Reet"
     private const val SEPARATORS = ",.;:!?…-–—।॥\"'“”‘’"
-    private val GREETING_PREFIXES = listOf("hey", "ok", "hi", "hello", "सुनो", "अरे")
-    private val STANDARD_WAKE_VARIANTS = listOf("reet", "reetu", "रीत", "रीतु", "रीतू", "jarvis", "जार्विस", "જાર્વિસ")
+    private val GREETING_PREFIXES = listOf(
+        "hey",
+        "he",
+        "ok",
+        "okay",
+        "hi",
+        "hello",
+        "सुनो",
+        "अरे",
+        "ऐ",
+        "हे",
+        "ओके",
+        "હે",
+        "હા",
+    )
+    private val REET_WAKE_VARIANTS = listOf(
+        "reet",
+        "reetu",
+        "reeth",
+        "reeti",
+        "ritu",
+        "रीत",
+        "रीतु",
+        "रीतू",
+        "रीट",
+        "रीती",
+        "રીત",
+        "રીતુ",
+        "રીટ",
+    )
+    private val JARVIS_WAKE_VARIANTS = listOf(
+        "jarvis",
+        "jarvish",
+        "jarviz",
+        "jarves",
+        "jarvas",
+        "जार्विस",
+        "जार्विश",
+        "जरविस",
+        "જાર્વિસ",
+        "જાર્વિશ",
+    )
+    // Phonetic STT approximations for "Hey Reet" (e.g. "hey read" / "hey rit") — ONLY
+    // accepted when preceded by a greeting prefix so normal commands ("read screen") never misfire.
+    private val REET_GREETING_ONLY_VARIANTS = listOf(
+        "read",
+        "rit",
+        "wreath",
+        "rate",
+        "रित",
+    )
+    private val STANDARD_WAKE_VARIANTS = REET_WAKE_VARIANTS + JARVIS_WAKE_VARIANTS
+    private val POST_WAKE_FILLERS = listOf("ai", "ji")
 
     fun extractCommandAfterWakeWord(transcript: String, customWakeWord: String): WakeResult {
         val raw = transcript.trim()
         if (raw.isEmpty()) return WakeResult(false, raw)
 
         val configured = customWakeWord.trim().ifBlank { DEFAULT_WAKE_WORD }
-        val wakeCandidates = LinkedHashSet<String>().apply {
+        val directCandidates = LinkedHashSet<String>().apply {
             add(configured)
             addAll(STANDARD_WAKE_VARIANTS)
         }.sortedByDescending { it.length }
 
+        val greetingCandidates = LinkedHashSet<String>().apply {
+            addAll(directCandidates)
+            addAll(REET_GREETING_ONLY_VARIANTS)
+        }.sortedByDescending { it.length }
+
         val leadingStart = skipSeparators(raw, 0)
-        matchWakeAt(raw, leadingStart, wakeCandidates)?.let { return it }
+        matchWakeAt(raw, leadingStart, directCandidates, configured)?.let { return it }
 
         for (greeting in GREETING_PREFIXES) {
             if (!matchesTokenAt(raw, leadingStart, greeting)) continue
             val wakeStart = skipSeparators(raw, leadingStart + greeting.length)
             if (wakeStart >= raw.length) continue
-            matchWakeAt(raw, wakeStart, wakeCandidates)?.let { return it }
+            matchWakeAt(raw, wakeStart, greetingCandidates, configured)?.let { return it }
         }
         return WakeResult(false, raw)
     }
@@ -120,16 +181,48 @@ object WakeWordMatcher {
         val trimmed = transcript.trim()
         if (!wakeWordEnabled || inActiveGraceWindow) {
             val stripped = extractCommandAfterWakeWord(trimmed, customWakeWord)
-            return if (stripped.matched) stripped else WakeResult(true, trimmed)
+            return if (stripped.matched) stripped else WakeResult(true, trimmed, detectedAgent = null)
         }
         return extractCommandAfterWakeWord(trimmed, customWakeWord)
     }
 
-    private fun matchWakeAt(raw: String, start: Int, candidates: List<String>): WakeResult? {
+    private fun resolveAgentForWakeToken(token: String, customWakeWord: String): AgentId? {
+        val lower = token.lowercase()
+        return when {
+            lower in JARVIS_WAKE_VARIANTS -> AgentId.JARVIS
+            lower in REET_WAKE_VARIANTS || lower in REET_GREETING_ONLY_VARIANTS -> AgentId.REET
+            customWakeWord.trim().lowercase().let {
+                it in JARVIS_WAKE_VARIANTS
+            } -> AgentId.JARVIS
+            else -> null
+        }
+    }
+
+    private fun matchWakeAt(
+        raw: String,
+        start: Int,
+        candidates: List<String>,
+        customWakeWord: String,
+    ): WakeResult? {
         for (candidate in candidates) {
             if (!matchesTokenAt(raw, start, candidate)) continue
-            val commandStart = skipSeparators(raw, start + candidate.length)
-            return WakeResult(true, raw.substring(commandStart).trim())
+            var commandStart = skipSeparators(raw, start + candidate.length)
+            for (filler in POST_WAKE_FILLERS) {
+                if (matchesTokenAt(raw, commandStart, filler)) {
+                    val afterFiller = skipSeparators(raw, commandStart + filler.length)
+                    // Strip trailing filler when standalone ("Hey Jarvis AI") or separated by punctuation
+                    val sepSegment = raw.substring(commandStart + filler.length, afterFiller)
+                    if (afterFiller >= raw.length || sepSegment.any { it in SEPARATORS }) {
+                        commandStart = afterFiller
+                        break
+                    }
+                }
+            }
+            return WakeResult(
+                matched = true,
+                strippedCommand = raw.substring(commandStart).trim(),
+                detectedAgent = resolveAgentForWakeToken(candidate, customWakeWord),
+            )
         }
         return null
     }

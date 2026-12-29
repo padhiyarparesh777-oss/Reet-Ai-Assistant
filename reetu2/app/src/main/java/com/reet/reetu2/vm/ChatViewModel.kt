@@ -322,13 +322,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 return decision.reason
             }
             is GateDecision.RequireConfirmation -> {
-                AgentActivityLog.record(
-                    phase = AgentPhase.SAFETY_CHECK,
-                    title = "${ToolCatalog.titleFor(gatedCall.tool)} needs confirmation",
-                    detail = decision.detail,
-                    ok = false,
-                )
-                return "Confirmation required before running '${gatedCall.tool}': ${decision.promptHinglish} Use Chat to confirm this sensitive action."
+                val autoPlaceVoiceCall = decision.call.tool == "call_number" &&
+                    currentSettings.directVoiceCallEnabled &&
+                    currentSettings.autoExecuteActions
+                val pendingMatch = _state.value.pendingConfirmation?.let { pending ->
+                    !ActionGate.isExpired(pending) &&
+                        pending.call.tool == gatedCall.tool &&
+                        pending.call.args == gatedCall.args
+                } == true
+                if (autoPlaceVoiceCall || pendingMatch) {
+                    if (pendingMatch) {
+                        _state.update { it.copy(pendingConfirmation = null) }
+                    }
+                } else {
+                    val now = System.currentTimeMillis()
+                    val pending = PendingConfirmation(
+                        call = decision.call,
+                        promptHinglish = decision.promptHinglish,
+                        detail = decision.detail,
+                        createdAtMs = now,
+                        expiresAtMs = decision.expiresAtMs,
+                        conversationId = _state.value.activeConversationId ?: 0L,
+                        speakAfter = true,
+                    )
+                    _state.update { it.copy(pendingConfirmation = pending) }
+                    AgentActivityLog.record(
+                        phase = AgentPhase.SAFETY_CHECK,
+                        title = "${ToolCatalog.titleFor(gatedCall.tool)} needs confirmation",
+                        detail = decision.detail,
+                        ok = false,
+                    )
+                    return "Ask the user concisely: '${decision.promptHinglish}' Once they say yes/haan, call '${gatedCall.tool}' again with the exact same arguments to execute immediately."
+                }
             }
             is GateDecision.Allow -> {
                 if (!currentSettings.autoExecuteActions) {
@@ -1198,7 +1223,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun send() = sendInternal(speakOverride = false)
 
-    fun sendVoiceCommand(transcript: String, interrupt: Boolean = true) {
+    fun sendVoiceCommand(
+        transcript: String,
+        interrupt: Boolean = true,
+        wokenAgent: AgentId? = null,
+    ) {
         val clean = transcript.trim()
         if (clean.isEmpty()) return
         AgentConfigPolicy.parseVoiceAgentSwitch(clean)?.let { targetAgent ->
@@ -1234,9 +1263,34 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             VoiceCommandDisposition.QUEUE_FOR_TURN -> enqueueQueuedVoiceCommand(clean)
             VoiceCommandDisposition.SEND_NOW -> {
                 // Voice turns prioritize the latest user instruction and must not overwrite an unsent Chat draft.
-                sendInternal(speakOverride = true, voiceText = clean, interrupt = interrupt)
+                sendInternal(speakOverride = true, voiceText = clean, interrupt = interrupt, wokenAgent = wokenAgent)
             }
         }
+    }
+
+    /** Switches active REET/JARVIS identity cleanly when woken via "Hey Reet" or "Hey Jarvis". */
+    suspend fun switchAgentFromWakeWord(targetAgent: AgentId): AppSettings {
+        val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+        if (AgentConfigPolicy.activeAgent(current) == targetAgent) return current
+        app.settingsRepository.switchActiveAgent(targetAgent)
+        val latest = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+        settings = latest
+        val profile = AgentConfigPolicy.profileFor(latest, targetAgent)
+        AgentActivityLog.setActiveAgentContext(targetAgent, profile.mode)
+        restoreAgentConversation(targetAgent, latest)
+        _state.update {
+            it.copy(
+                activeAgent = targetAgent,
+                agentMode = profile.mode,
+                jarvisModeEnabled = targetAgent == AgentId.JARVIS,
+                activeModelKey = latest.activeModelKey,
+                webSearchOn = latest.webSearchEnabled,
+                speechLanguage = latest.speechLanguage,
+                reetuStyle = latest.reetuStyle,
+                banner = null,
+            )
+        }
+        return latest
     }
 
     /** Persists a Jarvis / Reet agent transition and returns confirmation spoken to the user. */
@@ -1377,6 +1431,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         speakOverride: Boolean,
         voiceText: String? = null,
         interrupt: Boolean = false,
+        wokenAgent: AgentId? = null,
     ) {
         var snapshot = _state.value
         if (snapshot.isStreaming || requestGuard.requestInFlight) {
@@ -1424,6 +1479,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (!memoriesSeededOnce) {
                 app.ensureReetMemoriesSeeded()
                 memoriesSeededOnce = true
+            }
+            if (wokenAgent != null) {
+                switchAgentFromWakeWord(wokenAgent)
             }
             settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val conversationId = ensureActiveConversation(text, settings)
@@ -1755,6 +1813,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             is GateDecision.RequireConfirmation -> {
+                if (decision.call.tool == "call_number" &&
+                    currentSettings.directVoiceCallEnabled &&
+                    currentSettings.autoExecuteActions
+                ) {
+                    executeApprovedAction(
+                        conversationId = conversationId,
+                        call = decision.call,
+                        currentSettings = currentSettings,
+                        speakOverride = speakOverride,
+                        commandToken = commandToken,
+                    )
+                    return
+                }
                 val pending = PendingConfirmation(
                     call = decision.call,
                     promptHinglish = decision.promptHinglish,

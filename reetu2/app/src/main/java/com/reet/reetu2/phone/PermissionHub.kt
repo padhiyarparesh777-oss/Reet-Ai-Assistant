@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.AlarmManager
 import android.app.AppOpsManager
 import android.app.NotificationManager
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -42,6 +43,7 @@ data class PermissionSnapshot(
     val activeInputMethodLabel: String = "",
     val exactAlarmGranted: Boolean = false,
     val screenVisionActive: Boolean = false,
+    val defaultAssistantGranted: Boolean = false,
 ) {
     val allStates: List<Boolean>
         get() = listOf(
@@ -127,7 +129,52 @@ object PermissionHub {
             activeInputMethodLabel = imeLabel,
             exactAlarmGranted = exactAlarm,
             screenVisionActive = ScreenVisionBus.state.value.isSharingActive,
+            defaultAssistantGranted = isDefaultAssistant(context),
         )
+    }
+
+    fun isDefaultAssistant(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(RoleManager::class.java)
+            val held = runCatching {
+                rm != null &&
+                    rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
+                    rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+            }.getOrDefault(false)
+            if (held) return true
+        }
+        val assistSetting = runCatching {
+            Settings.Secure.getString(context.contentResolver, "assistant")
+        }.getOrNull().orEmpty()
+        val voiceService = runCatching {
+            Settings.Secure.getString(context.contentResolver, "voice_interaction_service")
+        }.getOrNull().orEmpty()
+        val prefix = "${context.packageName}/"
+        return assistSetting.startsWith(prefix) || voiceService.startsWith(prefix)
+    }
+
+    fun createDefaultAssistantIntent(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(RoleManager::class.java)
+            if (rm != null &&
+                rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
+                !rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+            ) {
+                return runCatching { rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT) }.getOrNull()
+            }
+        }
+        return null
+    }
+
+    fun openAssistantSettings(context: Context) {
+        val candidates = listOf(
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+        )
+        for (candidate in candidates) {
+            if (runCatching { launch(context, candidate); true }.getOrDefault(false)) return
+        }
+        openAppDetailsSettings(context)
     }
 
     private fun isUsageAccessGranted(context: Context): Boolean = runCatching {

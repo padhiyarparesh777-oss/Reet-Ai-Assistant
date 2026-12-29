@@ -1519,12 +1519,20 @@ object PhoneActionProtocol {
 
     private fun matchCallOrDial(rawNoWake: String, norm: String): PhoneActionCall? {
         val pronounPrefixRegex = Regex("""^(?:me|mujhe|mere|meri|mera|i|we|us|him|her|them)\b""", RegexOption.IGNORE_CASE)
+        val nonCallNounRegex = Regex("""\b(?:log|history|record(?:ing)?|settings|forwarding|waiting|volume)\b""", RegexOption.IGNORE_CASE)
+        fun cleanPolite(raw: String): String = raw.trim()
+            .replace(Regex("""^(?:please|plz|zara|ek\s+baar|abhi)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:please|plz|zara|ek\s+baar|abhi|fatafat)$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        val rawClean = cleanPolite(rawNoWake)
+        val normClean = cleanPolite(norm)
 
         // Dialer prefill: "9876543210 dial karo", "dial 9876543210", "dial Rahul", "Rahul ko dial karo"
-        val dialRaw = Regex("""^dial\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
-            ?: Regex("""^(.+?)\s+(?:ko\s+)?dial\s+karo$""", RegexOption.IGNORE_CASE).find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
-            ?: Regex("""^dial\s+(.+)$""", RegexOption.IGNORE_CASE).find(norm)?.groupValues?.getOrNull(1)?.trim()
-            ?: Regex("""^(.+?)\s+(?:ko\s+)?dial\s+karo$""", RegexOption.IGNORE_CASE).find(norm)?.groupValues?.getOrNull(1)?.trim()
+        val dialRaw = Regex("""^dial\s+(.+)$""", RegexOption.IGNORE_CASE).find(rawClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""^(.+?)\s+(?:ko\s+|ne\s+)?dial\s+(?:karo|kar\s+do|kardo)$""", RegexOption.IGNORE_CASE).find(rawClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""^dial\s+(.+)$""", RegexOption.IGNORE_CASE).find(normClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex("""^(.+?)\s+(?:ko\s+|ne\s+)?dial\s+(?:karo|kar\s+do|kardo)$""", RegexOption.IGNORE_CASE).find(normClean)?.groupValues?.getOrNull(1)?.trim()
         if (!dialRaw.isNullOrBlank()) {
             val target = stripOuterQuotes(dialRaw)
             val digits = target.replace(Regex("""[\s-]"""), "")
@@ -1540,27 +1548,40 @@ object PhoneActionProtocol {
             }
         }
 
-        // Direct call (always passes through ActionGate T2 confirmation!):
-        // "9876543210 pe call karo" / "Rahul ko call karo" / "राहुल को कॉल करो" / "call Rahul"
+        // Direct call (always passes through ActionGate / direct-call policy):
+        // "9876543210 pe call karo" / "Rahul ko call karo" / "Mummy ko call kar do" / "राहुल को कॉल करो" / "call Rahul"
         val callPattern = Regex(
-            """^(.+?)\s+(?:pe|par|ko)\s+(?:call\s+karo|phone\s+lagao|call\s+lagao|phone\s+karo)$""",
+            """^(.+?)\s*(?:pe|par|ko|ne)\s+(?:call\s+(?:karo|kar\s+do|kardo|lagao|laga\s+do|laga)|phone\s+(?:lagao|laga\s+do|laga|karo|kar\s+do|kardo))$""",
             RegexOption.IGNORE_CASE,
         )
-        val englishCallPattern = Regex("""^call\s+(.+)$""", RegexOption.IGNORE_CASE)
-        val hindiTarget = callPattern.find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
-            ?: englishCallPattern.find(rawNoWake)?.groupValues?.getOrNull(1)?.trim()
-            ?: callPattern.find(norm)?.groupValues?.getOrNull(1)?.trim()
-            ?: englishCallPattern.find(norm)?.groupValues?.getOrNull(1)?.trim()
+        val verbFirstHindi = Regex(
+            """^(?:call|phone)\s+(?:lagao|laga\s+do|karo|kar\s+do|kardo)\s+(.+?)\s*(?:ko|pe|par|ne)?$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val englishCallPattern = Regex(
+            """^(?:please\s+)?(?:make\s+a\s+call\s+to|place\s+(?:a\s+)?call\s+to|call\s+to|call|phone|ring)\s+(.+)$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val hindiTarget = callPattern.find(rawClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: verbFirstHindi.find(rawClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: englishCallPattern.find(rawClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: callPattern.find(normClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: verbFirstHindi.find(normClean)?.groupValues?.getOrNull(1)?.trim()
+            ?: englishCallPattern.find(normClean)?.groupValues?.getOrNull(1)?.trim()
 
         if (!hindiTarget.isNullOrBlank()) {
-            if (pronounPrefixRegex.containsMatchIn(hindiTarget)) {
+            val cleanTarget = cleanPolite(stripOuterQuotes(hindiTarget))
+            if (cleanTarget.isBlank() ||
+                pronounPrefixRegex.containsMatchIn(cleanTarget) ||
+                nonCallNounRegex.containsMatchIn(cleanTarget)
+            ) {
                 return null
             }
-            val digits = hindiTarget.replace(Regex("""[\s-]"""), "")
+            val digits = cleanTarget.replace(Regex("""[\s-]"""), "")
             return if (digits.matches(Regex("""^\+?\d{5,15}$"""))) {
                 PhoneActionCall("call_number", mapOf("phone" to digits))
-            } else if (hindiTarget.length in 2..40 && !hindiTarget.contains('?')) {
-                PhoneActionCall("call_number", mapOf("name" to hindiTarget))
+            } else if (cleanTarget.length in 2..40 && !cleanTarget.contains('?')) {
+                PhoneActionCall("call_number", mapOf("name" to cleanTarget))
             } else {
                 null
             }

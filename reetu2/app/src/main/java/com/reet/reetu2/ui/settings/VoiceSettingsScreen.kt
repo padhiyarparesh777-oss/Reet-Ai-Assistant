@@ -431,8 +431,8 @@ fun VoiceSettingsScreen(
                     }
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
-                        title = "Wake word",
-                        subtitle = "Listen for \"${settings.customWakeWord.trim().ifBlank { "Reet" }}\" in classic STT mode",
+                        title = "Wake word (Hey Reet / Hey Jarvis)",
+                        subtitle = "Say \"Hey Reet\" (Reet AI) or \"Hey Jarvis\" (Jarvis AI) to wake & switch anytime",
                         checked = settings.wakeWordEnabled,
                         onCheckedChange = { enabled -> onUpdate { it.copy(wakeWordEnabled = enabled) } },
                     )
@@ -456,6 +456,13 @@ fun VoiceSettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Direct voice calling",
+                        subtitle = "Place calls straight away when a single contact or number matches",
+                        checked = settings.directVoiceCallEnabled,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(directVoiceCallEnabled = enabled) } },
+                    )
 
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(

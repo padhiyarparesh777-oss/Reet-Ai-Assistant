@@ -158,9 +158,18 @@ class MainActivity : FragmentActivity() {
     private fun consumeLaunchIntent(target: Intent?) {
         if (target == null) return
         var mutated = false
+        val isAssistLaunch = target.action == Intent.ACTION_ASSIST ||
+            target.action == Intent.ACTION_VOICE_COMMAND
+        if (isAssistLaunch) {
+            target.action = Intent.ACTION_MAIN
+            voiceTriggerSeq++
+            mutated = true
+        }
         if (target.getBooleanExtra(ReetQuickTileService.EXTRA_OPEN_VOICE, false)) {
             target.removeExtra(ReetQuickTileService.EXTRA_OPEN_VOICE)
-            voiceTriggerSeq++
+            if (!isAssistLaunch) {
+                voiceTriggerSeq++
+            }
             mutated = true
         }
         if (target.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {

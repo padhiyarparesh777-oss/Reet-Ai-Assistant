@@ -36,7 +36,7 @@ sealed class GateDecision {
  */
 object ActionGate {
 
-    const val DEFAULT_VOICE_TIMEOUT_MS = 8_000L
+    const val DEFAULT_VOICE_TIMEOUT_MS = 20_000L
     const val DEFAULT_CHAT_TIMEOUT_MS = 45_000L
 
     private val T3_ARG_PATTERNS = listOf(
