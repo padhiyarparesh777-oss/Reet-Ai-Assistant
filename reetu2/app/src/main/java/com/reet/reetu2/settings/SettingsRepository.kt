@@ -278,7 +278,6 @@ class SettingsRepository(context: Context) {
         voiceEngine = this[Keys.VOICE_ENGINE].toEnum(VoiceEngineMode.GEMINI_LIVE),
         geminiLiveDuplexEnabled = this[Keys.GEMINI_LIVE_DUPLEX] ?: true,
         geminiLiveModel = GeminiVoiceCatalog.liveModelSpec(this[Keys.GEMINI_LIVE_MODEL]).id,
-        geminiTtsModel = GeminiVoiceCatalog.ttsModelSpec(this[Keys.GEMINI_TTS_MODEL]).id,
         geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(
             if (this[Keys.ACTIVE_AGENT] == AgentId.JARVIS.name || (this[Keys.JARVIS_MODE_ENABLED] == true && this[Keys.ACTIVE_AGENT] == null)) {
                 AgentId.JARVIS
@@ -462,7 +461,6 @@ class SettingsRepository(context: Context) {
         this[Keys.VOICE_ENGINE] = settings.voiceEngine.name
         this[Keys.GEMINI_LIVE_DUPLEX] = settings.geminiLiveDuplexEnabled
         this[Keys.GEMINI_LIVE_MODEL] = settings.geminiLiveModel
-        this[Keys.GEMINI_TTS_MODEL] = settings.geminiTtsModel
         this[Keys.GEMINI_VOICE_NAME] = settings.geminiVoiceName
         this[Keys.VOXCPM_VOICE_ID] = settings.voxcpmVoiceId
         this[Keys.VOXCPM_CONTROL_INSTRUCTION] = settings.voxcpmControlInstruction
@@ -595,7 +593,6 @@ class SettingsRepository(context: Context) {
         val VOICE_ENGINE = stringPreferencesKey("voice_engine")
         val GEMINI_LIVE_DUPLEX = booleanPreferencesKey("gemini_live_duplex_enabled")
         val GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
-        val GEMINI_TTS_MODEL = stringPreferencesKey("gemini_tts_model")
         val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
         val VOXCPM_VOICE_ID = stringPreferencesKey("voxcpm_voice_id")
         val VOXCPM_CONTROL_INSTRUCTION = stringPreferencesKey("voxcpm_control_instruction")

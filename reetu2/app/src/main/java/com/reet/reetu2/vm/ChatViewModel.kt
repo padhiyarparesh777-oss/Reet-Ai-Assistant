@@ -2781,14 +2781,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
         if (text.isBlank() || !ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
-        val (token, geminiKey) = withContext(Dispatchers.IO) {
-            app.providerRepository.voxcpmToken() to app.providerRepository.geminiKey()
+        val token = withContext(Dispatchers.IO) {
+            app.providerRepository.voxcpmToken()
         }
         tts().enqueueNext(
             text = text,
             settings = current,
             voxcpmToken = token,
-            geminiApiKey = geminiKey,
         )
     }
 
@@ -2810,14 +2809,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 clearPendingIfCurrent()
                 return
             }
-            val (token, geminiKey) = withContext(Dispatchers.IO) {
-                app.providerRepository.voxcpmToken() to app.providerRepository.geminiKey()
+            val token = withContext(Dispatchers.IO) {
+                app.providerRepository.voxcpmToken()
             }
             val started = tts().speak(
                 text = text,
                 settings = current,
                 voxcpmToken = token,
-                geminiApiKey = geminiKey,
             )
             if (!started) clearPendingIfCurrent()
         } catch (t: Throwable) {

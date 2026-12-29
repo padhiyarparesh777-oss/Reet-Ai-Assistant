@@ -508,7 +508,7 @@ private fun SettingsRoot(
                         title = "Voice, Gemini Live & Speech",
                         subtitle = if (settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE) {
                             "${liveSpec.displayName} · ${enforcedGeminiVoice.name} (${enforcedGeminiVoice.gender.name.lowercase()}) · ${
-                                if (settings.geminiLiveDuplexEnabled) "2-way Live" else "3.8 TTS"
+                                if (settings.geminiLiveDuplexEnabled) "2-way Live" else "AI Agent Ready"
                             }"
                         } else {
                             "VoxCPM2 Server · ${voxSpec.displayName}"
@@ -1393,7 +1393,7 @@ private fun SecurityPage(
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
                 title = "Gemini Live & Neural Voice",
-                subtitle = "Default speech uses Google Gemini Live and Gemini 3.8 Flash TTS with dedicated female voices for REET AI and male voices for JARVIS AI. Optional self-hosted VoxCPM2 servers can be configured under Long-Press Advanced voice settings.",
+                subtitle = "Default live voice uses Google Gemini Live AI Agents with dedicated female voices for REET AI and male voices for JARVIS AI. Optional self-hosted VoxCPM2 servers can be configured under Long-Press Advanced voice settings.",
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(

@@ -406,7 +406,7 @@ fun ProvidersScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Save Groq (chat + Whisper STT) key in one step. Default natural voice (REET Female / JARVIS Male) uses your Gemini key automatically via Gemini Live & Gemini 3.8 TTS.",
+                                text = "Save Groq (chat + Whisper STT) key in one step. Default live voice (REET Female / JARVIS Male) uses your Gemini key automatically via Gemini Live AI Agents.",
                                 style = type.bodySmall,
                                 color = ReetuColors.textSecondary,
                             )

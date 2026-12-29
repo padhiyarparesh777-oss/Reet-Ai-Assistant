@@ -8,7 +8,7 @@ import kotlin.math.tanh
 
 /**
  * Shared 16-bit / 32-bit float RIFF/WAVE & raw PCM16 LE decoding helpers reused by
- * both [GeminiTtsClient] and [VoxCpmClient].
+ * [VoxCpmClient] and audio playback.
  */
 object WavAudioCodec {
 

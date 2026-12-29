@@ -14,8 +14,6 @@ import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.voice.GeminiLiveSession
-import com.reet.reetu2.voice.GeminiTtsClient
-import com.reet.reetu2.voice.GeminiTtsException
 import com.reet.reetu2.voice.GeminiVoiceCatalog
 import com.reet.reetu2.voice.SpeechRequestGate
 import com.reet.reetu2.voice.VoiceSpeakerOutput
@@ -108,7 +106,6 @@ class GeminiVoiceAndLiveTests {
         assertEquals(VoiceEngineMode.GEMINI_LIVE, defaults.voiceEngine)
         assertTrue(defaults.geminiLiveDuplexEnabled)
         assertEquals(GeminiVoiceCatalog.DEFAULT_LIVE_MODEL_ID, defaults.geminiLiveModel)
-        assertEquals(GeminiVoiceCatalog.DEFAULT_TTS_MODEL_ID, defaults.geminiTtsModel)
 
         val reetVoices = GeminiVoiceCatalog.voicesFor(AgentId.REET)
         val jarvisVoices = GeminiVoiceCatalog.voicesFor(AgentId.JARVIS)
@@ -152,13 +149,8 @@ class GeminiVoiceAndLiveTests {
             ),
             GeminiVoiceCatalog.LIVE_MODELS.map { it.id }.toSet(),
         )
-        assertEquals(
-            setOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"),
-            GeminiVoiceCatalog.TTS_MODELS.map { it.id }.toSet(),
-        )
         assertEquals("gemini-4-live", GeminiVoiceCatalog.liveModelSpec("unknown-live-model").id)
         assertEquals("gemini-2.5-flash-native-audio-latest", GeminiVoiceCatalog.liveModelSpec("models/gemini-2.5-flash-native-audio-latest").id)
-        assertEquals("gemini-3.8-flash-tts", GeminiVoiceCatalog.ttsModelSpec("").id)
     }
 
     @Test
@@ -331,91 +323,6 @@ class GeminiVoiceAndLiveTests {
     }
 
     @Test
-    fun geminiTtsClientDecodesInteractionsWavAndEnforcesGender() {
-        val sampleRate = 24_000
-        val sampleCount = 1200
-        val samples = ShortArray(sampleCount) { i -> ((i * 59) % 8000 - 4000).toShort() }
-        val wavBytes = encodePcm16Wav(samples, sampleRate)
-        val capturedKey = AtomicReference<String?>("")
-        val capturedBody = AtomicReference<JSONObject?>(null)
-
-        LocalLoopbackHttpServer { req ->
-            capturedKey.set(req.headers["x-goog-api-key"])
-            capturedBody.set(JSONObject(req.body.toString(Charsets.UTF_8)))
-            if (req.path == "/v1beta/interactions/429") {
-                return@LocalLoopbackHttpServer LoopbackHttpResponse(
-                    429,
-                    "application/json",
-                    """{"error":{"message":"Quota exceeded"}}""".toByteArray(Charsets.UTF_8),
-                )
-            }
-            val json = JSONObject().put(
-                "steps",
-                JSONArray().put(
-                    JSONObject().put(
-                        "content",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("type", "audio")
-                                .put("mime_type", "audio/wav")
-                                .put("data", Base64.getEncoder().encodeToString(wavBytes)),
-                        ),
-                    ),
-                ),
-            )
-            LoopbackHttpResponse(200, "application/json", json.toString().toByteArray(Charsets.UTF_8))
-        }.use { server ->
-            val pcmReceived = mutableListOf<Short>()
-            var resolvedRate = 0
-            val stats = GeminiTtsClient.synthesise(
-                apiKey = "AIza_tts_test",
-                text = "Hello **Reet** (smiling)!",
-                agentId = AgentId.REET,
-                voiceName = "Charon", // Male voice mistakenly requested for REET -> must enforce female Aoede
-                modelId = "gemini-3.8-flash-tts",
-                interactionsUrl = "http://127.0.0.1:${server.port}/v1beta/interactions",
-            ) { chunk, sr ->
-                resolvedRate = sr
-                chunk.forEach { pcmReceived.add(it) }
-            }
-
-            assertEquals("AIza_tts_test", capturedKey.get())
-            assertEquals("Aoede", stats.voiceName)
-            assertEquals("gemini-3.8-flash-tts", stats.modelId)
-            assertEquals(sampleRate, resolvedRate)
-            assertEquals(sampleCount, pcmReceived.size)
-            assertEquals(samples[17], pcmReceived[17])
-
-            val reqJson = capturedBody.get()!!
-            val inputArr = reqJson.getJSONArray("input")
-            assertEquals("user_input", inputArr.getJSONObject(0).getString("type"))
-            val textBlock = inputArr.getJSONObject(0).getJSONArray("content").getJSONObject(0)
-            assertEquals("Hello Reet smiling!", textBlock.getString("text"))
-            assertEquals(
-                "speech_metadata",
-                textBlock.getJSONArray("annotations").getJSONObject(0).getString("type"),
-            )
-            assertEquals(
-                "Aoede",
-                reqJson.getJSONObject("generation_config").getJSONArray("speech_config").getJSONObject(0).getString("voice"),
-            )
-
-            try {
-                GeminiTtsClient.synthesise(
-                    apiKey = "AIza_tts_test",
-                    text = "Test",
-                    agentId = AgentId.JARVIS,
-                    voiceName = "Aoede",
-                    interactionsUrl = "http://127.0.0.1:${server.port}/v1beta/interactions/429",
-                ) { _, _ -> }
-                fail("Expected GeminiTtsException on HTTP 429")
-            } catch (expected: GeminiTtsException) {
-                assertTrue(expected.message.orEmpty().contains("429"))
-            }
-        }
-    }
-
-    @Test
     fun liveInstructionsSupportHindiHinglishForBothAgentsAndSpeakerBoostIsLoud() {
         for (agent in listOf(AgentId.REET, AgentId.JARVIS)) {
             val instruction = GeminiVoiceCatalog.buildLiveSystemInstruction(
@@ -438,28 +345,11 @@ class GeminiVoiceAndLiveTests {
         // Hindi/Hinglish text must reach TTS untouched (no transliteration/stripping of Devanagari).
         assertEquals("नमस्ते, कैसे हो? Aaj mausam accha hai.", VoxCpmTextProcessor.prepareSpeechText("नमस्ते, कैसे हो? Aaj mausam accha hai."))
 
-        // Hindi & Hinglish detection triggers Indian natural pronunciation style on Gemini 3.8 TTS.
+        // Hindi & Hinglish detection still supports Indian language hints for Live agents.
         assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("Haan bolo aaj kya karna hai"))
         assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("नमस्ते रीट"))
         assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("Hello", languageHint = "hi-IN"))
         assertFalse(GeminiVoiceCatalog.isHindiOrHinglish("Open calculator please", languageHint = "en-US"))
-        assertTrue(
-            GeminiTtsClient.resolveStylePrompt(AgentId.REET, "Haan bolo, main sun rahi hoon", "en-IN")
-                .contains("Hindi", ignoreCase = true),
-        )
-        assertTrue(
-            GeminiTtsClient.resolveStylePrompt(AgentId.JARVIS, "System ready hai sir", "hi-IN")
-                .contains("Hindi", ignoreCase = true),
-        )
-        val previewJson = JSONObject(
-            GeminiTtsClient.buildTtsPayload(
-                modelId = "gemini-3.1-flash-tts-preview",
-                text = "Testing 3.1",
-                voiceName = "Aoede",
-                stylePrompt = "ignored",
-            ),
-        )
-        assertEquals("Testing 3.1", previewJson.getString("input"))
         assertTrue(GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES.any { it.speechTag == "hi-IN" })
         assertTrue(GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES.any { it.speechTag == "en-IN" })
 
@@ -532,103 +422,12 @@ class GeminiVoiceAndLiveTests {
     }
 
     @Test
-    fun geminiTtsParserRejectsMalformedBlankBase64AndTruncatedResponses() {
-        try {
-            GeminiTtsClient.extractAudioFromInteractionJson("")
-            fail("Blank body must fail")
-        } catch (expected: GeminiTtsException) {
-            assertTrue(expected.message.orEmpty().contains("empty", ignoreCase = true))
-        }
-        try {
-            GeminiTtsClient.extractAudioFromInteractionJson("{not-json")
-            fail("Malformed JSON must fail")
-        } catch (expected: GeminiTtsException) {
-            assertTrue(expected.message.orEmpty().contains("JSON", ignoreCase = true))
-        }
-        try {
-            GeminiTtsClient.extractAudioFromInteractionJson(
-                """{"steps":[{"content":[{"type":"audio","data":"%%%not-base64%%%"}]}]}""",
-            )
-            fail("Invalid base64 must fail")
-        } catch (expected: GeminiTtsException) {
-            assertTrue(expected.message.orEmpty().contains("base64", ignoreCase = true))
-        }
-
-        val payload = "\u007b\"ok\":true}".toByteArray(Charsets.UTF_8)
-        assertEquals(
-            "{\"ok\":true}",
-            GeminiTtsClient.readStreamText(ByteArrayInputStream(payload), payload.size, strict = true),
-        )
-        try {
-            GeminiTtsClient.readStreamText(
-                ByteArrayInputStream(payload),
-                expectedBytes = payload.size + 5,
-                strict = true,
-            )
-            fail("Short Content-Length must be treated as truncation")
-        } catch (expected: GeminiTtsException) {
-            assertTrue(expected.message.orEmpty().contains("truncated", ignoreCase = true))
-        }
-        val failingStream = object : InputStream() {
-            override fun read(): Int = throw IOException("boom")
-        }
-        try {
-            GeminiTtsClient.readStreamText(failingStream, strict = true)
-            fail("Read errors on 2xx bodies must propagate")
-        } catch (expected: GeminiTtsException) {
-            assertTrue(expected.message.orEmpty().contains("truncated", ignoreCase = true))
-        }
-        assertEquals("", GeminiTtsClient.readStreamText(failingStream, strict = false))
-    }
-
-    @Test
-    fun geminiTtsHttpEmptyAndMalformedResponsesFailClearly() {
-        LocalLoopbackHttpServer { req ->
-            when {
-                req.path.endsWith("/empty") -> LoopbackHttpResponse(200, "application/json", ByteArray(0))
-                req.path.endsWith("/malformed") -> LoopbackHttpResponse(
-                    200,
-                    "application/json",
-                    "{broken".toByteArray(Charsets.UTF_8),
-                )
-                else -> LoopbackHttpResponse(
-                    200,
-                    "application/json",
-                    """{"steps":[]}""".toByteArray(Charsets.UTF_8),
-                )
-            }
-        }.use { server ->
-            for (suffix in listOf("empty", "malformed", "no-audio")) {
-                try {
-                    GeminiTtsClient.synthesise(
-                        apiKey = "AIza_tts_test",
-                        text = "Hello",
-                        agentId = AgentId.REET,
-                        voiceName = "Aoede",
-                        interactionsUrl = "http://127.0.0.1:${server.port}/v1beta/interactions/$suffix",
-                    ) { _, _ -> }
-                    fail("Expected GeminiTtsException for $suffix response")
-                } catch (expected: GeminiTtsException) {
-                    assertTrue(expected.message.orEmpty().isNotBlank())
-                }
-            }
-        }
-    }
-
-    @Test
     fun selectionOptionsExposeCanonicalCodesMatchingDisplayLabels() {
         val liveOptions = GeminiVoiceCatalog.liveModelOptions()
         for (spec in GeminiVoiceCatalog.LIVE_MODELS) {
             assertEquals(spec.id, GeminiVoiceCatalog.liveModelSpec(spec.id).id)
             val match = liveOptions.firstOrNull { it.first == spec.id }
             assertNotNull("Live model option code missing for ${spec.id}", match)
-            assertTrue(match!!.second.startsWith(spec.displayName))
-        }
-        val ttsOptions = GeminiVoiceCatalog.ttsModelOptions()
-        for (spec in GeminiVoiceCatalog.TTS_MODELS) {
-            assertEquals(spec.id, GeminiVoiceCatalog.ttsModelSpec(spec.id).id)
-            val match = ttsOptions.firstOrNull { it.first == spec.id }
-            assertNotNull("TTS model option code missing for ${spec.id}", match)
             assertTrue(match!!.second.startsWith(spec.displayName))
         }
         for (agent in AgentId.entries) {

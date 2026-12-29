@@ -6,14 +6,12 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.media.audiofx.LoudnessEnhancer
-import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.audio.CoreAudioAnalysis
 import com.reet.reetu2.audio.OrbAudioBus
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.VoiceEngineMode
-import com.reet.reetu2.security.SecretsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,9 +28,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 /**
- * Centralized voice synthesis player supporting:
- * 1) **Gemini 3.8 TTS** (default — zero GPU server needed, uses female voices for REET & male voices for JARVIS), and
- * 2) **OpenBMB/VoxCPM2** (optional custom GPU/Space server under Long-Press Advanced settings).
+ * Voice synthesis player for the optional **OpenBMB/VoxCPM2** custom GPU/Space server
+ * (under Long-Press Advanced settings).
+ *
+ * Gemini 3.8 TTS has been removed; real-time voice conversations run through
+ * Gemini Live AI Agents (`GeminiLiveSession`).
  */
 class TtsPlayer(context: Context) {
 
@@ -56,9 +56,6 @@ class TtsPlayer(context: Context) {
     private data class QueuedSpeech(
         val agentId: AgentId,
         val engine: VoiceEngineMode,
-        val geminiApiKey: String,
-        val geminiTtsModel: String,
-        val geminiVoice: GeminiVoiceCatalog.GeminiVoiceSpec,
         val voice: VoxCpmVoiceCatalog.VoxCpmVoiceSpec,
         val controlInstruction: String,
         val cfgValue: Float,
@@ -67,7 +64,6 @@ class TtsPlayer(context: Context) {
         val denoiseRef: Boolean,
         val speed: Float,
         val pitch: Float,
-        val languageHint: String,
         val serverUrl: String,
         val apiToken: String,
         val text: String,
@@ -129,11 +125,10 @@ class TtsPlayer(context: Context) {
         text: String,
         settings: AppSettings,
         voxcpmToken: String = "",
-        geminiApiKey: String = "",
     ): Boolean {
         if (released) return false
         val eff = AgentConfigPolicy.effectiveSettings(settings)
-        if (!eff.voiceEnabled) {
+        if (!eff.voiceEnabled || eff.voiceEngine != VoiceEngineMode.VOXCPM2) {
             pauseOrStop()
             return false
         }
@@ -143,16 +138,10 @@ class TtsPlayer(context: Context) {
         stopPlaybackOnly()
         onSpeakingChanged?.invoke(false)
 
-        val request = buildQueuedSpeech(clean, eff, voxcpmToken, geminiApiKey)
-        if (request.engine == VoiceEngineMode.VOXCPM2 && request.serverUrl.isBlank()) {
+        val request = buildQueuedSpeech(clean, eff, voxcpmToken)
+        if (request.serverUrl.isBlank()) {
             onError?.invoke(
-                "VoxCPM2 server URL not configured. Set it under Settings -> Voice & Gemini Live -> Voice, Gemini Live & Speech -> long-press Advanced & custom server, or switch back to Gemini Live + 3.8 TTS.",
-            )
-            return false
-        }
-        if (request.engine == VoiceEngineMode.GEMINI_LIVE && request.geminiApiKey.isBlank()) {
-            onError?.invoke(
-                "Gemini API key missing for Voice. Add it in Settings -> AI Models & Memory -> AI providers & models.",
+                "VoxCPM2 server URL not configured. Set it under Settings -> Voice & Gemini Live -> Voice, Gemini Live & Speech -> long-press Advanced & custom server, or use Gemini Live AI Agents.",
             )
             return false
         }
@@ -173,20 +162,15 @@ class TtsPlayer(context: Context) {
         text: String,
         settings: AppSettings,
         voxcpmToken: String = "",
-        geminiApiKey: String = "",
     ): Boolean {
         if (released) return false
         val eff = AgentConfigPolicy.effectiveSettings(settings)
-        if (!eff.voiceEnabled) return false
+        if (!eff.voiceEnabled || eff.voiceEngine != VoiceEngineMode.VOXCPM2) return false
         val clean = VoxCpmTextProcessor.prepareSpeechText(text)
         if (clean.isBlank()) return false
 
         val agent = AgentConfigPolicy.activeAgent(eff)
-        if (eff.voiceEngine == VoiceEngineMode.VOXCPM2) {
-            if (VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl).isBlank()) return false
-        } else {
-            if (resolveGeminiKey(geminiApiKey).isBlank()) return false
-        }
+        if (VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl).isBlank()) return false
 
         val shouldReplacePlayback: Boolean
         synchronized(queueLock) {
@@ -194,39 +178,19 @@ class TtsPlayer(context: Context) {
             shouldReplacePlayback = (drainJob?.isActive != true && pendingQueue.isEmpty()) ||
                 (playingAgent != null && playingAgent != agent)
             if (!shouldReplacePlayback) {
-                pendingQueue.addLast(buildQueuedSpeech(clean, eff, voxcpmToken, geminiApiKey))
+                pendingQueue.addLast(buildQueuedSpeech(clean, eff, voxcpmToken))
                 return true
             }
         }
-        return speak(clean, eff, voxcpmToken, geminiApiKey)
+        return speak(clean, eff, voxcpmToken)
     }
-
-    private fun resolveGeminiKeys(supplied: String, dailyBudgetPerKey: Long): List<String> {
-        com.reet.reetu2.ai.GeminiKeyPool.attach(appContext)
-        val rawStored = runCatching { SecretsStore(appContext).get(SecretsStore.KEY_GEMINI) }.getOrDefault("").trim()
-        val combinedPool = listOf(supplied.trim(), rawStored)
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-        return com.reet.reetu2.ai.GeminiKeyPool.orderedKeySlots(
-            rawPool = combinedPool,
-            presetKey = BuildConfig.PRESET_GEMINI_KEY.trim(),
-            dailyBudgetPerKey = dailyBudgetPerKey,
-        ).map { it.key }
-    }
-
-    private fun resolveGeminiKey(supplied: String): String =
-        resolveGeminiKeys(supplied, com.reet.reetu2.ai.GeminiKeyPool.configuredBudgetPerKey)
-            .firstOrNull()
-            .orEmpty()
 
     private fun buildQueuedSpeech(
         clean: String,
         eff: AppSettings,
         apiToken: String,
-        geminiApiKey: String,
     ): QueuedSpeech {
         val agent = AgentConfigPolicy.activeAgent(eff)
-        val enforcedGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agent, eff.geminiVoiceName)
         val enforcedVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, eff.voxcpmVoiceId)
         val control = VoxCpmVoiceCatalog.resolveControlInstruction(
             agentId = agent,
@@ -236,9 +200,6 @@ class TtsPlayer(context: Context) {
         return QueuedSpeech(
             agentId = agent,
             engine = eff.voiceEngine,
-            geminiApiKey = resolveGeminiKey(geminiApiKey),
-            geminiTtsModel = GeminiVoiceCatalog.ttsModelSpec(eff.geminiTtsModel).id,
-            geminiVoice = enforcedGeminiVoice,
             voice = enforcedVoice,
             controlInstruction = control,
             cfgValue = eff.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
@@ -247,7 +208,6 @@ class TtsPlayer(context: Context) {
             denoiseRef = eff.voxcpmUseDenoiser,
             speed = eff.voiceSpeed.coerceIn(0.6f, 1.6f),
             pitch = eff.voicePitch.coerceIn(0.6f, 1.6f),
-            languageHint = eff.speechLanguage,
             serverUrl = VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl),
             apiToken = apiToken.trim(),
             text = clean,
@@ -348,57 +308,6 @@ class TtsPlayer(context: Context) {
                         totalMs = stats.totalMs,
                         audioDurationMs = stats.audioDurationMs,
                         transport = "voxcpm-${stats.transport}",
-                    )
-                } else {
-                    val safeGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(item.agentId, item.geminiVoice.name)
-                    val candidateKeys = resolveGeminiKeys(
-                        item.geminiApiKey,
-                        com.reet.reetu2.ai.GeminiKeyPool.configuredBudgetPerKey,
-                    )
-                    if (candidateKeys.isEmpty()) {
-                        throw IllegalStateException("Gemini API key missing for voice synthesis.")
-                    }
-                    var stats: GeminiTtsStats? = null
-                    var lastErr: Throwable? = null
-                    for ((idx, candidateKey) in candidateKeys.withIndex()) {
-                        if (released || synthesisToken != expectedToken) break
-                        try {
-                            stats = GeminiTtsClient.synthesise(
-                                apiKey = candidateKey,
-                                text = item.text,
-                                agentId = item.agentId,
-                                voiceName = safeGeminiVoice.name,
-                                modelId = item.geminiTtsModel,
-                                languageHint = item.languageHint,
-                                shouldStop = { released || synthesisToken != expectedToken },
-                                onRegisterCancelable = { conn ->
-                                    if (synthesisToken == expectedToken) activeConnection = conn
-                                },
-                                onPcmChunk = ::handlePcmChunk,
-                            )
-                            break
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (t: Throwable) {
-                            lastErr = t
-                            val errMsg = t.message.orEmpty()
-                            if (com.reet.reetu2.ai.GeminiKeyPool.isQuotaFailure(errMsg)) {
-                                com.reet.reetu2.ai.GeminiKeyPool.markQuotaExhausted(candidateKey, errMsg)
-                            }
-                            if (itemStartedPlaying || idx == candidateKeys.lastIndex) {
-                                throw t
-                            }
-                        }
-                    }
-                    val resolvedStats = stats ?: throw (lastErr ?: IllegalStateException("Gemini TTS failed"))
-                    lastMetrics = VoiceMetrics(
-                        voiceId = safeGeminiVoice.name,
-                        isFemale = safeGeminiVoice.gender == GeminiVoiceCatalog.VoiceGender.FEMALE,
-                        sampleRate = resolvedStats.sampleRate,
-                        firstAudioMs = resolvedStats.firstAudioMs,
-                        totalMs = resolvedStats.totalMs,
-                        audioDurationMs = resolvedStats.audioDurationMs,
-                        transport = "gemini-${resolvedStats.modelId}",
                     )
                 }
             }

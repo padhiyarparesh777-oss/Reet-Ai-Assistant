@@ -221,11 +221,11 @@ enum class TranscriptionProviderType(val label: String) {
 }
 
 enum class VoiceEngineMode(val label: String) {
-    GEMINI_LIVE("Gemini Live + 3.8 TTS"),
+    GEMINI_LIVE("Gemini Live (AI Agents)"),
     VOXCPM2("VoxCPM2 Custom Server"),
 }
 
-// Unified default voice engine: Gemini Live (gemini-4-live / 3.8-live) + Gemini 3.8 TTS,
+// Unified default voice engine: Gemini Live (gemini-4-live / 3.8-live) AI Agents,
 // with optional OpenBMB/VoxCPM2 server available under Long-Press Advanced settings.
 
 // ---------------------------------------------------------------------------
@@ -417,7 +417,6 @@ data class AppSettings(
     val voiceEngine: VoiceEngineMode = VoiceEngineMode.GEMINI_LIVE,
     val geminiLiveDuplexEnabled: Boolean = true,
     val geminiLiveModel: String = "gemini-4-live",
-    val geminiTtsModel: String = "gemini-3.8-flash-tts",
     val geminiVoiceName: String = "Aoede",
     val voxcpmVoiceId: String = "reet_warm",
     val voxcpmControlInstruction: String = "",

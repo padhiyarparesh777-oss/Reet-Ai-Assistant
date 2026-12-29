@@ -4,18 +4,17 @@ import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 
 /**
- * Verified catalog of live WebSocket (`BidiGenerateContent`) and TTS models + gender-isolated
+ * Verified catalog of live WebSocket (`BidiGenerateContent`) models + gender-isolated
  * prebuilt voices for REET AI (female) and JARVIS AI (male).
  *
  * Every model ID and voice name listed here was verified against Google's Gemini API
- * (`2026-12-29`): Live models produced native audio over WebSocket, TTS models returned WAV/PCM
- * audio from `/v1beta/interactions`, and each voice was confirmed with a Live or TTS request.
- * Other prebuilt voices that hit quota/unavailable responses during verification are omitted.
+ * (`2026-12-29`): Live models produced native audio over WebSocket, and each voice
+ * was confirmed with a Live request. Other prebuilt voices that hit quota/unavailable
+ * responses during verification are omitted.
  */
 object GeminiVoiceCatalog {
 
     const val DEFAULT_LIVE_MODEL_ID = "gemini-4-live"
-    const val DEFAULT_TTS_MODEL_ID = "gemini-3.8-flash-tts"
     const val DEFAULT_REET_VOICE = "Aoede"
     const val DEFAULT_JARVIS_VOICE = "Charon"
     const val INPUT_SAMPLE_RATE = 16_000
@@ -30,12 +29,6 @@ object GeminiVoiceCatalog {
         val requiresThinkingLevel: Boolean = false,
         /** Gemini Live `v1beta` only supports NON_BLOCKING function declarations on some models. */
         val supportsAsyncTools: Boolean = true,
-    )
-
-    data class TtsModelSpec(
-        val id: String,
-        val displayName: String,
-        val description: String,
     )
 
     data class GeminiVoiceSpec(
@@ -77,32 +70,14 @@ object GeminiVoiceCatalog {
         ),
     )
 
-    val TTS_MODELS: List<TtsModelSpec> = listOf(
-        TtsModelSpec(
-            id = "gemini-3.8-flash-tts",
-            displayName = "Gemini 3.8 Flash TTS",
-            description = "Expressive multilingual natural speech (Default)",
-        ),
-        TtsModelSpec(
-            id = "gemini-3.8-flash-lite-tts",
-            displayName = "Gemini 3.8 Flash-Lite TTS",
-            description = "Fastest low-latency speech generation",
-        ),
-        TtsModelSpec(
-            id = "gemini-3.1-flash-tts-preview",
-            displayName = "Gemini 3.1 Flash TTS Preview",
-            description = "3.1 Flash preview speech model",
-        ),
-    )
-
-    /** Verified female voices with native audio returned on `gemini-4-live` / `gemini-3.8-live` (Aoede & Achernar also TTS-tested). */
+    /** Verified female voices with native audio returned on `gemini-4-live` / `gemini-3.8-live`. */
     val FEMALE_VOICES: List<GeminiVoiceSpec> = listOf(
         GeminiVoiceSpec("Aoede", VoiceGender.FEMALE, "Warm, breezy & cheerful (Default Female)"),
         GeminiVoiceSpec("Achernar", VoiceGender.FEMALE, "Soft, calm & soothing (Female)"),
         GeminiVoiceSpec("Despina", VoiceGender.FEMALE, "Smooth, mellow & caring (Female)"),
     )
 
-    /** Verified male voices with native audio returned on `gemini-4-live` / `gemini-3.8-live` (Charon also TTS-tested). */
+    /** Verified male voices with native audio returned on `gemini-4-live` / `gemini-3.8-live`. */
     val MALE_VOICES: List<GeminiVoiceSpec> = listOf(
         GeminiVoiceSpec("Charon", VoiceGender.MALE, "Informative, steady & deep (Default Male)"),
         GeminiVoiceSpec("Alnilam", VoiceGender.MALE, "Firm, direct & commanding (Male)"),
@@ -112,7 +87,6 @@ object GeminiVoiceCatalog {
     private val femaleByKey = FEMALE_VOICES.associateBy { it.name.lowercase() }
     private val maleByKey = MALE_VOICES.associateBy { it.name.lowercase() }
     private val liveById = LIVE_MODELS.associateBy { it.id.lowercase() }
-    private val ttsById = TTS_MODELS.associateBy { it.id.lowercase() }
 
     fun voicesFor(agentId: AgentId): List<GeminiVoiceSpec> = when (agentId) {
         AgentId.REET -> FEMALE_VOICES
@@ -145,11 +119,6 @@ object GeminiVoiceCatalog {
 
     fun liveModelOptions(): List<Pair<String, String>> =
         LIVE_MODELS.map { it.id to "${it.displayName} · ${it.description}" }
-
-    fun ttsModelSpec(requestedId: String?): TtsModelSpec {
-        val clean = requestedId.orEmpty().trim().lowercase().removePrefix("models/")
-        return ttsById[clean] ?: TTS_MODELS.first()
-    }
 
     data class SpeechLanguageSpec(
         val speechTag: String,
@@ -196,9 +165,6 @@ object GeminiVoiceCatalog {
         }
         return false
     }
-
-    fun ttsModelOptions(): List<Pair<String, String>> =
-        TTS_MODELS.map { it.id to "${it.displayName} · ${it.description}" }
 
     fun buildLiveSystemInstruction(
         agentId: AgentId,

@@ -166,8 +166,8 @@ fun AboutScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
-                        title = "Gemini Live & 3.8 Neural Voice",
-                        subtitle = "Default voice uses Gemini Live real-time audio and Gemini 3.8 Flash TTS with dedicated female voices for REET AI and male voices for JARVIS AI. Optional self-hosted OpenBMB/VoxCPM2 server is hidden under Long-Press Advanced voice settings.",
+                        title = "Gemini Live AI Agents",
+                        subtitle = "Default voice uses Gemini Live real-time audio with dedicated female voices for REET AI and male voices for JARVIS AI. Optional self-hosted OpenBMB/VoxCPM2 server is hidden under Long-Press Advanced voice settings.",
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
@@ -267,7 +267,7 @@ fun AboutScreen(
                                 "if you enable it, memories sync only to the Firebase project you configure. " +
                                 "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
                                 "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
-                                "requests go to that provider or proxy you configured. Voice synthesis uses Google Gemini Live / Gemini 3.8 TTS " +
+                                "requests go to that provider or proxy you configured. Voice conversations use Google Gemini Live AI Agents " +
                                 "or an optional OpenBMB/VoxCPM server URL if configured in Settings -> Voice & Gemini Live -> Voice, Gemini Live & Speech (long-press Advanced). " +
                                 "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->

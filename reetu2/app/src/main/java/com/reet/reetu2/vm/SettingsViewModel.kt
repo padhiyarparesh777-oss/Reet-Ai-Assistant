@@ -588,14 +588,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 _state.value.settings
             }
             val effective = AgentConfigPolicy.effectiveSettings(base)
-            val (token, geminiKey) = withContext(Dispatchers.IO) {
-                app.providerRepository.voxcpmToken() to app.providerRepository.geminiKey()
+            val token = withContext(Dispatchers.IO) {
+                app.providerRepository.voxcpmToken()
             }
             tts.speak(
                 text = sampleText,
                 settings = effective,
                 voxcpmToken = token,
-                geminiApiKey = geminiKey,
             )
         }
     }

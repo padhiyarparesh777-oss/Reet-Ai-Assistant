@@ -190,7 +190,7 @@ fun VoiceSettingsScreen(
                     SettingRow(
                         title = "Active voice engine",
                         subtitle = if (settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE) {
-                            "Gemini Live + 3.8 Flash TTS · 24 kHz native neural audio"
+                            "Gemini Live (AI Agents) · 24 kHz native neural audio"
                         } else {
                             "Custom OpenBMB VoxCPM2 GPU Server · 48 kHz streaming PCM"
                         },
@@ -268,17 +268,6 @@ fun VoiceSettingsScreen(
                             },
                         )
                         HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                        val selectedTtsModel = GeminiVoiceCatalog.ttsModelSpec(settings.geminiTtsModel)
-                        ReetuSelectionRow(
-                            label = "Gemini TTS model (chat replies)",
-                            value = selectedTtsModel.displayName,
-                            selectedCode = selectedTtsModel.id,
-                            options = GeminiVoiceCatalog.ttsModelOptions(),
-                            onSelect = { modelId ->
-                                onUpdate { it.copy(geminiTtsModel = modelId) }
-                            },
-                        )
-                        HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                         val langLabel = speechLanguages.firstOrNull { it.first == editedProfile.speechLanguage }?.second
                             ?: editedProfile.speechLanguage
                         ReetuSelectionRow(
@@ -318,25 +307,27 @@ fun VoiceSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TextButton(
-                                onClick = {
-                                    if (!settings.voiceEnabled) {
-                                        viewModel.notify("Turn Voice replies ON above to test voice.")
-                                    } else {
-                                        val sample = if (editingAgent == AgentId.JARVIS) {
-                                            if (editedProfile.speechLanguage.startsWith("hi", ignoreCase = true)) {
-                                                "Namaste Sir, Jarvis online hai. Sab systems active aur ready hain."
-                                            } else {
-                                                "Jarvis online. Tactical subsystems nominal and awaiting instructions."
-                                            }
+                            if (settings.voiceEngine == VoiceEngineMode.VOXCPM2) {
+                                TextButton(
+                                    onClick = {
+                                        if (!settings.voiceEnabled) {
+                                            viewModel.notify("Turn Voice replies ON above to test voice.")
                                         } else {
-                                            "Namaste, main Reet hoon. Aaj main aapki kya madad kar sakti hoon?"
+                                            val sample = if (editingAgent == AgentId.JARVIS) {
+                                                if (editedProfile.speechLanguage.startsWith("hi", ignoreCase = true)) {
+                                                    "Namaste Sir, Jarvis online hai. Sab systems active aur ready hain."
+                                                } else {
+                                                    "Jarvis online. Tactical subsystems nominal and awaiting instructions."
+                                                }
+                                            } else {
+                                                "Namaste, main Reet hoon. Aaj main aapki kya madad kar sakti hoon?"
+                                            }
+                                            viewModel.testVoice(tts, sample, agentOverride = editingAgent)
                                         }
-                                        viewModel.testVoice(tts, sample, agentOverride = editingAgent)
-                                    }
-                                },
-                            ) {
-                                Text("Test ${editingAgent.displayName} voice", color = ReetuColors.accent)
+                                    },
+                                ) {
+                                    Text("Test ${editingAgent.displayName} voice", color = ReetuColors.accent)
+                                }
                             }
                             Button(
                                 onClick = { viewModel.testGeminiLiveConnection(agentOverride = editingAgent) },
