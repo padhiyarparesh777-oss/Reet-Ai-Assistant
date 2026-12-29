@@ -97,6 +97,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.PhoneActionProtocol
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
 import com.reet.reetu2.core.DashboardOrientation
