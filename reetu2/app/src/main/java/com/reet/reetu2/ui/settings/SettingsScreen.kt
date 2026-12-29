@@ -324,7 +324,7 @@ fun SettingsScreen(
                             if (!overlayOk || !micOk) {
                                 "Background listening needs Floating overlay and microphone permission."
                             } else {
-                                "Background voice listening on."
+                                "Floating orb tap-to-talk on — mic opens only when you tap."
                             },
                         )
                     }
@@ -591,8 +591,8 @@ private fun SettingsRoot(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
-                        title = "Background voice listening",
-                        subtitle = "Listen while floating companion is active over apps",
+                        title = "Background orb tap-to-talk",
+                        subtitle = "Mic opens only when you tap the floating orb; never auto-cycles",
                         checked = settings.backgroundListeningEnabled,
                         onCheckedChange = onToggleBackgroundListening,
                         icon = Icons.Outlined.RecordVoiceOver,

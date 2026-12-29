@@ -16,6 +16,9 @@ import com.reet.reetu2.phone.ReetForegroundTurnBus
 import com.reet.reetu2.telemetry.TelemetryAiContextBuilder
 import com.reet.reetu2.telemetry.TelemetrySnapshot
 import com.reet.reetu2.ui.theme.JARVIS_CYBER_PALETTE
+import com.reet.reetu2.voice.AudioVadEngine
+import com.reet.reetu2.voice.SilentSpeechTranscriber
+import com.reet.reetu2.voice.WavAudioCodec
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -238,5 +241,81 @@ class FeaturePackTests {
         assertFalse(ReetForegroundTurnBus.isWakeGraceActive(t0 + 65_000L, 60_000L))
         ReetForegroundTurnBus.clearWakeGrace()
         assertFalse(ReetForegroundTurnBus.isWakeGraceActive(t0 + 1_000L, 60_000L))
+    }
+
+    @Test
+    fun audioVadEngineIgnoresSilenceAndCapturesSustainedSpeechWithPreRoll() {
+        val vad = AudioVadEngine()
+        val quietFrame = ShortArray(AudioVadEngine.FRAME_SAMPLES) { 40 } // ~0.003 normalized RMS
+        val loudFrame = ShortArray(AudioVadEngine.FRAME_SAMPLES) { 6_000 } // ~0.44 normalized RMS
+
+        // Calibrate + ambient silence + single short 2-frame knock should never trigger an utterance
+        repeat(15) {
+            val (_, ev) = vad.processFrame(quietFrame)
+            assertTrue(ev is AudioVadEngine.Event.Idle)
+        }
+        repeat(2) { vad.processFrame(loudFrame) }
+        repeat(6) {
+            val (_, ev) = vad.processFrame(quietFrame)
+            assertTrue(ev is AudioVadEngine.Event.Idle)
+        }
+
+        // Sustained speech (>= 12 frames = 240ms) followed by 42 trailing silence frames (~840ms)
+        var triggeredSpeech = false
+        repeat(16) {
+            val (_, ev) = vad.processFrame(loudFrame)
+            if (ev is AudioVadEngine.Event.SpeechActive) triggeredSpeech = true
+        }
+        assertTrue(triggeredSpeech)
+        assertTrue(vad.isSpeechActive)
+
+        var readyPcm: ShortArray? = null
+        repeat(45) {
+            val (_, ev) = vad.processFrame(quietFrame)
+            if (ev is AudioVadEngine.Event.UtteranceReady) {
+                readyPcm = ev.pcm16
+            }
+        }
+        assertNotNull(readyPcm)
+        assertFalse(vad.isSpeechActive)
+        // Must include pre-roll + speech + trailing silence
+        assertTrue(readyPcm!!.size > AudioVadEngine.FRAME_SAMPLES * 20)
+
+        // WAV encode/decode roundtrip check
+        val wav = AudioVadEngine.encodePcm16Wav(readyPcm!!)
+        val decoded = WavAudioCodec.decodeWavPcm16(wav, AudioVadEngine.SAMPLE_RATE)
+        assertEquals(AudioVadEngine.SAMPLE_RATE, decoded.sampleRate)
+        assertEquals(readyPcm!!.size, decoded.pcm.size)
+    }
+
+    @Test
+    fun hallucinationFilterAndSilentTranscriberParsersBehaveCleanly() {
+        assertEquals("", AudioVadEngine.filterHallucination("EMPTY"))
+        assertEquals("", AudioVadEngine.filterHallucination(" [Music] "))
+        assertEquals("", AudioVadEngine.filterHallucination("..."))
+        assertEquals("", AudioVadEngine.filterHallucination("Thanks for watching!"))
+        assertEquals(
+            "Hey Reet Instagram open karo",
+            AudioVadEngine.filterHallucination("  \"Hey Reet Instagram open karo\" "),
+        )
+        assertEquals(
+            "Thank you Reet",
+            AudioVadEngine.filterHallucination("Thank you Reet"),
+        )
+
+        val geminiJson = """
+            {
+              "candidates": [
+                { "content": { "parts": [ { "text": "Hey Jarvis battery check karo" } ] } }
+              ],
+              "usageMetadata": { "promptTokenCount": 320, "candidatesTokenCount": 12, "totalTokenCount": 332 }
+            }
+        """.trimIndent()
+        assertEquals("Hey Jarvis battery check karo", SilentSpeechTranscriber.parseGeminiTranscript(geminiJson))
+        assertEquals(332L, SilentSpeechTranscriber.extractGeminiUsageTokens(geminiJson))
+        assertEquals(
+            "Ab Maps kholo",
+            SilentSpeechTranscriber.parseGroqTranscript("""{"text": " Ab Maps kholo "}"""),
+        )
     }
 }

@@ -218,6 +218,9 @@ fun VoiceHudScreen(
     }
 
     val speech = remember(context) { SpeechInput(context).apply { silentActivation = true } }
+    val silentVadReady = remember(keyCheckSeq, hasGeminiKey, settings.transcriptionProvider) {
+        speech.isSilentVadCapable()
+    }
 
     var listening by remember { mutableStateOf(false) }
     var transcribing by remember { mutableStateOf(false) }
@@ -225,9 +228,8 @@ fun VoiceHudScreen(
     var rmsLevel by remember { mutableFloatStateOf(0f) }
     var continuousVoiceMode by rememberSaveable { mutableStateOf(false) }
     var hudWakeStandbyPaused by rememberSaveable { mutableStateOf(false) }
-    var hudErrorRestartTick by remember { mutableIntStateOf(0) }
-    var consecutiveSpeechErrors by remember { mutableIntStateOf(0) }
-    var restartDelayMs by remember { mutableLongStateOf(ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS) }
+    var vadRestartTick by remember { mutableIntStateOf(0) }
+    var vadRestartDelayMs by remember { mutableLongStateOf(40L) }
     var micDeniedNeedsSettings by remember {
         mutableStateOf(PermissionPrefs.isMicPermanentlyDenied(context))
     }
@@ -367,12 +369,10 @@ fun VoiceHudScreen(
     fun startActiveVoiceCapture() {
         if (liveKeyPendingLatest) {
             startPending = false
-            continuousVoiceMode = false
             return
         }
         if (useGeminiLiveDuplexLatest) {
             startPending = false
-            continuousVoiceMode = false
             speech.stop()
             listening = false
             transcribing = false
@@ -392,11 +392,10 @@ fun VoiceHudScreen(
             micDeniedNeedsSettings = false
             PermissionPrefs.clearMicDenial(context)
             lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
-            continuousVoiceMode = !useGeminiLiveDuplexLatest
+            continuousVoiceMode = !useGeminiLiveDuplexLatest && speech.isSilentVadCapable()
             VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
             startActiveVoiceCapture()
         } else {
-            continuousVoiceMode = false
             VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
             val activity = context as? Activity
             val canAskAgain = activity != null &&
@@ -415,7 +414,6 @@ fun VoiceHudScreen(
 
     fun beginListeningOrRequestMic() {
         if (liveKeyPendingLatest) {
-            continuousVoiceMode = false
             return
         }
         val granted = ContextCompat.checkSelfPermission(
@@ -457,8 +455,6 @@ fun VoiceHudScreen(
             if (active) {
                 startPending = false
                 transcribing = false
-                consecutiveSpeechErrors = 0
-                restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
             }
             if (!active) rmsLevel = 0f
         }
@@ -476,8 +472,6 @@ fun VoiceHudScreen(
             listening = false
             transcribing = false
             rmsLevel = 0f
-            consecutiveSpeechErrors = 0
-            restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
 
             val currentSettings = latestSettings
             val nowElapsed = SystemClock.elapsedRealtime()
@@ -493,10 +487,14 @@ fun VoiceHudScreen(
             when {
                 !wake.matched -> {
                     val wakeLabel = currentSettings.customWakeWord.trim().ifBlank { "Reet" }
-                    OrbCaptionBus.publishStatus("Bolo \"Hey $wakeLabel\" ya \"Hey Jarvis\"...")
-                    if (continuousVoiceMode) {
-                        restartDelayMs = 240L
-                        hudErrorRestartTick += 1
+                    if (speech.isSilentVadCapable() && !hudWakeStandbyPaused) {
+                        continuousVoiceMode = true
+                        vadRestartDelayMs = 40L
+                        vadRestartTick += 1
+                    } else {
+                        continuousVoiceMode = false
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                        OrbCaptionBus.publishStatus("Bolo \"Hey $wakeLabel\" ya \"Hey Jarvis\"...")
                     }
                 }
                 wake.strippedCommand.isBlank() -> {
@@ -511,8 +509,11 @@ fun VoiceHudScreen(
                             chatViewModel.startGeminiLive()
                         }
                     } else {
-                        continuousVoiceMode = true
-                        VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
+                        continuousVoiceMode = speech.isSilentVadCapable()
+                        VoiceSessionBus.publish(
+                            if (continuousVoiceMode) VoiceSessionState.LISTENING_AGAIN else VoiceSessionState.STOPPED,
+                            sessionActive = continuousVoiceMode,
+                        )
                         scope.launch {
                             woken?.let { chatViewModel.switchAgentFromWakeWord(it) }
                             val isJarvis = (woken ?: currentSettings.activeAgent) == AgentId.JARVIS
@@ -550,7 +551,6 @@ fun VoiceHudScreen(
             OrbCaptionBus.finalizeUtterance()
             when {
                 ContinuousListeningPolicy.isFatalStopError(code) -> {
-                    consecutiveSpeechErrors = 0
                     continuousVoiceMode = false
                     VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
                     toast(
@@ -562,20 +562,22 @@ fun VoiceHudScreen(
                     )
                     if (err.contains("permission", ignoreCase = true)) onOpenPermissions()
                 }
-                continuousVoiceMode && ContinuousListeningPolicy.isFastRestartError(code) -> {
-                    consecutiveSpeechErrors = 0
-                    restartDelayMs = 260L
-                    VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
-                    hudErrorRestartTick += 1
+                ContinuousListeningPolicy.isFastRestartError(code) -> {
+                    if (speech.isSilentVadCapable() && !hudWakeStandbyPaused && continuousVoiceMode) {
+                        vadRestartDelayMs = 40L
+                        vadRestartTick += 1
+                    } else {
+                        continuousVoiceMode = false
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                    }
                 }
                 else -> {
-                    if (continuousVoiceMode) {
-                        consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(6)
-                        restartDelayMs = ContinuousListeningPolicy.retryDelayMs(code, consecutiveSpeechErrors)
-                            .coerceAtLeast(350L)
-                            .let { if (consecutiveSpeechErrors >= 5) maxOf(it, 2_200L) else it }
-                        hudErrorRestartTick += 1
+                    if (speech.isSilentVadCapable() && !hudWakeStandbyPaused && continuousVoiceMode) {
+                        vadRestartDelayMs = 1_500L
+                        vadRestartTick += 1
                     } else {
+                        continuousVoiceMode = false
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                         toast(err)
                         if (!isRingerSilent()) {
                             view.performHapticFeedback(HapticFeedbackConstants.REJECT)
@@ -617,67 +619,75 @@ fun VoiceHudScreen(
             if (liveKeyPendingLatest) return@LaunchedEffect
             localHandledAutoListenSeq = autoListenTriggerSeq
             onAutoListenConsumed?.invoke(autoListenTriggerSeq)
+            hudWakeStandbyPaused = false
             lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
-            continuousVoiceMode = !useGeminiLiveDuplexLatest
+            continuousVoiceMode = !useGeminiLiveDuplexLatest && speech.isSilentVadCapable()
             beginListeningOrRequestMic()
         }
     }
 
-    // Start-watchdog: recovers cleanly if Google SpeechRecognizer stalls before onReadyForSpeech().
+    // Start-watchdog: recovers cleanly if recognition stalls before onReadyForSpeech().
     LaunchedEffect(startPending) {
         if (!startPending) return@LaunchedEffect
         delay(4_500L)
         if (startPending && !listening && !transcribing) {
             startPending = false
             speech.stop()
-            consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(6)
-            if (continuousVoiceMode) {
-                restartDelayMs = if (consecutiveSpeechErrors >= 5) 2_200L else 700L
-                hudErrorRestartTick += 1
+            if (speech.isSilentVadCapable() && !hudWakeStandbyPaused && continuousVoiceMode) {
+                vadRestartDelayMs = 600L
+                vadRestartTick += 1
+            } else {
+                continuousVoiceMode = false
+                VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
             }
         }
     }
 
-    // Auto-arm continuous wake-word standby ("Hey Reet" / "Hey Jarvis") whenever Home HUD opens
-    // with microphone permission granted and not explicitly paused by the user.
+    // Silent AudioRecord VAD standby (only when Gemini or Groq STT credentials exist -> zero SpeechRecognizer loops & zero chimes).
     LaunchedEffect(
         settings.wakeWordEnabled,
         permsSnapshot.micGranted,
         hudWakeStandbyPaused,
         liveState.phase,
+        silentVadReady,
     ) {
         val liveActiveNow = liveState.phase != GeminiLivePhase.DISCONNECTED &&
             liveState.phase != GeminiLivePhase.ERROR
-        if (settings.wakeWordEnabled &&
+        if (silentVadReady &&
+            settings.wakeWordEnabled &&
             permsSnapshot.micGranted &&
             !hudWakeStandbyPaused &&
             !liveActiveNow &&
-            !continuousVoiceMode &&
-            speech.isAvailable()
+            !continuousVoiceMode
         ) {
             continuousVoiceMode = true
+        } else if (!silentVadReady && continuousVoiceMode) {
+            continuousVoiceMode = false
         }
     }
 
-    // Auto-resume continuous voice listening on foreground HUD without double-starting while binding.
+    // Re-arm silent AudioRecord VAD smoothly when idle, never opening system SpeechRecognizer on a loop.
+    var prevSpeakingForVad by remember { mutableStateOf(false) }
     LaunchedEffect(
         continuousVoiceMode,
+        silentVadReady,
         settings.wakeWordEnabled,
         useGeminiLiveDuplex,
         liveState.phase,
-        hudErrorRestartTick,
+        vadRestartTick,
         listening,
         transcribing,
         startPending,
         chatState.speaking,
         chatState.speechPending,
-        chatState.pendingConfirmation?.createdAtMs,
     ) {
+        if (!continuousVoiceMode || !silentVadReady) return@LaunchedEffect
         val allowWakeStandby = !useGeminiLiveDuplex || settings.wakeWordEnabled
-        if (!continuousVoiceMode || !allowWakeStandby) return@LaunchedEffect
+        if (!allowWakeStandby) return@LaunchedEffect
         if (liveState.phase != GeminiLivePhase.DISCONNECTED && liveState.phase != GeminiLivePhase.ERROR) return@LaunchedEffect
         if (chatState.speaking || chatState.speechPending) {
-            if (listening || transcribing || startPending) {
+            prevSpeakingForVad = true
+            if (listening || transcribing || startPending || speech.isBusyOrStarting()) {
                 startPending = false
                 speech.stop()
                 listening = false
@@ -686,15 +696,15 @@ fun VoiceHudScreen(
             }
             return@LaunchedEffect
         }
+        val extraEchoSettleMs = if (prevSpeakingForVad) 220L else 0L
+        prevSpeakingForVad = false
         if (listening || transcribing || startPending || speech.isBusyOrStarting()) return@LaunchedEffect
-        if (chatState.pendingConfirmation != null) return@LaunchedEffect
-        delay(restartDelayMs.coerceAtLeast(ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS))
-        if (continuousVoiceMode && !listening && !transcribing && !startPending &&
-            !speech.isBusyOrStarting() &&
-            !chatState.speaking && !chatState.speechPending &&
-            chatState.pendingConfirmation == null
+        delay(maxOf(vadRestartDelayMs, extraEchoSettleMs))
+        vadRestartDelayMs = 40L
+        if (continuousVoiceMode && silentVadReady && !hudWakeStandbyPaused &&
+            !listening && !transcribing && !startPending && !speech.isBusyOrStarting() &&
+            !chatState.speaking && !chatState.speechPending
         ) {
-            restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
             startSpeechNow()
         }
     }
@@ -705,7 +715,6 @@ fun VoiceHudScreen(
             hudWakeStandbyPaused = true
             continuousVoiceMode = false
             startPending = false
-            consecutiveSpeechErrors = 0
             speech.stop()
             chatViewModel.stopGeminiLive()
             listening = false
@@ -811,7 +820,6 @@ fun VoiceHudScreen(
             return
         }
         if (liveSessionActive) {
-            continuousVoiceMode = false
             startPending = false
             chatViewModel.stopGeminiLive()
             VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
@@ -825,16 +833,12 @@ fun VoiceHudScreen(
                     Manifest.permission.RECORD_AUDIO,
                 ) == PackageManager.PERMISSION_GRANTED
                 hudWakeStandbyPaused = false
-                consecutiveSpeechErrors = 0
-                restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
                 val tapElapsed = SystemClock.elapsedRealtime()
                 lastManualOrWakeElapsedMs = tapElapsed
                 com.reet.reetu2.phone.ReetForegroundTurnBus.touchWakeGrace(tapElapsed)
+                continuousVoiceMode = !useGeminiLiveDuplexLatest && speech.isSilentVadCapable()
                 if (!useGeminiLiveDuplexLatest && hasMic && speech.isAvailable()) {
-                    continuousVoiceMode = true
                     VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
-                } else {
-                    continuousVoiceMode = false
                 }
                 beginListeningOrRequestMic()
             }
@@ -842,7 +846,6 @@ fun VoiceHudScreen(
                 hudWakeStandbyPaused = true
                 continuousVoiceMode = false
                 startPending = false
-                consecutiveSpeechErrors = 0
                 VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 speech.stop()
                 listening = false
@@ -858,14 +861,11 @@ fun VoiceHudScreen(
                         context,
                         Manifest.permission.RECORD_AUDIO,
                     ) == PackageManager.PERMISSION_GRANTED
-                    consecutiveSpeechErrors = 0
-                    restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
+                    hudWakeStandbyPaused = false
                     lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
+                    continuousVoiceMode = !useGeminiLiveDuplexLatest && speech.isSilentVadCapable()
                     if (hasMic && speech.isAvailable()) {
-                        continuousVoiceMode = true
-                        VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
-                    } else {
-                        continuousVoiceMode = false
+                        VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
                     }
                     beginListeningOrRequestMic()
                 } else {
@@ -873,9 +873,9 @@ fun VoiceHudScreen(
                 }
             }
             OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING -> {
+                hudWakeStandbyPaused = true
                 continuousVoiceMode = false
                 startPending = false
-                consecutiveSpeechErrors = 0
                 VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 speech.stop()
                 listening = false
@@ -925,6 +925,7 @@ fun VoiceHudScreen(
     )
 
     val onStopListeningOnly: () -> Unit = {
+        hudWakeStandbyPaused = true
         continuousVoiceMode = false
         startPending = false
         speech.stop()
@@ -937,9 +938,7 @@ fun VoiceHudScreen(
     }
 
     val onStopAgentAll: () -> Unit = {
-        continuousVoiceMode = false
         startPending = false
-        consecutiveSpeechErrors = 0
         speech.stop()
         chatViewModel.stopGeminiLive()
         listening = false

@@ -84,6 +84,7 @@ import com.reet.reetu2.voice.ContinuousListeningPolicy
 import com.reet.reetu2.voice.GeminiLivePhase
 import com.reet.reetu2.voice.GeminiLiveState
 import com.reet.reetu2.voice.SpeechInput
+import com.reet.reetu2.voice.SilentSpeechTranscriber
 import com.reet.reetu2.voice.VoiceSessionBus
 import com.reet.reetu2.voice.VoiceSessionState
 import com.reet.reetu2.voice.WakeWordMatcher
@@ -200,6 +201,8 @@ class ReetFloatingPetService : Service() {
     private var captionMinimized = false
     private var detachedCaptionMode = false
     private var voiceSessionPausedByUser = false
+    /** True only between an explicit orb/tap talk request and the end of that single utterance. */
+    private var backgroundVoiceArmed = false
     private var previousHeadlessBusy = false
     private var lastCaptionSeqSeen = -1
     private var lastCaptionVisibleElapsed = 0L
@@ -225,11 +228,6 @@ class ReetFloatingPetService : Service() {
     private var bubbleTemporaryOverrideText: String? = null
     private var bubbleTemporaryOverrideUntilMs = 0L
 
-    private val resumeListeningRunnable = Runnable {
-        if (!stopping && !ReetForegroundBus.isForeground.value) {
-            maybeEvaluateBackgroundListening(SystemClock.elapsedRealtime(), ignoreCooldown = true)
-        }
-    }
     private val pendingSingleTapRunnable = Runnable {
         if (!stopping) {
             onOrbTapped()
@@ -684,10 +682,10 @@ class ReetFloatingPetService : Service() {
     private fun stopActiveTurn() {
         val foreground = ReetForegroundBus.isForeground.value
         val nowElapsed = SystemClock.elapsedRealtime()
+        backgroundVoiceArmed = false
         voiceSessionPausedByUser = true
         lastWakeActiveElapsedMs = 0L
         ReetForegroundTurnBus.clearWakeGrace()
-        mainHandler.removeCallbacks(resumeListeningRunnable)
         stopHeadlessListening()
         headlessAwaitingReply = false
         listenNotBeforeElapsed = maxOf(
@@ -728,8 +726,8 @@ class ReetFloatingPetService : Service() {
         val nowElapsed = SystemClock.elapsedRealtime()
         if (isHeadlessGeminiLiveActive()) {
             voiceSessionPausedByUser = true
+            backgroundVoiceArmed = false
             lastWakeActiveElapsedMs = 0L
-            mainHandler.removeCallbacks(resumeListeningRunnable)
             runCatching { headlessVm?.stopGeminiLive() }
             VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
             OrbCaptionBus.publishStatus("Live voice band.")
@@ -751,8 +749,8 @@ class ReetFloatingPetService : Service() {
 
         if (headlessListening && !busyExecutingOrSpeaking) {
             voiceSessionPausedByUser = true
+            backgroundVoiceArmed = false
             lastWakeActiveElapsedMs = 0L
-            mainHandler.removeCallbacks(resumeListeningRunnable)
             stopHeadlessListening()
             VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
             OrbCaptionBus.publishStatus("Voice band.")
@@ -801,8 +799,8 @@ class ReetFloatingPetService : Service() {
                 if (stopping || ReetForegroundBus.isForeground.value) return@launch
                 if (hasKey) {
                     voiceSessionPausedByUser = false
+                    backgroundVoiceArmed = false
                     lastWakeActiveElapsedMs = SystemClock.elapsedRealtime()
-                    mainHandler.removeCallbacks(resumeListeningRunnable)
                     ReetForegroundTurnBus.requestStop()
                     stopHeadlessListening()
                     headlessAwaitingReply = false
@@ -828,10 +826,10 @@ class ReetFloatingPetService : Service() {
     }
 
     private fun startTapSpeechListening(nowElapsed: Long) {
-        // Activate continuous listening session and immediately interrupt any ongoing turn/TTS.
+        // One-shot explicit tap-to-talk: arm a single recognizer session (no auto-restart loop).
+        backgroundVoiceArmed = true
         voiceSessionPausedByUser = false
         lastWakeActiveElapsedMs = nowElapsed
-        mainHandler.removeCallbacks(resumeListeningRunnable)
         ReetForegroundTurnBus.requestStop()
         stopHeadlessListening()
         headlessAwaitingReply = false
@@ -849,6 +847,7 @@ class ReetFloatingPetService : Service() {
             lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
             refreshCaptionOverlay()
         } else {
+            backgroundVoiceArmed = false
             // Recognizer unavailable / gate blocked: fall back to opening Reetu's voice HUD.
             openMain(openVoice = true)
         }
@@ -1061,11 +1060,16 @@ class ReetFloatingPetService : Service() {
                     return@collect
                 }
                 if (!next.backgroundListeningEnabled) {
+                    backgroundVoiceArmed = false
                     stopHeadlessListening()
                     runCatching { headlessVm?.stopGeminiLive() }
                 } else {
-                    // Re-sync paused state if background listening is enabled in settings.
-                    if (hasMicPermission()) voiceSessionPausedByUser = false
+                    if (hasMicPermission()) {
+                        voiceSessionPausedByUser = false
+                        if (!ReetForegroundBus.isForeground.value && SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)) {
+                            backgroundVoiceArmed = true
+                        }
+                    }
                 }
                 maybeUpgradeForegroundMic()
                 syncCharacterVisualAndSize()
@@ -1160,11 +1164,6 @@ class ReetFloatingPetService : Service() {
                         else VoiceSessionState.UNDERSTANDING,
                     )
                 }
-                val shouldResumeContinuous = !voiceSessionPausedByUser &&
-                    lastSettings.backgroundListeningEnabled &&
-                    lastSettings.floatingPetEnabled &&
-                    !ReetForegroundBus.isForeground.value &&
-                    !stopping
                 if ((!state.speaking && wasSpeaking) || (wasBusy && !busyNow)) {
                     if (!voiceSessionPausedByUser) {
                         lastWakeActiveElapsedMs = SystemClock.elapsedRealtime()
@@ -1174,14 +1173,7 @@ class ReetFloatingPetService : Service() {
                     } else {
                         0L
                     }
-                    if (shouldResumeContinuous && !busyNow) {
-                        VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
-                        mainHandler.removeCallbacks(resumeListeningRunnable)
-                        mainHandler.postDelayed(
-                            resumeListeningRunnable,
-                            ContinuousListeningPolicy.POST_ACTION_RESUME_DELAY_MS,
-                        )
-                    }
+                    // Explicit tap-to-talk only: never auto-resume the microphone after a turn/TTS.
                 }
                 publishHeadlessOrbState()
                 refreshCaptionOverlay()
@@ -1196,6 +1188,7 @@ class ReetFloatingPetService : Service() {
             ReetForegroundBus.isForeground.collect { foreground ->
                 if (foreground) {
                     openFallbackToken++
+                    backgroundVoiceArmed = false
                     stopHeadlessListening()
                     headlessAwaitingReply = false
                     runCatching {
@@ -1241,6 +1234,9 @@ class ReetFloatingPetService : Service() {
                     val nowBg = SystemClock.elapsedRealtime()
                     if (lastSettings.backgroundListeningEnabled && hasMicPermission()) {
                         voiceSessionPausedByUser = false
+                        if (SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)) {
+                            backgroundVoiceArmed = true
+                        }
                     }
                     if (ReetForegroundTurnBus.isWakeGraceActive(nowBg, WAKE_GRACE_WINDOW_MS)) {
                         lastWakeActiveElapsedMs = maxOf(lastWakeActiveElapsedMs, ReetForegroundTurnBus.lastWakeGraceElapsedMs)
@@ -1273,7 +1269,8 @@ class ReetFloatingPetService : Service() {
                 publishHeadlessOrbState()
                 refreshCaptionOverlay()
                 updateOrbAnimations()
-                if (wasBusy && !fgTurn.busy && !ReetForegroundBus.isForeground.value &&
+                if (wasBusy && !fgTurn.busy && backgroundVoiceArmed &&
+                    !ReetForegroundBus.isForeground.value &&
                     lastSettings.backgroundListeningEnabled && !voiceSessionPausedByUser && !stopping
                 ) {
                     val nowBg = SystemClock.elapsedRealtime()
@@ -1499,7 +1496,9 @@ class ReetFloatingPetService : Service() {
             headlessListening = false
             headlessTranscribing = false
             headlessStartPending = false
+            backgroundVoiceArmed = false
             cancelStartWatchdog()
+            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
             val nowElapsed = SystemClock.elapsedRealtime()
             val wakeResult = WakeWordMatcher.processTranscript(
                 transcript = finalText,
@@ -1512,18 +1511,19 @@ class ReetFloatingPetService : Service() {
                     OrbCaptionBus.finalizeUtterance()
                     consecutiveSpeechErrors = 0
                     listenNotBeforeElapsed = 0L
-                    publishHeadlessOrbState()
-                    if (!voiceSessionPausedByUser &&
+                    val canSilentContinue = !voiceSessionPausedByUser &&
                         lastSettings.backgroundListeningEnabled &&
                         !ReetForegroundBus.isForeground.value &&
-                        !stopping
-                    ) {
+                        !stopping &&
+                        SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
+                    backgroundVoiceArmed = canSilentContinue
+                    publishHeadlessOrbState()
+                    if (canSilentContinue) {
                         VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
                         mainHandler.removeCallbacks(resumeListeningRunnable)
-                        mainHandler.postDelayed(
-                            resumeListeningRunnable,
-                            ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS,
-                        )
+                        mainHandler.postDelayed(resumeListeningRunnable, 40L)
+                    } else {
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                     }
                     scheduleEdgePeekIfEligible()
                 }
@@ -1549,22 +1549,26 @@ class ReetFloatingPetService : Service() {
                     }
                     consecutiveSpeechErrors = 0
                     listenNotBeforeElapsed = 0L
-                    publishHeadlessOrbState()
-                    if (!voiceSessionPausedByUser &&
+                    val canSilentContinue = !voiceSessionPausedByUser &&
                         lastSettings.backgroundListeningEnabled &&
                         !ReetForegroundBus.isForeground.value &&
-                        !stopping
-                    ) {
+                        !stopping &&
+                        SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
+                    backgroundVoiceArmed = canSilentContinue
+                    publishHeadlessOrbState()
+                    if (canSilentContinue) {
                         VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
                         mainHandler.removeCallbacks(resumeListeningRunnable)
-                        mainHandler.postDelayed(
-                            resumeListeningRunnable,
-                            ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS,
-                        )
+                        mainHandler.postDelayed(resumeListeningRunnable, 40L)
+                    } else {
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                     }
                 }
                 else -> {
                     lastWakeActiveElapsedMs = nowElapsed
+                    backgroundVoiceArmed = !voiceSessionPausedByUser &&
+                        lastSettings.backgroundListeningEnabled &&
+                        SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
                     dispatchHeadlessCommand(wakeResult.strippedCommand, wokenAgent = wakeResult.detectedAgent)
                 }
             }
@@ -1573,11 +1577,14 @@ class ReetFloatingPetService : Service() {
             headlessListening = false
             headlessTranscribing = false
             headlessStartPending = false
+            mainHandler.removeCallbacks(resumeListeningRunnable)
             cancelStartWatchdog()
             OrbCaptionBus.finalizeUtterance()
+            val silentCapable = SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
             when {
                 ContinuousListeningPolicy.isFatalStopError(code) &&
                     !(code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && hasMicPermission()) -> {
+                    backgroundVoiceArmed = false
                     voiceSessionPausedByUser = true
                     listenNotBeforeElapsed = Long.MAX_VALUE / 2
                     VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
@@ -1591,49 +1598,59 @@ class ReetFloatingPetService : Service() {
                     refreshCaptionOverlay()
                 }
                 code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                    // Transient mic handoff / focus glitch while permission is still granted:
-                    // retry after a short grace rather than permanently locking background voice.
                     maybeUpgradeForegroundMic()
-                    consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
-                    val delayMs = 900L * consecutiveSpeechErrors
-                    listenNotBeforeElapsed = SystemClock.elapsedRealtime() + delayMs
-                    if (!voiceSessionPausedByUser &&
-                        lastSettings.backgroundListeningEnabled &&
-                        !ReetForegroundBus.isForeground.value &&
-                        !stopping
-                    ) {
-                        mainHandler.removeCallbacks(resumeListeningRunnable)
+                    if (silentCapable && !voiceSessionPausedByUser && lastSettings.backgroundListeningEnabled) {
+                        consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
+                        val delayMs = 900L * consecutiveSpeechErrors
+                        listenNotBeforeElapsed = SystemClock.elapsedRealtime() + delayMs
                         mainHandler.postDelayed(resumeListeningRunnable, delayMs)
+                    } else {
+                        backgroundVoiceArmed = false
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                        OrbCaptionBus.publishStatus(message)
+                        lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
+                        refreshCaptionOverlay()
                     }
                 }
                 ContinuousListeningPolicy.isFastRestartError(code) -> {
                     consecutiveSpeechErrors = 0
-                    listenNotBeforeElapsed = 0L
-                    if (!voiceSessionPausedByUser &&
+                    if (silentCapable && !voiceSessionPausedByUser &&
                         lastSettings.backgroundListeningEnabled &&
                         !ReetForegroundBus.isForeground.value &&
                         !stopping
                     ) {
+                        backgroundVoiceArmed = true
+                        listenNotBeforeElapsed = 0L
                         VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
-                        mainHandler.removeCallbacks(resumeListeningRunnable)
-                        mainHandler.postDelayed(
-                            resumeListeningRunnable,
-                            ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS,
-                        )
+                        mainHandler.postDelayed(resumeListeningRunnable, 40L)
+                    } else {
+                        backgroundVoiceArmed = false
+                        listenNotBeforeElapsed = 0L
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                        OrbCaptionBus.publishStatus("Tap karke phir bolein.")
+                        lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
+                        refreshCaptionOverlay()
                     }
                 }
                 else -> {
-                    consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
-                    val delayMs = ContinuousListeningPolicy.retryDelayMs(code, consecutiveSpeechErrors)
-                    listenNotBeforeElapsed = SystemClock.elapsedRealtime() + delayMs
-                    if (!voiceSessionPausedByUser &&
+                    if (silentCapable && !voiceSessionPausedByUser &&
                         lastSettings.backgroundListeningEnabled &&
                         !ReetForegroundBus.isForeground.value &&
-                        !stopping &&
-                        delayMs < 10_000L
+                        !stopping
                     ) {
-                        mainHandler.removeCallbacks(resumeListeningRunnable)
+                        backgroundVoiceArmed = true
+                        consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
+                        val delayMs = speechBackoffMs(consecutiveSpeechErrors)
+                        listenNotBeforeElapsed = SystemClock.elapsedRealtime() + delayMs
                         mainHandler.postDelayed(resumeListeningRunnable, delayMs)
+                    } else {
+                        backgroundVoiceArmed = false
+                        consecutiveSpeechErrors = 0
+                        listenNotBeforeElapsed = 0L
+                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                        OrbCaptionBus.publishStatus(message)
+                        lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
+                        refreshCaptionOverlay()
                     }
                 }
             }
@@ -1685,9 +1702,11 @@ class ReetFloatingPetService : Service() {
             if (token != watchdogToken) return@Runnable
             if (headlessStartPending && !headlessListening && !headlessTranscribing) {
                 headlessStartPending = false
+                backgroundVoiceArmed = false
                 headlessSpeech?.stop()
-                consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
-                listenNotBeforeElapsed = SystemClock.elapsedRealtime() + speechBackoffMs(consecutiveSpeechErrors)
+                consecutiveSpeechErrors = 0
+                listenNotBeforeElapsed = 0L
+                VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 publishHeadlessOrbState()
             }
         }
@@ -1699,13 +1718,6 @@ class ReetFloatingPetService : Service() {
         watchdogToken++
         startWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         startWatchdogRunnable = null
-    }
-
-    private fun speechBackoffMs(errors: Int): Long = when (errors.coerceAtLeast(1)) {
-        1 -> 1_200L
-        2 -> 2_500L
-        3 -> 5_000L
-        else -> 8_000L
     }
 
     private fun maybeEvaluateBackgroundListening(
@@ -1728,7 +1740,9 @@ class ReetFloatingPetService : Service() {
             hasMicPermission = hasMicPermission(),
             micForegroundTypeReady = isMicForegroundTypeReady(),
             floatingPetEnabled = settings.floatingPetEnabled,
-            backgroundListeningEnabled = settings.backgroundListeningEnabled && !voiceSessionPausedByUser,
+            backgroundListeningEnabled = settings.backgroundListeningEnabled &&
+                !voiceSessionPausedByUser &&
+                backgroundVoiceArmed,
             speaking = headlessState.speaking,
             speechPending = headlessState.speechPending,
             streaming = headlessState.isStreaming,
@@ -3041,16 +3055,14 @@ class ReetFloatingPetService : Service() {
             captionMinimized = false
             bubbleHiddenByDoubleTap = false
             voiceSessionPausedByUser = !lastSettings.backgroundListeningEnabled
-            if (!voiceSessionPausedByUser) {
-                VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
-            }
+            backgroundVoiceArmed = false
+            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
             stickerView?.setPoseOverride(ReetPose.HAPPY_JUMP, durationMs = 1_400L)
             refreshCaptionOverlay()
             refreshThoughtBubbleOverlay(forceTextRefresh = true)
             scheduleEdgePeekIfEligible()
         } else if (captionVisible || !bubbleHiddenByDoubleTap || !isEdgePeeking) {
             // Double-tap hide: pause background listening so 350ms tick does not immediately pop her out.
-            mainHandler.removeCallbacks(resumeListeningRunnable)
             stopHeadlessListening()
             voiceSessionPausedByUser = true
             VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
@@ -3065,9 +3077,8 @@ class ReetFloatingPetService : Service() {
             captionMinimized = false
             bubbleHiddenByDoubleTap = false
             voiceSessionPausedByUser = !lastSettings.backgroundListeningEnabled
-            if (!voiceSessionPausedByUser) {
-                VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
-            }
+            backgroundVoiceArmed = false
+            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
             stickerView?.setPoseOverride(ReetPose.HAPPY_JUMP, durationMs = 1_400L)
             refreshCaptionOverlay()
             refreshThoughtBubbleOverlay(forceTextRefresh = true)
@@ -3636,7 +3647,7 @@ class ReetFloatingPetService : Service() {
         private const val CHECKIN_NOTIFICATION_MS = 15_000L
         private const val AWAITING_REPLY_TIMEOUT_MS = 3_000L
         private const val START_WATCHDOG_MS = 6_000L
-        private const val SPEECH_END_GRACE_MS = 40L
+        private const val SPEECH_END_GRACE_MS = 220L
         private const val STOP_COOLDOWN_MS = 1_000L
         private const val BACKGROUND_START_GRACE_MS = 60L
         private const val EDGE_PEEK_IDLE_MS = 2_600L

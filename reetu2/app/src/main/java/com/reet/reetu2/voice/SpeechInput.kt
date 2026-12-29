@@ -1,8 +1,15 @@
 package com.reet.reetu2.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -10,19 +17,30 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 import com.reet.reetu2.assist.ReetRecognitionService
 import com.reet.reetu2.audio.OrbAudioBus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
- * Speech-to-text wrapper around Android's [SpeechRecognizer].
+ * Unified hands-free & tap-to-talk speech recognizer:
  *
- * Designed for glitch-free continuous hands-free sessions:
- * - Binds every [RecognitionListener] instance to a monotonic [sessionSeq] so late Binder IPC
- *   callbacks from an older cancelled/stopped recognizer can NEVER kill a newly started session.
- * - Uses a short settle delay when tearing down & recreating an active/errored recognizer so
- *   Android's RecognitionService & AudioRecord HAL release cleanly without `ERROR_RECOGNIZER_BUSY`.
- * - Avoids muting `STREAM_MUSIC` (which triggers OEM audio routing resets during capture).
- * - Configures conversational silence lengths so natural pauses while speaking do not chop words.
+ * 1) **Silent On-Device `AudioRecord` VAD + Cloud STT** (default whenever a Gemini or
+ *    Groq key is saved):
+ *    - Keeps one steady low-power `AudioRecord` (`VOICE_RECOGNITION`) stream open cleanly.
+ *    - NEVER invokes Android's `SpeechRecognizer` -> ZERO mic ON/OFF tunes/beeps and ZERO
+ *      2-second silence restart blinking.
+ *    - Ignores silence completely and only transcribes (via Groq Whisper / pooled Gemini Audio)
+ *      when sustained human speech starts & finishes.
+ *
+ * 2) **No-Key Fallback `SpeechRecognizer`**:
+ *    - Used only when no Gemini/Groq credentials exist yet, with brief multi-stream earcon
+ *      suppression on start/stop.
  */
 class SpeechInput(private val context: Context) {
 
@@ -42,6 +60,18 @@ class SpeechInput(private val context: Context) {
 
     @Volatile
     private var speechDetectedInSession = false
+
+    @Volatile
+    private var usingSilentVad = false
+
+    @Volatile
+    private var vadStopRequested = false
+
+    private var vadThread: Thread? = null
+    private var vadRecord: AudioRecord? = null
+    private val vadLock = Any()
+    private val vadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var vadTranscribeJob: Job? = null
 
     private var activeLanguageTag = "en-IN"
     private var usingOnDevice = false
@@ -68,10 +98,15 @@ class SpeechInput(private val context: Context) {
     /** Normalized microphone RMS energy in 0f..1f for HUD orb reactivity. */
     var onRmsChanged: ((Float) -> Unit)? = null
 
-    fun isBusyOrStarting(): Boolean = sessionActive || pendingStartRunnable != null
+    fun isSilentVadCapable(): Boolean =
+        SilentSpeechTranscriber.hasCloudSttCredentials(context)
+
+    fun isBusyOrStarting(): Boolean =
+        sessionActive || pendingStartRunnable != null || vadTranscribeJob?.isActive == true
 
     fun isAvailable(): Boolean =
-        ReetRecognitionService.findExternalRecognitionComponent(context) != null ||
+        isSilentVadCapable() ||
+            ReetRecognitionService.findExternalRecognitionComponent(context) != null ||
             SpeechRecognizer.isRecognitionAvailable(context) ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false))
@@ -79,11 +114,34 @@ class SpeechInput(private val context: Context) {
     fun start(languageTag: String = "en-IN") {
         val hadActiveOrOldRecognizer = recognizer != null || recognizerBusyInService || pendingStartRunnable != null
         val settleMs = if (recognizerBusyInService) RESTART_AFTER_ACTIVE_DELAY_MS else if (recognizer != null) RESTART_AFTER_CLEAN_DELAY_MS else 0L
-        cancelPendingSessionOnly()
+        stopActiveCaptureSync()
         if (hadActiveOrOldRecognizer) {
             cleanupRecognizer()
         }
+
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            onListeningChanged?.invoke(false)
+            onTranscribing?.invoke(false)
+            val msg = errorMessage(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+            onErrorCode?.invoke(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, msg)
+            onError?.invoke(msg)
+            return
+        }
+
         activeLanguageTag = languageTag
+        if (isSilentVadCapable()) {
+            usingSilentVad = true
+            sessionActive = true
+            resultDelivered = false
+            speechDetectedInSession = false
+            val seq = ++sessionSeq
+            startSilentVadInternal(expectedSeq = seq)
+            return
+        }
+
+        usingSilentVad = false
         onDeviceAvailable = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
@@ -118,11 +176,244 @@ class SpeechInput(private val context: Context) {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // 1. Silent On-Device AudioRecord VAD + Groq/Gemini Transcription
+    // -----------------------------------------------------------------------
+
+    private fun startSilentVadInternal(expectedSeq: Int) {
+        vadStopRequested = false
+        val thread = Thread({
+            var record: AudioRecord? = null
+            var aec: AcousticEchoCanceler? = null
+            var ns: NoiseSuppressor? = null
+            try {
+                val sampleRate = AudioVadEngine.SAMPLE_RATE
+                val minBuf = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(AudioVadEngine.FRAME_SAMPLES * 2 * 4)
+                val bufSize = maxOf(minBuf, AudioVadEngine.FRAME_SAMPLES * 2 * 8)
+
+                record = createBestAudioRecord(sampleRate, bufSize)
+                if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+                    runCatching { record?.release() }
+                    mainHandler.post {
+                        if (expectedSeq == sessionSeq && sessionActive && !vadStopRequested) {
+                            sessionActive = false
+                            usingSilentVad = false
+                            emitRms(0f)
+                            onTranscribing?.invoke(false)
+                            onListeningChanged?.invoke(false)
+                            val msg = errorMessage(SpeechRecognizer.ERROR_AUDIO)
+                            onErrorCode?.invoke(SpeechRecognizer.ERROR_AUDIO, msg)
+                            onError?.invoke(msg)
+                        }
+                    }
+                    return@Thread
+                }
+
+                synchronized(vadLock) {
+                    if (vadStopRequested || expectedSeq != sessionSeq || !sessionActive) {
+                        runCatching { record.release() }
+                        return@Thread
+                    }
+                    vadRecord = record
+                }
+
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = runCatching {
+                        AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+                    }.getOrNull()
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = runCatching {
+                        NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+                    }.getOrNull()
+                }
+
+                record.startRecording()
+                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw IllegalStateException("AudioRecord refused startRecording")
+                }
+
+                mainHandler.post {
+                    if (expectedSeq == sessionSeq && sessionActive && !vadStopRequested) {
+                        onTranscribing?.invoke(false)
+                        onListeningChanged?.invoke(true)
+                    }
+                }
+
+                val vad = AudioVadEngine()
+                val frameBuf = ShortArray(AudioVadEngine.FRAME_SAMPLES)
+                var wasSpeaking = false
+
+                while (!vadStopRequested && expectedSeq == sessionSeq && sessionActive) {
+                    val read = record.read(frameBuf, 0, frameBuf.size)
+                    if (read <= 0) {
+                        if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_DEAD_OBJECT) {
+                            break
+                        }
+                        continue
+                    }
+                    val (rms, event) = vad.processFrame(frameBuf, read)
+                    when (event) {
+                        AudioVadEngine.Event.Idle -> {
+                            if (wasSpeaking) {
+                                wasSpeaking = false
+                                mainHandler.post {
+                                    if (expectedSeq == sessionSeq && sessionActive) emitRms(0f)
+                                }
+                            }
+                        }
+                        AudioVadEngine.Event.SpeechActive -> {
+                            wasSpeaking = true
+                            speechDetectedInSession = true
+                            val level = rms.coerceIn(0f, 1f)
+                            mainHandler.post {
+                                if (expectedSeq == sessionSeq && sessionActive) emitRms(level)
+                            }
+                        }
+                        is AudioVadEngine.Event.UtteranceReady -> {
+                            resultDelivered = true
+                            // Stop hardware capture cleanly before network transcription
+                            synchronized(vadLock) {
+                                if (vadRecord === record) vadRecord = null
+                            }
+                            runCatching { record.stop() }
+                            runCatching { record.release() }
+                            runCatching { aec?.release() }
+                            runCatching { ns?.release() }
+                            record = null
+                            aec = null
+                            ns = null
+
+                            val pcm = event.pcm16
+                            val lang = activeLanguageTag
+                            mainHandler.post {
+                                if (expectedSeq != sessionSeq || !sessionActive || vadStopRequested) return@post
+                                emitRms(0f)
+                                onListeningChanged?.invoke(false)
+                                onTranscribing?.invoke(true)
+                                launchSilentTranscription(expectedSeq, pcm, lang)
+                            }
+                            return@Thread
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                if (!vadStopRequested && expectedSeq == sessionSeq && sessionActive) {
+                    mainHandler.post {
+                        if (expectedSeq == sessionSeq && sessionActive && !vadStopRequested) {
+                            sessionActive = false
+                            emitRms(0f)
+                            onTranscribing?.invoke(false)
+                            onListeningChanged?.invoke(false)
+                            val msg = errorMessage(SpeechRecognizer.ERROR_AUDIO)
+                            onErrorCode?.invoke(SpeechRecognizer.ERROR_AUDIO, msg)
+                            onError?.invoke(msg)
+                        }
+                    }
+                }
+            } finally {
+                synchronized(vadLock) {
+                    if (vadRecord === record) vadRecord = null
+                }
+                runCatching { record?.stop() }
+                runCatching { record?.release() }
+                runCatching { aec?.release() }
+                runCatching { ns?.release() }
+            }
+        }, "ReetSilentVad-$expectedSeq").apply {
+            isDaemon = true
+        }
+        synchronized(vadLock) {
+            vadThread = thread
+        }
+        thread.start()
+    }
+
+    private fun createBestAudioRecord(sampleRate: Int, bufSize: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+        )
+        for (src in sources) {
+            val rec = runCatching {
+                AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize,
+                )
+            }.getOrNull()
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec?.release() }
+        }
+        return null
+    }
+
+    private fun launchSilentTranscription(expectedSeq: Int, pcm: ShortArray, languageTag: String) {
+        vadTranscribeJob?.cancel()
+        vadTranscribeJob = vadScope.launch {
+            val wav = AudioVadEngine.encodePcm16Wav(pcm, AudioVadEngine.SAMPLE_RATE)
+            val outcome = SilentSpeechTranscriber.transcribeWav(context, wav, languageTag)
+            mainHandler.post {
+                if (expectedSeq != sessionSeq || vadStopRequested) return@post
+                sessionActive = false
+                emitRms(0f)
+                onTranscribing?.invoke(false)
+                onListeningChanged?.invoke(false)
+                when (outcome) {
+                    is SilentSpeechTranscriber.Result.Text -> {
+                        onFinal?.invoke(outcome.transcript)
+                    }
+                    SilentSpeechTranscriber.Result.EmptyNoise -> {
+                        onErrorCode?.invoke(SpeechRecognizer.ERROR_NO_MATCH, "")
+                    }
+                    is SilentSpeechTranscriber.Result.Failure -> {
+                        onErrorCode?.invoke(SpeechRecognizer.ERROR_NETWORK, outcome.message)
+                        onError?.invoke(outcome.message)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopSilentVadSync() {
+        vadStopRequested = true
+        vadTranscribeJob?.cancel()
+        vadTranscribeJob = null
+        val rec: AudioRecord?
+        val thread: Thread?
+        synchronized(vadLock) {
+            rec = vadRecord
+            vadRecord = null
+            thread = vadThread
+            vadThread = null
+        }
+        runCatching { rec?.stop() }
+        if (thread != null && thread !== Thread.currentThread() && thread.isAlive) {
+            runCatching { thread.join(350L) }
+        }
+        runCatching { rec?.release() }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Fallback System SpeechRecognizer (only when no Gemini/Groq key saved)
+    // -----------------------------------------------------------------------
+
     private fun startInternal(useOnDevice: Boolean, expectedSeq: Int) {
         if (expectedSeq != sessionSeq || !sessionActive) return
         cleanupRecognizer()
         resultDelivered = false
         speechDetectedInSession = false
+        if (silentActivation) {
+            suppressStartEarconBriefly()
+        }
 
         val speech = runCatching {
             if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -169,7 +460,6 @@ class SpeechInput(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                 (resolvedLang.endsWith("-IN", ignoreCase = true) || activeLanguageTag.equals("hinglish", ignoreCase = true))
             ) {
-                // Enable seamless bilingual Hindi + Hinglish + English recognition on Android 14+.
                 putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
@@ -212,7 +502,6 @@ class SpeechInput(private val context: Context) {
         speech.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (boundSeq != sessionSeq || !sessionActive) return
-                // Keep earcon stream suppressed through EARCON_MUTE_MAX_MS so late start chimes stay silent.
                 onTranscribing?.invoke(false)
                 onListeningChanged?.invoke(true)
             }
@@ -244,6 +533,7 @@ class SpeechInput(private val context: Context) {
 
             override fun onError(error: Int) {
                 if (boundSeq != sessionSeq) return
+                restoreSuppressedEarconStreams()
                 recognizerBusyInService = false
                 if (!sessionActive || resultDelivered) return
                 val canFallback = !usingOnDevice &&
@@ -272,6 +562,7 @@ class SpeechInput(private val context: Context) {
 
             override fun onResults(results: Bundle?) {
                 if (boundSeq != sessionSeq) return
+                restoreSuppressedEarconStreams()
                 recognizerBusyInService = false
                 if (!sessionActive || resultDelivered) return
                 resultDelivered = true
@@ -310,22 +601,24 @@ class SpeechInput(private val context: Context) {
         })
     }
 
-    /** Stops the active utterance cleanly and releases recognizer resources. */
+    /** Stops the active utterance/VAD cleanly and releases hardware resources synchronously. */
     fun stop() {
-        if (silentActivation && (sessionActive || recognizerBusyInService)) {
+        if (!usingSilentVad && silentActivation && (sessionActive || recognizerBusyInService)) {
             suppressEarconBriefly()
         }
-        cancelPendingSessionOnly()
+        stopActiveCaptureSync()
         cleanupRecognizer()
     }
 
-    private fun cancelPendingSessionOnly() {
+    private fun stopActiveCaptureSync() {
         pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingStartRunnable = null
         sessionSeq++
         sessionActive = false
         resultDelivered = false
         speechDetectedInSession = false
+        stopSilentVadSync()
+        usingSilentVad = false
         emitRms(0f)
         onTranscribing?.invoke(false)
         onListeningChanged?.invoke(false)
@@ -333,10 +626,11 @@ class SpeechInput(private val context: Context) {
 
     fun destroy() {
         usingOnDevice = false
-        cancelPendingSessionOnly()
+        stopActiveCaptureSync()
         cleanupRecognizer()
         restoreSuppressedEarconStreams()
         mainHandler.removeCallbacksAndMessages(null)
+        runCatching { vadScope.cancel() }
     }
 
     private fun suppressStartEarconBriefly() = suppressEarconBriefly()
@@ -346,9 +640,14 @@ class SpeechInput(private val context: Context) {
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
         mainHandler.removeCallbacks(unmuteRunnable)
         runCatching {
-            // Mute only STREAM_SYSTEM & STREAM_NOTIFICATION briefly so both start and stop recognizer chimes stay 100% silent
-            // without touching STREAM_MUSIC, STREAM_RING, or HAL audio routing.
-            val targetStreams = intArrayOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
+            val targetStreams = intArrayOf(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.STREAM_RING,
+                AudioManager.STREAM_SYSTEM,
+                AudioManager.STREAM_NOTIFICATION,
+                AudioManager.STREAM_ACCESSIBILITY,
+                AudioManager.STREAM_ASSISTANT,
+            )
             for (stream in targetStreams) {
                 if (stream !in mutedStreams && !am.isStreamMute(stream)) {
                     am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
@@ -419,7 +718,7 @@ class SpeechInput(private val context: Context) {
     }
 
     companion object {
-        private const val EARCON_MUTE_MAX_MS = 580L
+        private const val EARCON_MUTE_MAX_MS = 900L
         private const val RESTART_AFTER_CLEAN_DELAY_MS = 70L
         private const val RESTART_AFTER_ACTIVE_DELAY_MS = 160L
         const val UNAVAILABLE_MESSAGE =

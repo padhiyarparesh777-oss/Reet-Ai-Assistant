@@ -432,7 +432,7 @@ fun VoiceSettingsScreen(
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
                         title = "Wake word (Hey Reet / Hey Jarvis)",
-                        subtitle = "Say \"Hey Reet\" (Reet AI) or \"Hey Jarvis\" (Jarvis AI) to wake & switch anytime",
+                        subtitle = "After tapping the mic, say \"Hey Reet\" or \"Hey Jarvis\" to pick & switch agent",
                         checked = settings.wakeWordEnabled,
                         onCheckedChange = { enabled -> onUpdate { it.copy(wakeWordEnabled = enabled) } },
                     )
