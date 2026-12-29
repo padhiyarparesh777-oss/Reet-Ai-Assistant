@@ -25,6 +25,7 @@ import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.ReminderItem
 import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.UsageSummary
+import com.reet.reetu2.monitor.GuardianStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -209,6 +210,7 @@ class ReetDatabase(context: Context) :
         db.execSQL("CREATE INDEX idx_project_files_project ON project_files(project_id)")
         db.execSQL("CREATE INDEX idx_memories_category ON memories(category)")
         db.execSQL("CREATE INDEX idx_reminders_trigger ON reminders(trigger_at)")
+        GuardianStore.ensureTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -298,6 +300,16 @@ class ReetDatabase(context: Context) :
                 db.execSQL("ALTER TABLE usage_events ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'REET'")
             }
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_usage_day_agent ON usage_events(day, agent_id)")
+        }
+        if (oldVersion < 7) {
+            runCatching { GuardianStore.ensureTables(db) }.onFailure {
+                com.reet.reetu2.monitor.GuardianLog.error(
+                    component = com.reet.reetu2.monitor.GuardianComponent.DATABASE,
+                    message = "Failed to create Guardian diagnostic tables during migration",
+                    throwable = it,
+                    detail = "Database upgrade from version $oldVersion to $newVersion",
+                )
+            }
         }
     }
 
@@ -900,7 +912,7 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_ai.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
     }
 }
 

@@ -4,6 +4,9 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
+import com.reet.reetu2.monitor.GuardianSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -387,6 +390,15 @@ object ProviderChain {
                             finalReply.usage.input + finalReply.usage.output,
                         )
                     }
+                    if (index > 0) {
+                        GuardianLog.info(
+                            component = GuardianComponent.AI_MODEL,
+                            message = "Provider failover succeeded",
+                            detail = "Switched to ${candidate.label} after ${attempted.size} attempt(s).",
+                            provider = candidate.config.label,
+                            model = candidate.model.id,
+                        )
+                    }
                     return ExecutionResult(
                         ok = true,
                         text = finalReply.text,
@@ -400,6 +412,14 @@ object ProviderChain {
                     )
                 }
                 is ProviderReply.Failure -> {
+                    GuardianLog.warning(
+                        component = GuardianComponent.PROVIDER,
+                        message = "Provider attempt failed: ${finalReply.message.ifBlank { "empty failure" }}",
+                        detail = "Provider=${candidate.config.label}; model=${candidate.model.id}; attempt=${attempted.size}; emittedChars=$emitted; retryable=${finalReply.retryable}",
+                        provider = candidate.config.label,
+                        model = candidate.model.id,
+                        httpCode = GuardianSanitizer.extractHttpCode(finalReply.message),
+                    )
                     // Never switch silently mid-stream once any characters have already been emitted.
                     if (emitted > 0) {
                         return ExecutionResult(

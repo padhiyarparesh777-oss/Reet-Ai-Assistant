@@ -62,6 +62,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.HudDashboardMode
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 import com.reet.reetu2.phone.FloatingOverlayVisualPolicy
 import com.reet.reetu2.phone.ReetFloatingPetService
 import com.reet.reetu2.phone.ReetForegroundBus
@@ -429,6 +431,11 @@ private fun ReetuAppShell(
     }
 
     LaunchedEffect(screen) {
+        GuardianLog.info(
+            component = GuardianComponent.NAVIGATION,
+            message = "Screen: ${screen.name}",
+            detail = "Back stack: ${backStack.joinToString(" > ") { it.name }}",
+        )
         when (screen) {
             Screen.HUD, Screen.CHAT -> {
                 chatViewModel.refreshFromSettings()

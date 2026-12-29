@@ -20,6 +20,8 @@ import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import com.reet.reetu2.assist.ReetRecognitionService
 import com.reet.reetu2.audio.OrbAudioBus
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -125,6 +127,11 @@ class SpeechInput(private val context: Context) {
             onListeningChanged?.invoke(false)
             onTranscribing?.invoke(false)
             val msg = errorMessage(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+            GuardianLog.warning(
+                component = GuardianComponent.MIC,
+                message = "Microphone permission missing for speech input",
+                detail = "RECORD_AUDIO is not granted",
+            )
             onErrorCode?.invoke(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, msg)
             onError?.invoke(msg)
             return
@@ -153,6 +160,11 @@ class SpeechInput(private val context: Context) {
             onListeningChanged?.invoke(false)
             onTranscribing?.invoke(false)
             val code = SpeechRecognizer.ERROR_CLIENT
+            GuardianLog.warning(
+                component = GuardianComponent.STT,
+                message = "Speech recognition unavailable on this device",
+                detail = UNAVAILABLE_MESSAGE,
+            )
             onErrorCode?.invoke(code, UNAVAILABLE_MESSAGE)
             onError?.invoke(UNAVAILABLE_MESSAGE)
             return
@@ -306,6 +318,12 @@ class SpeechInput(private val context: Context) {
                 }
             } catch (t: Throwable) {
                 if (!vadStopRequested && expectedSeq == sessionSeq && sessionActive) {
+                    GuardianLog.error(
+                        component = GuardianComponent.AUDIO,
+                        message = "AudioRecord VAD capture failed",
+                        throwable = t,
+                        detail = "Silent VAD thread failed on session $expectedSeq",
+                    )
                     mainHandler.post {
                         if (expectedSeq == sessionSeq && sessionActive && !vadStopRequested) {
                             sessionActive = false
@@ -496,6 +514,12 @@ class SpeechInput(private val context: Context) {
                 onListeningChanged?.invoke(false)
                 onTranscribing?.invoke(false)
                 val msg = "Mic start nahi hua: ${failure.message ?: "unknown error"}"
+                GuardianLog.warning(
+                    component = GuardianComponent.STT,
+                    message = "Speech recognizer failed to start",
+                    throwable = failure,
+                    detail = "onDevice=$useOnDevice",
+                )
                 onErrorCode?.invoke(SpeechRecognizer.ERROR_CLIENT, msg)
                 onError?.invoke(msg)
             }
@@ -559,6 +583,15 @@ class SpeechInput(private val context: Context) {
                 onTranscribing?.invoke(false)
                 onListeningChanged?.invoke(false)
                 val msg = errorMessage(error)
+                if (error != SpeechRecognizer.ERROR_NO_MATCH &&
+                    error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                ) {
+                    GuardianLog.warning(
+                        component = GuardianComponent.STT,
+                        message = "Speech recognition error: $msg",
+                        detail = "SpeechRecognizer code=$error; onDevice=$usingOnDevice",
+                    )
+                }
                 onErrorCode?.invoke(error, msg)
                 onError?.invoke(msg)
             }

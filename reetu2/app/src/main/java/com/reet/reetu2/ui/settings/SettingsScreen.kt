@@ -40,6 +40,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
@@ -155,6 +157,8 @@ private enum class SettingsPage {
     DATA,
     SECURITY,
     LABS,
+    DEVELOPER,
+    GUARDIAN,
 }
 
 enum class SettingsStartPage { ROOT, ACCOUNT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES, SECURITY }
@@ -398,6 +402,15 @@ fun SettingsScreen(
                 onOpenProjects = onOpenProjects,
                 onOpenImageGen = onOpenImageGen,
                 onOpenHelp = onOpenHelp,
+            )
+
+            SettingsPage.DEVELOPER -> DeveloperToolsPage(
+                onBack = { navigateBack() },
+                onOpenGuardian = { navigateTo(SettingsPage.GUARDIAN) },
+            )
+
+            SettingsPage.GUARDIAN -> GuardianDashboardScreen(
+                onBack = { navigateBack() },
             )
         }
     }
@@ -666,6 +679,14 @@ private fun SettingsRoot(
                         icon = Icons.Outlined.Explore,
                         showChevron = true,
                         onClick = { onPage(SettingsPage.LABS) },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Developer Tools",
+                        subtitle = "Reet System Guardian · real-time monitor & AI bug hunter",
+                        icon = Icons.Outlined.Build,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.DEVELOPER) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(
@@ -1392,6 +1413,25 @@ private fun SecurityPage(
             SettingRow(
                 title = "Cloud memory sync",
                 subtitle = "Off by default. If enabled, memories sync only to the Firebase project you configure.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeveloperToolsPage(
+    onBack: () -> Unit,
+    onOpenGuardian: () -> Unit,
+) {
+    SettingsPageScaffold(title = "Developer Tools", onBack = onBack) {
+        SectionHeader("Monitoring & debugging")
+        SettingsGroup {
+            SettingRow(
+                title = "Reet System Guardian",
+                subtitle = "Live diagnostics, runtime metrics, AI bug notebook & exports",
+                icon = Icons.Outlined.BugReport,
+                showChevron = true,
+                onClick = onOpenGuardian,
             )
         }
     }

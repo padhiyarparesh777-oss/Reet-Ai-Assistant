@@ -66,6 +66,8 @@ import com.reet.reetu2.ReetApp
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.ui.hud.OrbCaptionPolicy
 import com.reet.reetu2.ui.hud.OrbCaptionState
@@ -379,6 +381,11 @@ class ReetFloatingPetService : Service() {
                 val fromBoot = intent?.action == ACTION_BOOT_START
                 cancelHideForRestart()
                 if (!Settings.canDrawOverlays(this)) {
+                    GuardianLog.warning(
+                        component = GuardianComponent.BACKGROUND,
+                        message = "Floating orb not started: overlay permission missing",
+                        detail = "Draw-over-other-apps permission is not granted.",
+                    )
                     // Still honour the startForegroundService() contract before stopping.
                     if (!foregroundStarted) {
                         ensureForegroundNotification(ReetuOrbStateBus.state.value, fromBoot = fromBoot)
@@ -413,6 +420,11 @@ class ReetFloatingPetService : Service() {
     private fun startOverlayOrStop(startId: Int = latestStartId, fromBoot: Boolean = false): Int {
         cancelTaskReviveAlarm()
         if (!ensureForegroundNotification(ReetuOrbStateBus.state.value, fromBoot = fromBoot)) {
+            GuardianLog.error(
+                component = GuardianComponent.BACKGROUND,
+                message = "Floating orb foreground notification failed",
+                detail = "startForeground returned false; overlay service stopping.",
+            )
             stopForegroundAndSelf(startId)
             return START_NOT_STICKY
         }
@@ -421,7 +433,15 @@ class ReetFloatingPetService : Service() {
         }
         val appInForeground = ReetForegroundBus.isForeground.value
         if (rootLayout == null) {
-            val attached = runCatching { attachOrbOverlay() }.isSuccess && rootLayout != null
+            val attached = runCatching { attachOrbOverlay() }
+                .onFailure {
+                    GuardianLog.error(
+                        component = GuardianComponent.BACKGROUND,
+                        message = "Failed to attach floating orb overlay",
+                        throwable = it,
+                    )
+                }
+                .isSuccess && rootLayout != null
             if (attached) observeOrbState()
         }
         rootLayout?.visibility = if (appInForeground) View.GONE else View.VISIBLE
@@ -925,10 +945,26 @@ class ReetFloatingPetService : Service() {
                     )
                 }.isSuccess
             }
-            if (started) micForegroundTypeEnabled = withMic
+            if (started) {
+                micForegroundTypeEnabled = withMic
+            } else {
+                GuardianLog.error(
+                    component = GuardianComponent.BACKGROUND,
+                    message = "Foreground service start failed (Android 14+)",
+                    detail = "Both microphone and special-use foreground types were rejected.",
+                )
+            }
             return started
         }
-        val started = runCatching { startForeground(NOTIFICATION_ID, notification) }.isSuccess
+        val started = runCatching { startForeground(NOTIFICATION_ID, notification) }
+            .onFailure {
+                GuardianLog.error(
+                    component = GuardianComponent.BACKGROUND,
+                    message = "Foreground service start failed",
+                    throwable = it,
+                )
+            }
+            .isSuccess
         if (started) micForegroundTypeEnabled = true
         return started
     }

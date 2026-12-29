@@ -16,6 +16,9 @@ import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.SearchResult
 import com.reet.reetu2.data.ProviderRepository
 import com.reet.reetu2.data.UsageRepository
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
+import com.reet.reetu2.monitor.GuardianSanitizer
 import java.time.LocalDate
 
 /**
@@ -75,6 +78,12 @@ class ChatEngine(
         )
 
         if (rawCandidates.isEmpty()) {
+            GuardianLog.error(
+                component = GuardianComponent.PROVIDER,
+                message = "No usable AI provider configured",
+                detail = "activeModelKey=${routedSettings.activeModelKey}; enabledProviders=${configs.size}",
+                agent = routedSettings.activeAgent.displayName,
+            )
             return Result(
                 ok = false,
                 text = "",
@@ -199,6 +208,13 @@ class ChatEngine(
                 toolCalls = chainResult.toolCalls,
             )
         } else {
+            GuardianLog.error(
+                component = GuardianComponent.PROVIDER,
+                message = "AI reply failed: ${chainResult.error}",
+                detail = "Tried: ${chainResult.attemptedLabels.joinToString(" -> ").ifBlank { "none" }}; activeModelKey=${routedSettings.activeModelKey}",
+                httpCode = GuardianSanitizer.extractHttpCode(chainResult.error),
+                agent = routedSettings.activeAgent.displayName,
+            )
             Result(
                 ok = false,
                 text = "",

@@ -6,6 +6,9 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.Attachment
 import com.reet.reetu2.core.TranscriptionProviderType
 import com.reet.reetu2.data.ProviderRepository
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
+import com.reet.reetu2.monitor.GuardianSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -69,9 +72,9 @@ class AudioTranscriber(private val providers: ProviderRepository) {
         }
 
         val bytes = readAudioBytes(context, attachment.uri)
-            ?: return@withContext TranscriptionOutcome.Failure("Could not read ${attachment.name}.")
+            ?: return@withContext transcriptionFailure("Could not read ${attachment.name}.")
         if (bytes.size > MAX_AUDIO_BYTES) {
-            return@withContext TranscriptionOutcome.Failure("Audio file exceeds the 25 MB upload limit.")
+            return@withContext transcriptionFailure("Audio file exceeds the 25 MB upload limit.")
         }
 
         val defaultModel = if (provider == TranscriptionProviderType.GROQ) DEFAULT_GROQ_MODEL else DEFAULT_MODEL
@@ -96,7 +99,7 @@ class AudioTranscriber(private val providers: ProviderRepository) {
                 if (key.isNotBlank()) setRequestProperty("Authorization", "Bearer $key")
             }
         } catch (error: Exception) {
-            return@withContext TranscriptionOutcome.Failure(
+            return@withContext transcriptionFailure(
                 "Could not reach transcription service: ${error.message ?: "network error"}",
             )
         }
@@ -107,21 +110,32 @@ class AudioTranscriber(private val providers: ProviderRepository) {
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                return@withContext TranscriptionOutcome.Failure(HttpSse.friendlyHttpError(code, body))
+                return@withContext transcriptionFailure(
+                    HttpSse.friendlyHttpError(code, body),
+                    httpCode = code,
+                )
             }
             val transcript = parseTranscript(body)
             if (transcript.isBlank()) {
-                TranscriptionOutcome.Failure("Transcription returned empty text.")
+                transcriptionFailure("Transcription returned empty text.")
             } else {
                 TranscriptionOutcome.Success(transcript)
             }
         } catch (error: Exception) {
-            TranscriptionOutcome.Failure(
-                "Transcription failed: ${error.message ?: "network error"}",
-            )
+            transcriptionFailure("Transcription failed: ${error.message ?: "network error"}")
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun transcriptionFailure(message: String, httpCode: Int? = null): TranscriptionOutcome.Failure {
+        GuardianLog.warning(
+            component = GuardianComponent.STT,
+            message = "Audio transcription failed",
+            detail = message,
+            httpCode = httpCode ?: GuardianSanitizer.extractHttpCode(message),
+        )
+        return TranscriptionOutcome.Failure(message)
     }
 
     private fun readAudioBytes(context: Context, uriString: String): ByteArray? = runCatching {

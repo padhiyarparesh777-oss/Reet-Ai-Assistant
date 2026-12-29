@@ -1045,8 +1045,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 pendingReminders.forEach { reminder ->
                     runCatching { ReminderScheduler.cancel(app, app.reminderRepository, reminder.id) }
                 }
-                app.database.clearAllData()
-                app.memoryRepository.clearAll()
+                runCatching {
+                    app.database.clearAllData()
+                    app.memoryRepository.clearAll()
+                }.onFailure {
+                    com.reet.reetu2.monitor.GuardianLog.error(
+                        component = com.reet.reetu2.monitor.GuardianComponent.DATABASE,
+                        message = "Failed to clear local app data",
+                        throwable = it,
+                        detail = "Settings clearAllData failed; Guardian diagnostics are protected and kept.",
+                    )
+                }
             }
             val usage = withContext(Dispatchers.IO) { app.usageRepository.summary() }
             val memories = withContext(Dispatchers.IO) { app.memoryRepository.list() }

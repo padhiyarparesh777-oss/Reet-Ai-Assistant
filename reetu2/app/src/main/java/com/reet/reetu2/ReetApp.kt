@@ -17,6 +17,9 @@ import com.reet.reetu2.data.ProviderRepository
 import com.reet.reetu2.data.ReetDatabase
 import com.reet.reetu2.data.ReminderRepository
 import com.reet.reetu2.data.UsageRepository
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
+import com.reet.reetu2.monitor.SystemGuardian
 import com.reet.reetu2.security.SecretsStore
 import com.reet.reetu2.settings.SettingsRepository
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -62,6 +65,8 @@ class ReetApp : Application() {
         private set
     lateinit var imageGenerator: ImageGenerator
         private set
+    lateinit var guardian: SystemGuardian
+        private set
 
     private val seedMutex = Mutex()
 
@@ -85,7 +90,16 @@ class ReetApp : Application() {
         audioTranscriber = AudioTranscriber(providerRepository)
         chatEngine = ChatEngine(providerRepository, usageRepository, searchClient)
         imageGenerator = ImageGenerator(providerRepository)
-        runCatching { PDFBoxResourceLoader.init(this) }
+        guardian = SystemGuardian(this, database, providerRepository, settingsRepository)
+        guardian.start()
+        GuardianLog.info(
+            GuardianComponent.APP,
+            "Reetu2.0 process started",
+            detail = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) on Android ${android.os.Build.VERSION.RELEASE}",
+        )
+        runCatching { PDFBoxResourceLoader.init(this) }.onFailure {
+            GuardianLog.warning(GuardianComponent.APP, "PDFBox resource init failed", it)
+        }
         HostedFreeLlmApi.current()?.let { hosted ->
             Thread({ runCatching { HostedFreeLlmApi.warmUp(hosted) } }, "reet-hosted-warmup")
                 .apply { isDaemon = true }

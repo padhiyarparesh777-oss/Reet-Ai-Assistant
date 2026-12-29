@@ -3,6 +3,8 @@ package com.reet.reetu2.voice
 import android.content.Context
 import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.ai.GeminiKeyPool
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 import com.reet.reetu2.security.SecretsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -104,7 +106,15 @@ object SilentSpeechTranscriber {
             }
         }
 
-        Result.Failure(errors.lastOrNull().orEmpty().ifBlank { "No STT key configured." })
+        val failureMessage = errors.lastOrNull().orEmpty().ifBlank { "No STT key configured." }
+        GuardianLog.warning(
+            component = GuardianComponent.STT,
+            message = "Cloud speech-to-text failed",
+            detail = "Attempts=${errors.size}; $failureMessage",
+            voiceEngine = "Silent VAD STT",
+            httpCode = com.reet.reetu2.monitor.GuardianSanitizer.extractHttpCode(failureMessage),
+        )
+        Result.Failure(failureMessage)
     }
 
     private fun transcribeWithGroq(

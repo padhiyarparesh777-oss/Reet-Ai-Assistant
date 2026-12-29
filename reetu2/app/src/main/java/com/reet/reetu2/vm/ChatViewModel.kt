@@ -43,6 +43,8 @@ import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.ChatSyncBus
 import com.reet.reetu2.data.ChatSyncPolicy
 import com.reet.reetu2.data.ReminderScheduler
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 import com.reet.reetu2.agent.AgentActionCoordinator
 import com.reet.reetu2.agent.AgentActivityLog
 import com.reet.reetu2.agent.AgentConfigPolicy
@@ -209,6 +211,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             persistLiveVoiceTurn(agentId, userText, assistantText, modelId)
         },
         onError = { message ->
+            GuardianLog.error(
+                component = GuardianComponent.VOICE_ENGINE,
+                message = "Gemini Live error: $message",
+                detail = "Live voice session error (${_state.value.activeAgent.displayName})",
+                agent = _state.value.activeAgent.displayName,
+                voiceEngine = "Gemini Live",
+                model = _geminiLiveState.value.modelId,
+            )
             _state.update { it.copy(banner = message) }
             publishCaptionStatus(message)
             VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
@@ -255,6 +265,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (!isActive) return@launch
             if (geminiKey.isBlank()) {
                 val msg = "Gemini API key missing for Live mode. Add it in Settings -> AI Models & Memory -> AI providers & models."
+                GuardianLog.warning(
+                    component = GuardianComponent.VOICE_ENGINE,
+                    message = msg,
+                    detail = "Gemini Live start blocked before connecting.",
+                    voiceEngine = "Gemini Live",
+                )
                 _state.update { it.copy(banner = msg) }
                 publishCaptionStatus(msg)
                 VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
@@ -262,6 +278,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             val agent = AgentConfigPolicy.activeAgent(current)
             val profile = AgentConfigPolicy.profileFor(current, agent)
+            app.guardian.updateRuntime(
+                agent = agent.displayName,
+                voiceEngine = "Gemini Live",
+                voiceModel = current.geminiLiveModel,
+            )
+            GuardianLog.info(
+                component = GuardianComponent.VOICE_ENGINE,
+                message = "Gemini Live starting",
+                detail = "Agent=${agent.displayName}; model=${current.geminiLiveModel}; voice=${profile.geminiVoiceName.ifBlank { current.geminiVoiceName }}; mode=${profile.mode.label}",
+                agent = agent.displayName,
+                voiceEngine = "Gemini Live",
+                model = current.geminiLiveModel,
+            )
             val perms = withContext(Dispatchers.IO) { PermissionHub.snapshot(app) }
             val (allowedTools, liveDeviceSummary) = withContext(Dispatchers.IO) {
                 AgentConfigPolicy.filterAllowedTools(profile, toToolPermissions(perms)) to
@@ -286,6 +315,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val wasActive = geminiLiveSession?.isActive() == true
         geminiLiveSession?.stop()
         if (wasActive || VoiceSessionBus.active.value) {
+            if (wasActive) {
+                GuardianLog.info(
+                    component = GuardianComponent.VOICE_ENGINE,
+                    message = "Gemini Live session stopped",
+                    voiceEngine = "Gemini Live",
+                )
+            }
             VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
         }
     }
@@ -294,6 +330,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val currentSettings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
         val validation = PhoneActionProtocol.validateAndSanitizeCall(call)
         if (validation is CallValidationResult.Invalid) {
+            GuardianLog.warning(
+                component = GuardianComponent.AUTOMATION,
+                message = "Live tool rejected: ${call.tool}",
+                detail = validation.reason,
+            )
             AgentActivityLog.record(
                 phase = AgentPhase.SAFETY_CHECK,
                 title = "Live tool rejected",
@@ -394,6 +435,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentActionCoordinator.runExclusiveUi(token) {
                 PhoneControlManager.execute(app, callToRun, currentSettings)
             }
+        }
+        if (!result.ok) {
+            GuardianLog.warning(
+                component = GuardianComponent.AUTOMATION,
+                message = "Live tool failed: ${callToRun.tool}",
+                detail = result.message,
+            )
         }
         AgentActivityLog.record(
             phase = AgentPhase.VERIFYING,
@@ -718,6 +766,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             settings = latest
             val profile = AgentConfigPolicy.profileFor(latest, target)
             AgentActivityLog.setActiveAgentContext(target, profile.mode)
+            app.guardian.updateRuntime(agent = target.displayName)
+            GuardianLog.info(
+                component = GuardianComponent.AI_MODEL,
+                message = "Active agent switched to ${target.displayName}",
+                detail = "Mode=${profile.mode.label}; model=${profile.modelKey.substringAfter("::")}",
+                agent = target.displayName,
+            )
             AgentActivityLog.record(
                 phase = AgentPhase.PLANNING,
                 title = "Switched active agent to ${target.displayName}",
@@ -1293,6 +1348,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         settings = latest
         val profile = AgentConfigPolicy.profileFor(latest, targetAgent)
         AgentActivityLog.setActiveAgentContext(targetAgent, profile.mode)
+        app.guardian.updateRuntime(agent = targetAgent.displayName)
+        GuardianLog.info(
+            component = GuardianComponent.AI_MODEL,
+            message = "Wake-word agent switch: ${targetAgent.displayName}",
+            detail = "Mode=${profile.mode.label}; model=${profile.modelKey.substringAfter("::")}",
+            agent = targetAgent.displayName,
+        )
         restoreAgentConversation(targetAgent, latest)
         _state.update {
             it.copy(
@@ -1323,6 +1385,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
         val profile = AgentConfigPolicy.profileFor(settings, target)
+        app.guardian.updateRuntime(agent = target.displayName)
+        GuardianLog.info(
+            component = GuardianComponent.AI_MODEL,
+            message = "Jarvis Mode ${if (enabled) "enabled" else "disabled"}",
+            detail = "Active agent=${target.displayName}; mode=${profile.mode.label}",
+            agent = target.displayName,
+        )
         AgentActivityLog.setActiveAgentContext(target, profile.mode)
         val reply = JarvisModePolicy.confirmationFor(
             if (enabled) JarvisModePolicy.Action.ENABLE else JarvisModePolicy.Action.DISABLE,
@@ -1963,6 +2032,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             detail = result.message,
             ok = result.ok,
         )
+        if (!result.ok) {
+            GuardianLog.warning(
+                component = GuardianComponent.AUTOMATION,
+                message = "Action failed: ${call.tool}",
+                detail = result.message,
+            )
+        }
         val step = AgentLoopRunner.toActionStep(call, result, durationMs)
         flashOutcome(result.ok)
         val (displayMsg, spokenMsg) = decorateVoiceActionOutcome(
@@ -2154,6 +2230,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             },
             onError = { t ->
                 val message = t.message?.takeIf { m -> m.isNotBlank() } ?: "Request failed"
+                GuardianLog.error(
+                    component = GuardianComponent.APP,
+                    message = "Request failed: $message",
+                    throwable = t,
+                    detail = "Unhandled error during chat/agent request.",
+                    agent = _state.value.activeAgent.displayName,
+                )
                 _state.update { it.copy(banner = message) }
                 publishCaptionStatus(message)
             },
@@ -2256,6 +2339,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         isVoiceTurn = speakOverride,
                         onDelta = onDelta,
                     )
+                    if (res.modelLabel.isNotBlank()) {
+                        app.guardian.updateRuntime(provider = res.modelLabel)
+                    }
                     AgentLoopRunner.StreamRoundResult(
                         ok = res.ok,
                         text = res.text,
@@ -2282,6 +2368,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         isVoiceTurn = speakOverride,
                         onDelta = onDelta,
                     )
+                    if (res.modelLabel.isNotBlank()) {
+                        app.guardian.updateRuntime(provider = res.modelLabel)
+                    }
                     AgentLoopRunner.StreamRoundResult(
                         ok = res.ok,
                         text = res.text,

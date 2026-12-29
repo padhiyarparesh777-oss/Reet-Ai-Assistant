@@ -9,6 +9,8 @@ import android.media.session.PlaybackState
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 import com.reet.reetu2.notifications.NotificationFeedBus
 
 /**
@@ -19,22 +21,52 @@ class ReetNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         NotificationFeedBus.setListenerConnected(true)
+        GuardianLog.info(
+            component = GuardianComponent.NOTIFICATION,
+            message = "Notification listener connected",
+        )
         runCatching { NotificationFeedBus.replaceAll(applicationContext, activeNotifications) }
+            .onFailure {
+                GuardianLog.error(
+                    component = GuardianComponent.NOTIFICATION,
+                    message = "Failed to read active notifications",
+                    throwable = it,
+                )
+            }
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         NotificationFeedBus.setListenerConnected(false)
+        GuardianLog.warning(
+            component = GuardianComponent.NOTIFICATION,
+            message = "Notification listener disconnected",
+        )
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
-        NotificationFeedBus.upsert(applicationContext, sbn)
+        runCatching { NotificationFeedBus.upsert(applicationContext, sbn) }
+            .onFailure {
+                GuardianLog.error(
+                    component = GuardianComponent.NOTIFICATION,
+                    message = "Failed to process posted notification",
+                    throwable = it,
+                    detail = "Package: ${sbn?.packageName.orEmpty()}",
+                )
+            }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
-        NotificationFeedBus.remove(sbn)
+        runCatching { NotificationFeedBus.remove(sbn) }
+            .onFailure {
+                GuardianLog.warning(
+                    component = GuardianComponent.NOTIFICATION,
+                    message = "Failed to process removed notification",
+                    throwable = it,
+                )
+            }
     }
 }
 

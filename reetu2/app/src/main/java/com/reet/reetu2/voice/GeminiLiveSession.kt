@@ -18,6 +18,8 @@ import com.reet.reetu2.audio.CoreAudioAnalysis
 import com.reet.reetu2.audio.OrbAudioBus
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -176,6 +178,14 @@ class GeminiLiveSession(
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             val msg = "Gemini API key needed for Live voice. Set it in Settings -> AI Models & Memory -> AI providers & models."
+            GuardianLog.error(
+                component = GuardianComponent.VOICE_ENGINE,
+                message = "Gemini Live key missing",
+                detail = "Agent=${agentId.displayName}; model=${settings.geminiLiveModel}",
+                agent = agentId.displayName,
+                voiceEngine = "Gemini Live",
+                model = settings.geminiLiveModel,
+            )
             _state.update { it.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg) }
             onError?.invoke(msg)
             return
@@ -184,6 +194,13 @@ class GeminiLiveSession(
             PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
             val msg = "Microphone permission chahiye Gemini Live ke liye."
+            GuardianLog.error(
+                component = GuardianComponent.MIC,
+                message = "Microphone permission missing for Gemini Live",
+                detail = "RECORD_AUDIO is not granted for com.reet.reetu2.",
+                agent = agentId.displayName,
+                voiceEngine = "Gemini Live",
+            )
             _state.update { it.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg) }
             onError?.invoke(msg)
             return
@@ -345,7 +362,18 @@ class GeminiLiveSession(
                 OrbCaptionBus.publishStatus("Live call ended.")
             }
         }
-        if (errorMessage != null) onError?.invoke(errorMessage)
+        if (errorMessage != null) {
+            val state = _state.value
+            GuardianLog.error(
+                component = GuardianComponent.VOICE_ENGINE,
+                message = "Gemini Live session error: $errorMessage",
+                detail = "Agent=${state.agentId.displayName}; model=${state.modelId}; voice=${state.voiceName}",
+                agent = state.agentId.displayName,
+                voiceEngine = "Gemini Live",
+                model = state.modelId,
+            )
+            onError?.invoke(errorMessage)
+        }
     }
 
     private fun handleServerJson(ws: WebSocket, seq: Long, raw: String) {
