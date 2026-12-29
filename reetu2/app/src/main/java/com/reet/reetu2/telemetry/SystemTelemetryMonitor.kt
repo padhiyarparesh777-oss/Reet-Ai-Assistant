@@ -137,7 +137,8 @@ data class TelemetrySnapshot(
     val activeTransportBadge: String = "OFFLINE",
     // Time & uptime
     val nowMillis: Long = System.currentTimeMillis(),
-    val uptimeMillis: Long = SystemClock.elapsedRealtime(),
+    // Placeholder until SystemTelemetryCollector fills the real elapsedRealtime() sample.
+    val uptimeMillis: Long = 0L,
 )
 
 /**
