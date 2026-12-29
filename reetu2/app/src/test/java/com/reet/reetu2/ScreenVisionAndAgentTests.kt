@@ -675,7 +675,14 @@ class ScreenVisionAndAgentTests {
         assertFalse(anthropicNoArgs.malformedArgs)
 
         assertTrue(OpenAiCompatibleProvider.isReasoningModel("o4-mini"))
+        assertTrue(OpenAiCompatibleProvider.isReasoningModel("openai/gpt-oss-120b"))
+        assertTrue(OpenAiCompatibleProvider.isReasoningModel("openai/gpt-oss-20b"))
         assertFalse(OpenAiCompatibleProvider.isReasoningModel("gpt-4o-mini"))
+        assertFalse(OpenAiCompatibleProvider.isReasoningModel("qwen/qwen3.8-27b"))
+        assertEquals("low", OpenAiCompatibleProvider.defaultReasoningEffort("openai/gpt-oss-120b"))
+        assertEquals("low", OpenAiCompatibleProvider.defaultReasoningEffort("openai/gpt-oss-20b"))
+        assertNull(OpenAiCompatibleProvider.defaultReasoningEffort("gpt-4o-mini"))
+        assertNull(OpenAiCompatibleProvider.defaultReasoningEffort("qwen/qwen3.8-27b"))
     }
 
     @Test

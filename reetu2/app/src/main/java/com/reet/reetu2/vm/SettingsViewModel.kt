@@ -1065,7 +1065,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         model = config.model.ifBlank { "test" },
                         systemPrompt = "You are a health check.",
                         turns = listOf(ChatTurn("user", "Reply with the single word OK.")),
-                        maxTokens = 16,
+                        maxTokens = if (com.reet.reetu2.ai.OpenAiCompatibleProvider.isReasoningModel(config.model)) 160 else 16,
                     ),
                 ) { }
             }

@@ -145,6 +145,7 @@ class ReetUnitTests {
         val groqModels = ModelCatalog.modelsFor(groq)
         assertTrue(groqModels.any { it.id == "llama-3.3-70b-versatile" })
         assertTrue(groqModels.any { it.id == "openai/gpt-oss-120b" })
+        assertTrue(groqModels.any { it.id == "qwen/qwen3.8-27b" })
         assertEquals("openai/gpt-oss-20b", groqModels.first().id)
         assertEquals("groq::openai/gpt-oss-20b", ModelCatalog.DEFAULT_GROQ_MODEL_KEY)
         assertEquals("free::openai-fast", ModelCatalog.DEFAULT_FREE_MODEL_KEY)

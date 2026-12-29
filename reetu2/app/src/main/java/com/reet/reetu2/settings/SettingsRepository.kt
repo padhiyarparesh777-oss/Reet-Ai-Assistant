@@ -428,7 +428,7 @@ class SettingsRepository(context: Context) {
 
     private fun defaultProfileModelKey(): String = when {
         HostedFreeLlmApi.current() != null -> ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY
-        com.reet.reetu2.BuildConfig.PRESET_GROQ_KEY.isNotBlank() -> "groq::llama-3.1-8b-instant"
+        com.reet.reetu2.BuildConfig.PRESET_GROQ_KEY.isNotBlank() -> ModelCatalog.DEFAULT_GROQ_MODEL_KEY
         else -> ModelCatalog.DEFAULT_FREE_MODEL_KEY
     }
 

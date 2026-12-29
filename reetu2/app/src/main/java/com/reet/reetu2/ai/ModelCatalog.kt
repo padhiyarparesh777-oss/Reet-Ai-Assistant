@@ -100,6 +100,7 @@ object ModelCatalog {
     private val groq = listOf(
         Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Fast open-weights reasoning", supportsImages = false, supportsToolCalling = true),
         Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", supportsImages = false, supportsToolCalling = true),
+        Entry("qwen/qwen3.8-27b", "Qwen 3.8 27B", "Fast multilingual & coding (Hindi/Hinglish)", supportsImages = false, supportsToolCalling = true),
         Entry("llama-3.3-70b-versatile", "Llama 3.3 70B", "Fast flagship open-weights generalist", supportsImages = false, supportsToolCalling = true),
         Entry("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Ultra-fast, low latency everyday chat", supportsImages = false, supportsToolCalling = true),
         Entry("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout", "Fast multimodal vision + text", supportsImages = true, supportsToolCalling = true),

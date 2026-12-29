@@ -21,20 +21,29 @@ class OpenAiCompatibleProvider(
         onDelta: suspend (String) -> Unit,
     ): ProviderReply {
         var omitTemperature = isReasoningModel(request.model)
+        var omitReasoningEffort = false
         var includeTools = request.tools.isNotEmpty()
         var result = streamInternal(
             request = request,
             includeTools = includeTools,
             includeTemperature = !omitTemperature,
+            includeReasoningEffort = !omitReasoningEffort,
             onDelta = onDelta,
         )
-        repeat(2) {
+        repeat(3) {
             val failure = result as? ProviderReply.Failure ?: return result
             if (!failure.message.contains("(400)")) return result
+            val dropReasoningEffort = !omitReasoningEffort &&
+                defaultReasoningEffort(request.model) != null &&
+                failure.message.contains("reasoning_effort", ignoreCase = true)
             val dropTemperature = !omitTemperature &&
+                !dropReasoningEffort &&
                 failure.message.contains("temperature", ignoreCase = true)
-            val dropTools = includeTools && !dropTemperature
-            if (!dropTemperature && !dropTools) return result
+            val dropTools = includeTools && !dropReasoningEffort && !dropTemperature
+            if (!dropReasoningEffort && !dropTemperature && !dropTools) return result
+            if (dropReasoningEffort) {
+                omitReasoningEffort = true
+            }
             if (dropTemperature) {
                 // Reasoning models / gateways may reject non-default temperature; retry without it.
                 omitTemperature = true
@@ -47,6 +56,7 @@ class OpenAiCompatibleProvider(
                 request = request,
                 includeTools = includeTools,
                 includeTemperature = !omitTemperature,
+                includeReasoningEffort = !omitReasoningEffort,
                 onDelta = onDelta,
             )
         }
@@ -57,6 +67,7 @@ class OpenAiCompatibleProvider(
         request: ChatRequest,
         includeTools: Boolean,
         includeTemperature: Boolean,
+        includeReasoningEffort: Boolean,
         onDelta: suspend (String) -> Unit,
     ): ProviderReply {
         val url = completionsUrl(baseUrl)
@@ -84,6 +95,11 @@ class OpenAiCompatibleProvider(
             .put("max_tokens", request.maxTokens)
         if (includeTemperature) {
             body.put("temperature", request.temperature)
+        }
+        if (includeReasoningEffort) {
+            defaultReasoningEffort(request.model)?.let { effort ->
+                body.put("reasoning_effort", effort)
+            }
         }
 
         if (includeTools && request.tools.isNotEmpty()) {
@@ -250,7 +266,17 @@ class OpenAiCompatibleProvider(
             val id = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
             if (id.isEmpty()) return false
             return (id.startsWith("o") && id.length > 1 && id[1].isDigit()) ||
-                id.startsWith("gpt-5")
+                id.startsWith("gpt-5") ||
+                id.startsWith("gpt-oss-")
+        }
+
+        /**
+         * GPT-OSS reasoning models spend small `max_tokens` budgets on hidden reasoning
+         * tokens unless `reasoning_effort` is lowered.
+         */
+        internal fun defaultReasoningEffort(model: String): String? {
+            val id = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)
+            return if (id.startsWith("gpt-oss-")) "low" else null
         }
 
         /**
