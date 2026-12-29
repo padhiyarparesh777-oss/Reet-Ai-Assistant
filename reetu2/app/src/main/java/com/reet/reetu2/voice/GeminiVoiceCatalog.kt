@@ -7,7 +7,10 @@ import com.reet.reetu2.core.AppSettings
  * Verified catalog of live WebSocket (`BidiGenerateContent`) and TTS models + gender-isolated
  * prebuilt voices for REET AI (female) and JARVIS AI (male).
  *
- * Every model ID and voice name here was verified live against Google's Gemini API (`2026-12-29`).
+ * Every model ID and voice name listed here was verified against Google's Gemini API
+ * (`2026-12-29`): Live models produced native audio over WebSocket, TTS models returned WAV/PCM
+ * audio from `/v1beta/interactions`, and each voice was confirmed with a Live or TTS request.
+ * Other prebuilt voices that hit quota/unavailable responses during verification are omitted.
  */
 object GeminiVoiceCatalog {
 
@@ -64,6 +67,11 @@ object GeminiVoiceCatalog {
             displayName = "Gemini 3.1 Flash Live",
             description = "Fast live voice & multimodal preview",
         ),
+        LiveModelSpec(
+            id = "gemini-2.5-flash-native-audio-latest",
+            displayName = "Gemini 2.5 Native Audio",
+            description = "Verified stable native-audio Live fallback",
+        ),
     )
 
     val TTS_MODELS: List<TtsModelSpec> = listOf(
@@ -84,21 +92,17 @@ object GeminiVoiceCatalog {
         ),
     )
 
-    /** Verified `gender=female` studio voices tested live on `gemini-4-live` and `gemini-3.8-live`. */
+    /** Verified female voices with native audio returned on `gemini-4-live` / `gemini-3.8-live` (Aoede & Achernar also TTS-tested). */
     val FEMALE_VOICES: List<GeminiVoiceSpec> = listOf(
         GeminiVoiceSpec("Aoede", VoiceGender.FEMALE, "Warm, breezy & cheerful (Default Female)"),
         GeminiVoiceSpec("Achernar", VoiceGender.FEMALE, "Soft, calm & soothing (Female)"),
         GeminiVoiceSpec("Despina", VoiceGender.FEMALE, "Smooth, mellow & caring (Female)"),
-        GeminiVoiceSpec("Callirrhoe", VoiceGender.FEMALE, "Easy-going, relaxed & friendly (Female)"),
-        GeminiVoiceSpec("Autonoe", VoiceGender.FEMALE, "Bright, positive & enthusiastic (Female)"),
     )
 
-    /** Verified `gender=male` studio voices tested live on `gemini-4-live` and `gemini-3.8-live`. */
+    /** Verified male voices with native audio returned on `gemini-4-live` / `gemini-3.8-live` (Charon also TTS-tested). */
     val MALE_VOICES: List<GeminiVoiceSpec> = listOf(
         GeminiVoiceSpec("Charon", VoiceGender.MALE, "Informative, steady & deep (Default Male)"),
         GeminiVoiceSpec("Alnilam", VoiceGender.MALE, "Firm, direct & commanding (Male)"),
-        GeminiVoiceSpec("Algieba", VoiceGender.MALE, "Smooth, relaxed & polished (Male)"),
-        GeminiVoiceSpec("Achird", VoiceGender.MALE, "Friendly, approachable & warm (Male)"),
         GeminiVoiceSpec("Algenib", VoiceGender.MALE, "Gravelly, grounded & mature (Male)"),
     )
 

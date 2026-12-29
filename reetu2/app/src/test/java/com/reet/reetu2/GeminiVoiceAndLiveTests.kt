@@ -126,6 +126,35 @@ class GeminiVoiceAndLiveTests {
     }
 
     @Test
+    fun geminiVoiceCatalogOnlyExposesVerifiedModelsAndVoices() {
+        assertEquals(
+            setOf("Aoede", "Achernar", "Despina"),
+            GeminiVoiceCatalog.FEMALE_VOICES.map { it.name }.toSet(),
+        )
+        assertEquals(
+            setOf("Charon", "Alnilam", "Algenib"),
+            GeminiVoiceCatalog.MALE_VOICES.map { it.name }.toSet(),
+        )
+        assertEquals(
+            setOf(
+                "gemini-4-live",
+                "gemini-3.8-live",
+                "gemini-3.8-live-extended-thinking",
+                "gemini-3.1-flash-live-preview",
+                "gemini-2.5-flash-native-audio-latest",
+            ),
+            GeminiVoiceCatalog.LIVE_MODELS.map { it.id }.toSet(),
+        )
+        assertEquals(
+            setOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"),
+            GeminiVoiceCatalog.TTS_MODELS.map { it.id }.toSet(),
+        )
+        assertEquals("gemini-4-live", GeminiVoiceCatalog.liveModelSpec("unknown-live-model").id)
+        assertEquals("gemini-2.5-flash-native-audio-latest", GeminiVoiceCatalog.liveModelSpec("models/gemini-2.5-flash-native-audio-latest").id)
+        assertEquals("gemini-3.8-flash-tts", GeminiVoiceCatalog.ttsModelSpec("").id)
+    }
+
+    @Test
     fun liveSetupJsonAndEventParsingFollowVerifiedGeminiLiveProtocol() {
         val sampleTools = listOf(
             ToolSpec(
@@ -166,6 +195,21 @@ class GeminiVoiceAndLiveTests {
         val wsUrl = GeminiLiveSession.buildWebSocketUrl("AIza_test_secret")
         assertTrue(wsUrl.startsWith("wss://generativelanguage.googleapis.com/ws/"))
         assertTrue(wsUrl.contains("key=AIza_test_secret"))
+
+        val audioChunk = JSONObject(GeminiLiveSession.buildAudioChunkJson("AQID")).getJSONObject("realtimeInput").getJSONObject("audio")
+        assertEquals("AQID", audioChunk.getString("data"))
+        assertEquals("audio/pcm;rate=16000", audioChunk.getString("mimeType"))
+        assertTrue(
+            JSONObject(GeminiLiveSession.buildAudioStreamEndJson())
+                .getJSONObject("realtimeInput")
+                .getBoolean("audioStreamEnd"),
+        )
+        assertEquals(
+            "hello live",
+            JSONObject(GeminiLiveSession.buildTextTurnJson("hello live"))
+                .getJSONObject("realtimeInput")
+                .getString("text"),
+        )
 
         val setupEvent = GeminiLiveSession.parseServerEvent("""{"setupComplete":{}}""")
         assertTrue(setupEvent.setupComplete)

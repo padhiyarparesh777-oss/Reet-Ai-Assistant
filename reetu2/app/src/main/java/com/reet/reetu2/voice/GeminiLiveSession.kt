@@ -485,11 +485,7 @@ class GeminiLiveSession(
 
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
                 rec?.release()
-                if (activeSessionSeq == seq) {
-                    val msg = "Unable to initialize microphone AudioRecord for Gemini Live."
-                    _state.value = _state.value.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg)
-                    onError?.invoke(msg)
-                }
+                terminateTransport(seq, "Unable to initialize microphone AudioRecord for Gemini Live.")
                 return@launch
             }
 
@@ -510,11 +506,7 @@ class GeminiLiveSession(
                 if (echoCanceler === ec) echoCanceler = null
                 runCatching { rec.release() }
                 if (audioRecord === rec) audioRecord = null
-                if (activeSessionSeq == seq) {
-                    val msg = "Unable to start microphone streaming for Gemini Live."
-                    _state.value = _state.value.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg)
-                    onError?.invoke(msg)
-                }
+                terminateTransport(seq, "Unable to start microphone streaming for Gemini Live.")
                 return@launch
             }
 
@@ -548,8 +540,10 @@ class GeminiLiveSession(
                 runCatching { rec.stop() }
                 runCatching { rec.release() }
                 if (audioRecord === rec) audioRecord = null
-                runCatching { ec?.release() }
-                if (echoCanceler === ec) echoCanceler = null
+                if (echoCanceler === ec) {
+                    echoCanceler = null
+                    runCatching { ec?.release() }
+                }
             }
         }
     }
@@ -622,8 +616,8 @@ class GeminiLiveSession(
     private fun stopCaptureAndPlayback() {
         val rec = audioRecord
         audioRecord = null
+        // stop() unblocks the pending AudioRecord.read(); the mic coroutine's finally releases it.
         runCatching { rec?.stop() }
-        runCatching { rec?.release() }
         val ec = echoCanceler
         echoCanceler = null
         runCatching { ec?.release() }
