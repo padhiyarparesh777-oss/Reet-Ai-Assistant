@@ -1,5 +1,7 @@
 package com.reet.reetu2.ai
 
+import com.reet.reetu2.agent.KeyMapEngine
+import com.reet.reetu2.agent.PilotPlanParser
 import java.util.Locale
 
 data class PhoneActionCall(
@@ -473,6 +475,62 @@ object PhoneActionProtocol {
                 val ms = sanitized["ms"]?.toLongOrNull() ?: 700L
                 sanitized["ms"] = ms.coerceIn(100L, 5000L).toString()
             }
+            "press_key" -> {
+                val key = sanitized["key"].orEmpty()
+                if (KeyMapEngine.resolve(key) == null) {
+                    return CallValidationResult.Invalid(KeyMapEngine.unsupportedMessage(key))
+                }
+            }
+            "capture_screenshot" -> {
+                sanitized["quality"]?.toDoubleOrNull()?.let { q ->
+                    if (!q.isFinite() || q < 0.1 || q > 1.0) {
+                        return CallValidationResult.Invalid("capture_screenshot 'quality' must be 0.3..0.85.")
+                    }
+                }
+            }
+            "run_ui_plan" -> {
+                val planText = sanitized["plan"].orEmpty()
+                try {
+                    PilotPlanParser.parse(planText)
+                } catch (e: PilotPlanParser.ParseError) {
+                    return CallValidationResult.Invalid("Invalid UI plan: ${e.message}")
+                }
+            }
+            "android_control" -> {
+                val action = sanitized["action"]?.lowercase(Locale.ROOT).orEmpty()
+                if (action !in SUPPORTED_ANDROID_CONTROL_ACTIONS) {
+                    return CallValidationResult.Invalid("Unsupported android_control action '$action'.")
+                }
+                sanitized["action"] = action
+                if (action == "key") {
+                    val key = sanitized["key"].orEmpty()
+                    if (KeyMapEngine.resolve(key) == null) {
+                        return CallValidationResult.Invalid(KeyMapEngine.unsupportedMessage(key))
+                    }
+                }
+                if (action == "type_text" && sanitized["text"].isNullOrBlank()) {
+                    return CallValidationResult.Invalid("android_control type_text requires non-blank 'text'.")
+                }
+                if (action == "launch_app" && (sanitized["target"] ?: sanitized["app"] ?: sanitized["name"]).isNullOrBlank()) {
+                    return CallValidationResult.Invalid("android_control launch_app requires 'target' or 'app'.")
+                }
+                if (action == "run_plan") {
+                    val planText = sanitized["plan"].orEmpty()
+                    try {
+                        PilotPlanParser.parse(planText)
+                    } catch (e: PilotPlanParser.ParseError) {
+                        return CallValidationResult.Invalid("Invalid UI plan: ${e.message}")
+                    }
+                }
+                listOf("x", "y", "from_x", "from_y", "to_x", "to_y").forEach { coordKey ->
+                    sanitized[coordKey]?.let { rawCoord ->
+                        val c = rawCoord.toFloatOrNull()
+                        if (c == null || !c.isFinite() || c < 0f || c > 10_000f) {
+                            return CallValidationResult.Invalid("Invalid coordinate '$coordKey' for android_control.")
+                        }
+                    }
+                }
+            }
         }
 
         return CallValidationResult.Valid(raw.copy(tool = tool, args = sanitized))
@@ -509,20 +567,53 @@ object PhoneActionProtocol {
         val risk = extractTopLevelStringField(text, "risk").orEmpty().trim()
 
         val args = linkedMapOf<String, String>()
-        val argsBody = extractTopLevelObjectField(text, "args")
-        if (!argsBody.isNullOrEmpty()) {
-            val strPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-            strPair.findAll(argsBody).forEach { m ->
-                args[unescapeJson(m.groupValues[1])] = unescapeJson(m.groupValues[2])
+        // Support MuseDive schema `{"tool":"android_control","action":...,"target":...,"parameters":{...}}`
+        // as well as Reet's `{"tool":"...","args":{...}}`.
+        for (objField in listOf("args", "parameters")) {
+            val body = extractTopLevelObjectField(text, objField)
+            if (!body.isNullOrEmpty()) {
+                val strPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+                strPair.findAll(body).forEach { m ->
+                    val k = unescapeJson(m.groupValues[1])
+                    if (k !in args) args[k] = unescapeJson(m.groupValues[2])
+                }
+                val primPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*(-?\d+(?:\.\d+)?|true|false)""")
+                primPair.findAll(body).forEach { m ->
+                    val k = unescapeJson(m.groupValues[1])
+                    if (k !in args) args[k] = m.groupValues[2]
+                }
             }
-            val primPair = Regex(""""((?:[^"\\]|\\.)+)"\s*:\s*(-?\d+(?:\.\d+)?|true|false)""")
-            primPair.findAll(argsBody).forEach { m ->
-                val k = unescapeJson(m.groupValues[1])
-                if (k !in args) args[k] = m.groupValues[2]
+        }
+        for (topKey in listOf("action", "target", "text", "direction", "key", "plan", "method", "ms", "app", "name")) {
+            if (topKey !in args) {
+                extractTopLevelStringField(text, topKey)?.takeIf { it.isNotBlank() }?.let {
+                    args[topKey] = it
+                }
             }
         }
         return PhoneActionCall(tool = tool, args = args, id = id, risk = risk)
     }
+
+    internal val SUPPORTED_ANDROID_CONTROL_ACTIONS: Set<String> = setOf(
+        "launch_app",
+        "get_screen",
+        "tap",
+        "double_tap",
+        "long_press",
+        "swipe",
+        "scroll",
+        "type_text",
+        "key",
+        "press_back",
+        "press_home",
+        "recents",
+        "notifications",
+        "quick_settings",
+        "screenshot",
+        "wait",
+        "get_device_state",
+        "run_plan",
+    )
 
     /**
      * Strict pure-Kotlin JSON object parser for tool call arguments.
@@ -566,6 +657,13 @@ object PhoneActionProtocol {
                 text.startsWith("false", i) -> {
                     out[key] = "false"
                     i += 5
+                }
+                text[i] == '{' && (key == "parameters" || key == "args") -> {
+                    val closeIdx = findMatchingBrace(text, i)
+                    if (closeIdx <= i) return null
+                    val nested = parseToolArgsObject(text.substring(i, closeIdx + 1)) ?: return null
+                    nested.forEach { (nk, nv) -> if (nk !in out) out[nk] = nv }
+                    i = closeIdx + 1
                 }
                 else -> {
                     val numMatch = Regex("""^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?""")

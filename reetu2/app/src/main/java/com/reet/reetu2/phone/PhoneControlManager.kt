@@ -41,9 +41,18 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.reet.reetu2.ReetApp
+import com.reet.reetu2.agent.AutomationControlBus
+import com.reet.reetu2.agent.AutomationPolicySnapshot
+import com.reet.reetu2.agent.MuseAppMatcher
+import com.reet.reetu2.agent.MuseLauncherApp
+import com.reet.reetu2.agent.MuseScreenshotResult
+import com.reet.reetu2.agent.PilotPlanExecutor
+import com.reet.reetu2.agent.PilotPlanParser
+import com.reet.reetu2.agent.PlanRunReport
 import com.reet.reetu2.ai.MemoryEngine
 import com.reet.reetu2.ai.PhoneActionCall
 import com.reet.reetu2.ai.ToolCatalog
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.data.MemoryRepository
 import com.reet.reetu2.data.NotesRepository
@@ -70,6 +79,7 @@ data class PhoneExecutionResult(
     val title: String = ToolCatalog.titleFor(tool),
     val guided: Boolean = false,
     val missingPermission: String? = null,
+    val capturedFrameDataUri: String = "",
 )
 
 private data class ToolOutcome(
@@ -77,6 +87,7 @@ private data class ToolOutcome(
     val message: String,
     val guided: Boolean = false,
     val missingPermission: String? = null,
+    val capturedFrameDataUri: String = "",
 )
 
 private class BackgroundLaunchBlockedException : RuntimeException()
@@ -109,6 +120,10 @@ object PhoneControlManager {
         "type_text",
         "press_send",
         "global_action",
+        "android_control",
+        "capture_screenshot",
+        "press_key",
+        "run_ui_plan",
         "lock_device",
         "toggle_flashlight",
         "set_volume",
@@ -191,6 +206,10 @@ object PhoneControlManager {
 
     @Volatile
     private var cachedLauncherPackages: List<Pair<String, String>> = emptyList()
+
+    @Volatile
+    var lastActionStartUptimeMs: Long = 0L
+        private set
 
     @Volatile
     private var cachedLauncherAtMs: Long = 0L
@@ -301,6 +320,36 @@ object PhoneControlManager {
                 title = ToolCatalog.titleFor(tool),
             )
         }
+        val uiToolsNeedingResume = setOf(
+            "tap_text", "tap_node", "tap_xy", "tap_region", "long_press",
+            "swipe", "scroll", "type_text", "press_send", "global_action",
+            "capture_screenshot", "press_key", "run_ui_plan",
+        )
+        val controlSubAction = if (tool == "android_control") {
+            call.args["action"].orEmpty().trim().lowercase(Locale.ROOT)
+        } else {
+            ""
+        }
+        val interactiveControl = tool in uiToolsNeedingResume ||
+            (tool == "android_control" && controlSubAction !in setOf("get_device_state", "wait"))
+        if (interactiveControl && AutomationControlBus.isPaused()) {
+            return PhoneExecutionResult(
+                tool = tool,
+                ok = false,
+                message = "Automation paused hai — Control deck se Resume karke phir bolein.",
+                title = ToolCatalog.titleFor(tool),
+                guided = true,
+            )
+        }
+        ReetAccessibilityService.setAgentCursorTheme(
+            jarvis = settings.activeAgent == AgentId.JARVIS || settings.jarvisModeEnabled,
+        )
+        lastActionStartUptimeMs = SystemClock.uptimeMillis()
+        if (interactiveControl) {
+            AutomationControlBus.markTaskStarted(
+                if (tool == "android_control" && controlSubAction.isNotBlank()) "android_control:$controlSubAction" else tool,
+            )
+        }
 
         val args = call.args
         val outcome = try {
@@ -347,11 +396,13 @@ object PhoneControlManager {
                 }
                 "tap_xy" -> {
                     val longPress = args["long_press"]?.equals("true", ignoreCase = true) == true
+                    val doubleTap = args["double"]?.equals("true", ignoreCase = true) == true
                     wrapAccessibilityTap(
                         ReetAccessibilityService.tapCoordinates(
                             x = args["x"]?.toFloatOrNull() ?: 540f,
                             y = args["y"]?.toFloatOrNull() ?: 960f,
                             longPress = longPress,
+                            doubleTap = doubleTap,
                         ),
                     )
                 }
@@ -394,10 +445,13 @@ object PhoneControlManager {
                 "type_text" -> {
                     val msg = ReetAccessibilityService.typeIntoActiveField(
                         text = args["text"].orEmpty(),
-                        submitAfter = args["submit"]?.equals("true", ignoreCase = true) == true,
+                        submitAfter = args["submit"]?.equals("true", ignoreCase = true) == true ||
+                            args["enter"]?.equals("true", ignoreCase = true) == true,
                         append = args["append"]?.equals("true", ignoreCase = true) == true,
                         targetQuery = args["target"].orEmpty(),
                         targetIndex = args["index"]?.toIntOrNull(),
+                        method = args["method"].orEmpty().ifBlank { "auto" },
+                        clear = args["clear"]?.equals("true", ignoreCase = true) == true,
                     )
                     ToolOutcome(
                         msg.startsWith("Typed text"),
@@ -421,6 +475,10 @@ object PhoneControlManager {
                         missingPermission = missingAccessibilityIfNeeded(msg),
                     )
                 }
+                "android_control" -> executeAndroidControl(context, args, settings, isFollowUpStep)
+                "capture_screenshot" -> executeCaptureScreenshot(args)
+                "press_key" -> executePressKey(args)
+                "run_ui_plan" -> executeUiPlan(context, args)
                 "lock_device" -> {
                     val msg = ReetDeviceAdminReceiver.lockScreen(context)
                     val ok = msg.startsWith("Locked") || msg.startsWith("Performed")
@@ -628,6 +686,9 @@ object PhoneControlManager {
             ToolOutcome(false, "Action '$tool' fail hua: ${error.message ?: "unknown error"}.")
         }
 
+        if (interactiveControl) {
+            AutomationControlBus.markTaskFinished(outcome.message)
+        }
         return PhoneExecutionResult(
             tool = tool,
             ok = outcome.ok,
@@ -636,6 +697,7 @@ object PhoneControlManager {
             title = ToolCatalog.titleFor(tool),
             guided = outcome.guided,
             missingPermission = outcome.missingPermission,
+            capturedFrameDataUri = outcome.capturedFrameDataUri,
         )
     }
 
@@ -644,8 +706,11 @@ object PhoneControlManager {
         else ToolOutcome(false, msg, missingPermission = missingAccessibilityIfNeeded(msg))
 
     private fun wrapAccessibilityTap(msg: String): ToolOutcome =
-        if (msg.startsWith("Touched") || msg.startsWith("Long-pressed")) ToolOutcome(true, msg)
-        else ToolOutcome(false, msg, missingPermission = missingAccessibilityIfNeeded(msg))
+        if (msg.startsWith("Touched") || msg.startsWith("Long-pressed") || msg.startsWith("Double-tapped")) {
+            ToolOutcome(true, msg)
+        } else {
+            ToolOutcome(false, msg, missingPermission = missingAccessibilityIfNeeded(msg))
+        }
 
     private fun missingAccessibilityIfNeeded(msg: String): String? =
         if (msg.startsWith("Accessibility Service is OFF")) "ACCESSIBILITY" else null
@@ -2648,6 +2713,216 @@ object PhoneControlManager {
     private fun reminderRepo(context: Context): ReminderRepository =
         (context.applicationContext as? ReetApp)?.reminderRepository ?: ReminderRepository(db(context))
 
+    private suspend fun executeCaptureScreenshot(args: Map<String, String>): ToolOutcome {
+        if (!ReetAccessibilityService.isEnabled()) {
+            return ToolOutcome(
+                ok = false,
+                message = "Screenshot capture ke liye Accessibility Service ON chahiye.",
+                missingPermission = "ACCESSIBILITY",
+            )
+        }
+        val quality = (args["quality"]?.toDoubleOrNull() ?: 0.65).coerceIn(0.3, 0.85)
+        return when (val shot = ReetAccessibilityService.captureSafeScreenshot(quality = quality, maxSide = 768)) {
+            is MuseScreenshotResult.Jpeg -> ToolOutcome(
+                ok = true,
+                message = "Captured visual screen frame (${shot.width}x${shot.height}).",
+                capturedFrameDataUri = shot.dataUri,
+            )
+            is MuseScreenshotResult.Unavailable -> {
+                val msg = when (shot.reason) {
+                    "sensitive_screen", "secure_window" -> "Screenshot blocked on sensitive/protected screen for privacy."
+                    "paused" -> "Automation paused hai — screenshot capture skipped."
+                    "rate_limited" -> "Screenshot rate limit — thodi der baad try karein."
+                    else -> "Screenshot capture failed (${shot.reason})."
+                }
+                ToolOutcome(ok = false, message = msg, guided = shot.reason == "sensitive_screen" || shot.reason == "secure_window")
+            }
+        }
+    }
+
+    private suspend fun executePressKey(args: Map<String, String>): ToolOutcome {
+        val key = args["key"].orEmpty().trim()
+        if (key.isEmpty()) return ToolOutcome(false, "Kaunsa key press karna hai, naam batao.")
+        val msg = ReetAccessibilityService.performKeyAction(key)
+        return ToolOutcome(
+            ok = msg.startsWith("Pressed key"),
+            message = msg,
+            missingPermission = missingAccessibilityIfNeeded(msg),
+        )
+    }
+
+    private suspend fun executeUiPlan(
+        context: Context,
+        args: Map<String, String>,
+    ): ToolOutcome {
+        val rawPlan = args["plan"].orEmpty()
+        if (rawPlan.isBlank()) return ToolOutcome(false, "run_ui_plan requires ADVPILOT 1 plan text.")
+        val adapter = ReetAccessibilityService.phoneAdapter()
+            ?: return ToolOutcome(
+                ok = false,
+                message = "Multi-step UI plan ke liye Accessibility Service ON chahiye.",
+                missingPermission = "ACCESSIBILITY",
+            )
+        val plan = try {
+            PilotPlanParser.parse(rawPlan)
+        } catch (e: PilotPlanParser.ParseError) {
+            return ToolOutcome(false, "Invalid UI plan: ${e.message}")
+        }
+        val executor = PilotPlanExecutor(
+            phone = adapter,
+            clock = AndroidMuseClock,
+            policy = {
+                AutomationPolicySnapshot(
+                    paused = AutomationControlBus.isPaused(),
+                    blockedPackages = setOf(context.packageName),
+                )
+            },
+        )
+        AutomationControlBus.registerPlanExecutor(executor)
+        val report = try {
+            val deadlineMs = AndroidMuseClock.nowMs() + 90_000L
+            executor.run(plan, deadlineMs)
+        } finally {
+            AutomationControlBus.registerPlanExecutor(null)
+        }
+        return if (report.outcome == PlanRunReport.Outcome.VERIFIED) {
+            ToolOutcome(true, "Verified ${plan.steps.size}-step UI plan successfully.")
+        } else {
+            val reasonMsg = report.failureText(plan.steps.size) ?: "UI plan failed (${report.reason.wire})."
+            ToolOutcome(false, reasonMsg, guided = report.reason == PlanRunReport.Reason.POLICY)
+        }
+    }
+
+    private suspend fun executeAndroidControl(
+        context: Context,
+        args: Map<String, String>,
+        settings: AppSettings,
+        isFollowUpStep: Boolean,
+    ): ToolOutcome {
+        val action = args["action"].orEmpty().trim().lowercase(Locale.ROOT)
+        return when (action) {
+            "launch_app" -> openApp(context, (args["target"] ?: args["app"] ?: args["name"]).orEmpty(), isFollowUpStep)
+            "get_screen" -> {
+                val msg = withContext(Dispatchers.IO) { ReetAccessibilityService.readCurrentScreen() }
+                wrapAccessibilityRead(msg)
+            }
+            "tap", "double_tap" -> {
+                val doubleTap = action == "double_tap" || args["double"]?.equals("true", ignoreCase = true) == true
+                val longMs = args["long_press_ms"]?.toLongOrNull()
+                val longPress = longMs != null && longMs >= 100L
+                val idx = args["index"]?.toIntOrNull()
+                val targetLabel = (args["target"] ?: args["text"] ?: args["label"]).orEmpty().trim()
+                val x = args["x"]?.toFloatOrNull()
+                val y = args["y"]?.toFloatOrNull()
+                val msg = when {
+                    idx != null && idx >= 0 -> ReetAccessibilityService.tapNodeByIndex(idx, longPress = longPress)
+                    targetLabel.isNotEmpty() -> ReetAccessibilityService.clickByText(targetLabel, longPress = longPress)
+                    x != null && y != null -> ReetAccessibilityService.tapCoordinates(
+                        x = x,
+                        y = y,
+                        longPress = longPress,
+                        doubleTap = doubleTap,
+                        longPressDurationMs = longMs ?: 650L,
+                    )
+                    else -> "android_control tap requires target label, index, or (x, y)."
+                }
+                wrapAccessibilityTap(msg)
+            }
+            "long_press" -> {
+                val longMs = args["long_press_ms"]?.toLongOrNull() ?: 650L
+                val idx = args["index"]?.toIntOrNull()
+                val targetLabel = (args["target"] ?: args["text"] ?: args["label"]).orEmpty().trim()
+                val x = args["x"]?.toFloatOrNull()
+                val y = args["y"]?.toFloatOrNull()
+                val msg = when {
+                    idx != null && idx >= 0 -> ReetAccessibilityService.tapNodeByIndex(idx, longPress = true)
+                    targetLabel.isNotEmpty() -> ReetAccessibilityService.clickByText(targetLabel, longPress = true)
+                    x != null && y != null -> ReetAccessibilityService.tapCoordinates(x, y, longPress = true, longPressDurationMs = longMs)
+                    else -> "android_control long_press requires target label, index, or (x, y)."
+                }
+                wrapAccessibilityTap(msg)
+            }
+            "swipe" -> {
+                val dir = args["direction"].orEmpty().trim()
+                val msg = if (dir.isNotBlank()) {
+                    ReetAccessibilityService.swipeDirection(dir)
+                } else {
+                    val speed = args["speed"]?.toIntOrNull()
+                    val dur = com.reet.reetu2.agent.MuseSwipeGeometry.durationMs(speed)
+                    ReetAccessibilityService.swipeGesture(
+                        x1 = (args["from_x"] ?: args["x"]).orEmpty().toFloatOrNull() ?: 540f,
+                        y1 = (args["from_y"] ?: args["y"]).orEmpty().toFloatOrNull() ?: 1400f,
+                        x2 = args["to_x"].orEmpty().toFloatOrNull() ?: 540f,
+                        y2 = args["to_y"].orEmpty().toFloatOrNull() ?: 500f,
+                        durationMs = dur,
+                    )
+                }
+                ToolOutcome(msg.startsWith("Swiped"), msg, missingPermission = missingAccessibilityIfNeeded(msg))
+            }
+            "scroll" -> {
+                val msg = ReetAccessibilityService.scrollScreen(args["direction"] ?: "down")
+                ToolOutcome(
+                    msg.startsWith("Scrolled") || msg.startsWith("Swiped"),
+                    msg,
+                    missingPermission = missingAccessibilityIfNeeded(msg),
+                )
+            }
+            "type_text" -> {
+                val msg = ReetAccessibilityService.typeIntoActiveField(
+                    text = args["text"].orEmpty(),
+                    submitAfter = args["enter"]?.equals("true", ignoreCase = true) == true ||
+                        args["submit"]?.equals("true", ignoreCase = true) == true,
+                    append = args["append"]?.equals("true", ignoreCase = true) == true,
+                    targetQuery = args["target"].orEmpty(),
+                    targetIndex = args["index"]?.toIntOrNull(),
+                    method = args["method"].orEmpty().ifBlank { "auto" },
+                    clear = args["clear"]?.equals("true", ignoreCase = true) == true,
+                )
+                ToolOutcome(msg.startsWith("Typed text"), msg, missingPermission = missingAccessibilityIfNeeded(msg))
+            }
+            "key" -> executePressKey(args)
+            "press_back" -> {
+                val msg = ReetAccessibilityService.performGlobal("back")
+                ToolOutcome(msg.startsWith("Performed"), msg, missingPermission = missingAccessibilityIfNeeded(msg))
+            }
+            "press_home" -> {
+                val msg = ReetAccessibilityService.performGlobal("home")
+                ToolOutcome(msg.startsWith("Performed"), msg, missingPermission = missingAccessibilityIfNeeded(msg))
+            }
+            "recents", "notifications", "quick_settings" -> {
+                val msg = ReetAccessibilityService.performGlobal(action)
+                ToolOutcome(msg.startsWith("Performed"), msg, missingPermission = missingAccessibilityIfNeeded(msg))
+            }
+            "screenshot" -> executeCaptureScreenshot(args)
+            "wait" -> {
+                val ms = (args["ms"]?.toLongOrNull() ?: 700L).coerceIn(100L, 5000L)
+                delay(ms)
+                ToolOutcome(true, "Waited ${ms}ms.")
+            }
+            "get_device_state" -> withContext(Dispatchers.IO) {
+                val statusOutcome = deviceStatus(context)
+                val snap = ReetAccessibilityService.readMuseSnapshot()
+                val a11yReady = ReetAccessibilityService.isEnabled()
+                val imeReady = ReetAccessibilityService.hasImeInputAccess()
+                val autoState = AutomationControlBus.state.value
+                val extra = buildString {
+                    append(statusOutcome.message)
+                    append(" Accessibility=").append(if (a11yReady) "ON" else "OFF")
+                    append(", Automation=").append(autoState.status.label)
+                    append(", IME=").append(if (imeReady) "ON" else "OFF")
+                    if (snap != null) {
+                        append(", ActiveApp=").append(snap.packageName ?: "unknown")
+                        append(", Keyboard=").append(if (snap.keyboardVisible) "OPEN" else "HIDDEN")
+                        append(", ScreenDp=").append(snap.widthDp.toInt()).append("x").append(snap.heightDp.toInt())
+                    }
+                }
+                ToolOutcome(true, extra)
+            }
+            "run_plan" -> executeUiPlan(context, args)
+            else -> ToolOutcome(false, "Unsupported android_control action '$action'.")
+        }
+    }
+
     private fun resolvePackageForName(context: Context, key: String): Pair<String, String?> {
         val now = SystemClock.elapsedRealtime()
         val resolved = if (cachedLauncherPackages.isNotEmpty() && now - cachedLauncherAtMs < LAUNCHER_CACHE_TTL_MS) {
@@ -2674,6 +2949,13 @@ object PhoneControlManager {
                 label.contains(key, ignoreCase = true) || pkg.contains(key, ignoreCase = true)
             }
         if (exact != null) return exact
+        val museMatched = MuseAppMatcher.match(
+            apps = resolved.map { (label, pkg) -> MuseLauncherApp(label, pkg) },
+            name = key,
+        )
+        if (museMatched is MuseAppMatcher.Result.Found) {
+            return museMatched.app.label to museMatched.app.packageName
+        }
         val fallbackPkg = APP_PACKAGES.entries.firstOrNull { key.contains(it.key) }?.value
         return (key to fallbackPkg)
     }

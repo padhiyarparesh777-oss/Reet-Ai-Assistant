@@ -78,7 +78,8 @@ private fun domainOf(tool: ToolSpec): SkillDomain = when (tool.name) {
     "open_app", "close_app", "play_music", "media_control", "play_youtube", "play_spotify", "open_url" ->
         SkillDomain.MEDIA
     "read_screen", "tap_text", "tap_node", "tap_xy", "tap_region", "long_press", "scroll", "swipe",
-    "type_text", "press_send", "global_action", "wait", "done",
+    "type_text", "press_send", "global_action", "android_control", "capture_screenshot", "press_key", "run_ui_plan",
+    "wait", "done",
     -> SkillDomain.SCREEN
     "find_contact", "add_contact", "dial_number", "call_number", "compose_sms", "open_whatsapp",
     "compose_email", "create_calendar_event", "read_clipboard",

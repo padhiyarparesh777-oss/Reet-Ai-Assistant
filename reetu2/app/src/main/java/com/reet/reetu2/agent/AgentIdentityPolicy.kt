@@ -59,6 +59,10 @@ object AgentConfigPolicy {
         "type_text",
         "press_send",
         "global_action",
+        "android_control",
+        "capture_screenshot",
+        "press_key",
+        "run_ui_plan",
     )
 
     private val RESEARCH_TOOLS = setOf(

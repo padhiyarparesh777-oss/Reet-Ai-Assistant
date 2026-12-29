@@ -3,6 +3,7 @@ package com.reet.reetu2.ai
 import com.reet.reetu2.agent.AgentActivityLog
 import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.agent.AgentPhase
+import com.reet.reetu2.agent.AutomationControlBus
 import com.reet.reetu2.agent.ScreenObservation
 import com.reet.reetu2.agent.StateVerificationEngine
 import com.reet.reetu2.core.ActionStep
@@ -136,7 +137,9 @@ object AgentLoopRunner {
         readScreen: suspend () -> String = { "" },
         observeScreen: suspend () -> ScreenObservation? = { null },
         awaitUiTransition: suspend (sinceSeq: Long, timeoutMs: Long) -> Boolean = { _, _ -> false },
+        awaitSettled: (suspend () -> Boolean)? = null,
         getScreenFrame: () -> String = { "" },
+        captureAccessibilityFrame: (suspend () -> String)? = null,
         isAccessibilityEnabled: () -> Boolean = { false },
         saveMemories: suspend (List<String>) -> Unit = {},
         onVisiblePreview: (String) -> Unit = {},
@@ -203,9 +206,37 @@ object AgentLoopRunner {
         )
 
         var latestObs: ScreenObservation? = null
+        var pendingOnDemandFrame = ""
 
         for (stepIndex in 0 until maxRounds) {
-            val frameDataUri = if (settings.screenVisionContextEnabled) getScreenFrame() else ""
+            if (AutomationControlBus.isPaused() && settings.phoneControlEnabled && settings.allowAiPhoneActions) {
+                if (stepIndex > 0) {
+                    latestVisibleText = "Automation paused — Control panel se Resume karein."
+                    break
+                }
+            }
+            val currentObs = if (isAccessibilityEnabled() && (stepIndex > 0 || pendingOnDemandFrame.isNotBlank() || settings.screenVisionContextEnabled)) {
+                observeScreen()
+            } else {
+                null
+            }
+            if (currentObs != null) latestObs = currentObs
+            var frameDataUri = pendingOnDemandFrame
+            pendingOnDemandFrame = ""
+            if (frameDataUri.isBlank() && settings.screenVisionContextEnabled) {
+                frameDataUri = getScreenFrame()
+                // Smart on-demand Accessibility screenshot fallback ONLY when screen has <= 2 readable UI items
+                // (e.g., WebView/canvas/media views) to avoid battery drain on normal accessible UIs.
+                if (frameDataUri.isBlank() &&
+                    captureAccessibilityFrame != null &&
+                    stepIndex > 0 &&
+                    isAccessibilityEnabled() &&
+                    (currentObs == null || currentObs.elements.size <= 2) &&
+                    currentObs?.hasPasswordField != true
+                ) {
+                    frameDataUri = captureAccessibilityFrame()
+                }
+            }
             if (stepIndex > 0 || frameDataUri.isNotBlank()) {
                 onPhaseChanged(AgentPhase.OBSERVING)
                 if (frameDataUri.isNotBlank()) {
@@ -217,12 +248,6 @@ object AgentLoopRunner {
                     )
                 }
             }
-            val currentObs = if (isAccessibilityEnabled() && (stepIndex > 0 || frameDataUri.isNotBlank())) {
-                observeScreen()
-            } else {
-                null
-            }
-            if (currentObs != null) latestObs = currentObs
             val screenSnapshot = when {
                 currentObs != null -> currentObs.toPromptSummary()
                 stepIndex > 0 && isAccessibilityEnabled() -> readScreen()
@@ -740,12 +765,17 @@ object AgentLoopRunner {
                         }
                         if (outcome.needsObservation || (outcome.ok && decision.call.tool in ToolCatalog.observationTools)) {
                             onPhaseChanged(AgentPhase.VERIFYING)
-                            val transitioned = if (preActionObs != null) {
+                            if (outcome.capturedFrameDataUri.isNotBlank()) {
+                                pendingOnDemandFrame = outcome.capturedFrameDataUri
+                            }
+                            val transitioned = if (awaitSettled != null) {
+                                awaitSettled()
+                            } else if (preActionObs != null) {
                                 awaitUiTransition(preActionObs.uiEventSeq, 950L)
                             } else {
                                 false
                             }
-                            if (!transitioned) delayFn(450L)
+                            if (!transitioned && awaitSettled == null) delayFn(450L)
                             val postObs = if (isAccessibilityEnabled()) observeScreen() else null
                             if (postObs != null) {
                                 latestObs = postObs
@@ -785,11 +815,17 @@ object AgentLoopRunner {
                 (needsObservation || chainedSettingsOrUi || retryableUiFail)
             if (!needsFollowUp) break
 
-            val explicitObserve = roundOutcomes.any { it.ok && it.tool in setOf("read_screen", "list_apps", "wait") }
+            val explicitObserve = roundOutcomes.any {
+                it.ok && it.tool in setOf("read_screen", "list_apps", "wait", "capture_screenshot")
+            }
             if (!explicitObserve) {
-                val preSeq = latestObs?.uiEventSeq ?: 0L
-                val transitioned = if (preSeq > 0L) awaitUiTransition(preSeq, 750L) else false
-                if (!transitioned) delayFn(650L)
+                if (awaitSettled != null) {
+                    awaitSettled()
+                } else {
+                    val preSeq = latestObs?.uiEventSeq ?: 0L
+                    val transitioned = if (preSeq > 0L) awaitUiTransition(preSeq, 750L) else false
+                    if (!transitioned) delayFn(650L)
+                }
             }
 
             workingTurns.add(ChatTurn(role = "assistant", text = cleanVisible.ifBlank { "Checking device..." }))

@@ -2345,6 +2345,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 awaitUiTransition = { seq, timeoutMs ->
                     ReetAccessibilityService.awaitUiTransition(seq, timeoutMs)
                 },
+                awaitSettled = {
+                    ReetAccessibilityService.awaitSettled(PhoneControlManager.lastActionStartUptimeMs)
+                },
+                captureAccessibilityFrame = {
+                    val shot = ReetAccessibilityService.captureSafeScreenshot(quality = 0.60, maxSide = 768)
+                    if (shot is com.reet.reetu2.agent.MuseScreenshotResult.Jpeg) shot.dataUri else ""
+                },
                 getScreenFrame = {
                     if (!currentSettings.screenVisionContextEnabled) {
                         ""
@@ -2606,6 +2613,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stop() {
+        com.reet.reetu2.agent.AutomationControlBus.emergencyStop("Stopped by user")
         stopGeminiLive()
         clearVoiceQueue()
         stopSpeaking()

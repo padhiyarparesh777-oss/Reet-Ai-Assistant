@@ -395,17 +395,29 @@ fun PermissionsScreen(
 
                 SectionHeader("P0 Essentials")
                 PermissionSectionCard {
+                    val liveA11yCaps = buildString {
+                        if (perms.accessibilityOn) {
+                            append("Connected: UI Tree + Gestures")
+                            if (com.reet.reetu2.phone.ReetAccessibilityService.hasImeInputAccess()) {
+                                append(" + API 33 IME")
+                            }
+                            append(" + On-Demand Screenshot + Visual Cursor. ")
+                        } else {
+                            append("REQUIRED for Reet & Jarvis to open screens, tap buttons, type text, scroll, or take screenshots. ")
+                        }
+                        append("Restricted setting (Android 13+): Agar toggle grey ho, pehle App Info → ⋮ → Allow restricted settings karein. Phir Settings → Accessibility → Downloaded apps → Reetu2.0 → ON.")
+                    }
                     PermissionRow(
                         title = "Accessibility Service",
-                        purpose = "Screen padhna, tap, scroll aur text type karne ke liye.",
-                        hint = "Restricted setting (Android 13+): Agar toggle grey ho, pehle App Info → ⋮ → Allow restricted settings karein. Phir Settings → Accessibility → Downloaded apps → Reetu2.0 → ON (aur ColorOS Recents me Lock karein).",
+                        purpose = "Screen padhna, tap, scroll, IME typing aur screenshot control ke liye.",
+                        hint = liveA11yCaps,
                         secondaryActionLabel = "Open App Info",
                         onSecondaryAction = {
                             openSafely("App Info") { PermissionHub.openAppDetailsSettings(context) }
                         },
                         granted = perms.accessibilityOn,
                         icon = Icons.Outlined.TouchApp,
-                        actionLabel = "Open",
+                        actionLabel = if (perms.accessibilityOn) "Check" else "Enable",
                         onAction = {
                             openSafely("Accessibility") { PermissionHub.openAccessibilitySettings(context) }
                         },

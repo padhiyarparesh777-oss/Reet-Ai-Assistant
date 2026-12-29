@@ -117,7 +117,9 @@ object ActionGate {
                 "Root, ADB, Shizuku, ya security bypass allowed nahi hai.",
             )
         }
-        if (tool == "type_text" && args["is_password"]?.equals("true", ignoreCase = true) == true) {
+        if ((tool == "type_text" || (tool == "android_control" && args["action"]?.equals("type_text", ignoreCase = true) == true)) &&
+            args["is_password"]?.equals("true", ignoreCase = true) == true
+        ) {
             return GateDecision.Refuse(
                 call,
                 "Password fields me automated typing security ke liye blocked hai.",
@@ -156,29 +158,58 @@ object ActionGate {
             }
         }
 
-        val sensitiveUiTarget = when (tool) {
-            "tap_text", "tap_node" -> listOfNotNull(
+        val controlAction = if (tool == "android_control") {
+            args["action"].orEmpty().trim().lowercase(Locale.ROOT)
+        } else {
+            ""
+        }
+        val sensitiveUiTarget = when {
+            tool in setOf("tap_text", "tap_node") -> listOfNotNull(
                 args["text"], args["label"], args["target"], args["description"], args["content"],
             ).joinToString(" ")
+            tool == "android_control" && controlAction in setOf("tap", "double_tap", "long_press") ->
+                listOfNotNull(args["target"], args["text"], args["label"]).joinToString(" ")
             else -> ""
         }
-        val sensitiveUiTap = tool in setOf("tap_text", "tap_node") &&
+        val sensitiveUiTap = (tool in setOf("tap_text", "tap_node") ||
+            (tool == "android_control" && controlAction in setOf("tap", "double_tap", "long_press"))) &&
             SENSITIVE_UI_TARGET_REGEX.containsMatchIn(sensitiveUiTarget)
         // Coordinate taps and long presses are blind/irreversible enough to always confirm.
         val coordinateOrLongPressTap = when {
             tool in setOf("tap_xy", "tap_region", "long_press") -> true
             tool in setOf("tap_text", "tap_node") &&
                 args["long_press"]?.equals("true", ignoreCase = true) == true -> true
+            tool == "android_control" && controlAction == "long_press" -> true
+            tool == "android_control" && controlAction in setOf("tap", "double_tap") &&
+                (args["long_press_ms"] != null ||
+                    (args["target"].isNullOrBlank() && args["label"].isNullOrBlank() &&
+                        args["index"].isNullOrBlank() && !args["x"].isNullOrBlank() && !args["y"].isNullOrBlank())) -> true
             else -> false
         }
+        val androidControlConfirmable = tool == "android_control" && when (controlAction) {
+            "type_text" -> args["enter"]?.equals("true", ignoreCase = true) == true ||
+                args["submit"]?.equals("true", ignoreCase = true) == true
+            "key" -> args["key"].orEmpty().trim().lowercase(Locale.ROOT) in setOf("enter", "return", "lock", "power")
+            "run_plan" -> planContainsConfirmableStep(args["plan"].orEmpty())
+            else -> false
+        }
+        val keyConfirmable = tool == "press_key" &&
+            args["key"].orEmpty().trim().lowercase(Locale.ROOT) in setOf("enter", "return", "lock", "power")
+        val planConfirmable = tool == "run_ui_plan" && planContainsConfirmableStep(args["plan"].orEmpty())
 
         // 2. T2 Require Confirmation: direct calls, sends, mass wipes, sensitive UI taps,
-        // coordinate taps, and long-press gestures.
+        // coordinate taps, long-press gestures, submit keys, and sensitive plans.
         val requiresConfirm = when {
             spec.riskTier == RiskTier.T2_CONFIRM -> true
             sensitiveUiTap -> true
             coordinateOrLongPressTap -> true
-            tool == "type_text" && args["submit"]?.equals("true", ignoreCase = true) == true -> true
+            androidControlConfirmable -> true
+            keyConfirmable -> true
+            planConfirmable -> true
+            tool == "type_text" && (
+                args["submit"]?.equals("true", ignoreCase = true) == true ||
+                    args["enter"]?.equals("true", ignoreCase = true) == true
+                ) -> true
             tool == "forget_fact" && args["all"]?.equals("true", ignoreCase = true) == true -> true
             tool == "delete_note" && args["all"]?.equals("true", ignoreCase = true) == true -> true
             else -> false
@@ -266,6 +297,35 @@ object ActionGate {
                 val label = target.ifBlank { "screen element" }
                 "$label long-press karun?" to "Long press: $label"
             }
+            "press_key" -> {
+                val k = args["key"].orEmpty().trim().ifBlank { "key" }
+                "'$k' key press karun?" to "Press key: $k"
+            }
+            "run_ui_plan" -> "Multi-step UI plan chalau?" to "Execute ADVPILOT 1 plan"
+            "android_control" -> {
+                val act = args["action"].orEmpty().trim().lowercase(Locale.ROOT)
+                when (act) {
+                    "type_text" -> {
+                        val preview = args["text"].orEmpty().trim().take(40)
+                        "\"$preview\" likh kar bhej doon?" to "Type & send: $preview"
+                    }
+                    "tap", "double_tap", "long_press" -> {
+                        val target = (args["target"] ?: args["label"] ?: args["text"]).orEmpty().trim()
+                        if (target.isNotBlank()) "$target par $act karun?" to "$act: $target"
+                        else "Screen par (${args["x"].orEmpty()}, ${args["y"].orEmpty()}) par $act karun?" to "$act @ (${args["x"].orEmpty()}, ${args["y"].orEmpty()})"
+                    }
+                    "key" -> "'${args["key"].orEmpty()}' key press karun?" to "Key: ${args["key"].orEmpty()}"
+                    else -> "Android action '$act' chalau?" to "android_control: $act"
+                }
+            }
             else -> "${ToolCatalog.titleFor(tool)} chalau?" to tool
         }
+
+    private fun planContainsConfirmableStep(plan: String): Boolean {
+        val lines = plan.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        return lines.any { line ->
+            line == "ENTER" ||
+                (line.startsWith("TAP ") && SENSITIVE_UI_TARGET_REGEX.containsMatchIn(line))
+        }
+    }
 }

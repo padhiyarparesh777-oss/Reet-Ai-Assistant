@@ -359,6 +359,23 @@ class ReetFloatingPetService : Service() {
                 }
                 return startOverlayOrStop(startId, fromBoot = false)
             }
+            ACTION_TOGGLE_PAUSE -> {
+                if (!foregroundStarted) {
+                    ensureForegroundNotification(ReetuOrbStateBus.state.value, fromBoot = false)
+                }
+                cancelHideForRestart()
+                val pausedNow = com.reet.reetu2.agent.AutomationControlBus.togglePause()
+                OrbCaptionBus.publishStatus(
+                    if (pausedNow) "Automation paused." else "Automation resumed.",
+                )
+                refreshNotification(ReetuOrbStateBus.state.value)
+                refreshCaptionOverlay()
+                if (!Settings.canDrawOverlays(this)) {
+                    stopForegroundAndSelf(startId)
+                    return START_NOT_STICKY
+                }
+                return startOverlayOrStop(startId, fromBoot = false)
+            }
             else -> {
                 val fromBoot = intent?.action == ACTION_BOOT_START
                 cancelHideForRestart()
@@ -687,6 +704,7 @@ class ReetFloatingPetService : Service() {
     private fun stopActiveTurn() {
         val foreground = ReetForegroundBus.isForeground.value
         val nowElapsed = SystemClock.elapsedRealtime()
+        com.reet.reetu2.agent.AutomationControlBus.emergencyStop("Stopped by user")
         backgroundVoiceArmed = false
         voiceSessionPausedByUser = true
         lastWakeActiveElapsedMs = 0L
@@ -971,12 +989,13 @@ class ReetFloatingPetService : Service() {
             Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_STOP_ACTIVE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val hideIntent = PendingIntent.getForegroundService(
+        val togglePauseIntent = PendingIntent.getForegroundService(
             this,
-            503,
-            Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_STOP),
+            508,
+            Intent(this, ReetFloatingPetService::class.java).setAction(ACTION_TOGGLE_PAUSE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val autoPaused = com.reet.reetu2.agent.AutomationControlBus.isPaused()
 
         val checkinText = checkinNotificationText?.takeIf {
             SystemClock.elapsedRealtime() < checkinNotificationUntilElapsed
@@ -1016,8 +1035,8 @@ class ReetFloatingPetService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openIntent)
             .addAction(0, "Talk", talkIntent)
+            .addAction(0, if (autoPaused) "Resume" else "Pause", togglePauseIntent)
             .addAction(0, "Stop", stopActiveIntent)
-            .addAction(0, "Hide", hideIntent)
             .build()
     }
 
@@ -3675,6 +3694,7 @@ class ReetFloatingPetService : Service() {
         const val ACTION_BOOT_START = "com.reet.reetu2.pet.BOOT_START"
         const val ACTION_STOP = "com.reet.reetu2.pet.STOP"
         const val ACTION_STOP_ACTIVE = "com.reet.reetu2.pet.STOP_ACTIVE"
+        const val ACTION_TOGGLE_PAUSE = "com.reet.reetu2.pet.TOGGLE_PAUSE"
         private const val EXTRA_OPEN_SETTINGS = "com.reet.reetu2.EXTRA_OPEN_SETTINGS"
         private const val CHANNEL_ID = "reet_floating_pet"
         private const val FALLBACK_CHANNEL_ID = "reet_floating_pet_fallback"

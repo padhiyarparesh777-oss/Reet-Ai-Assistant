@@ -233,7 +233,9 @@ object StateVerificationEngine {
                     },
                 )
             }
-            "tap_text", "tap_node", "tap_xy", "tap_region", "long_press", "scroll", "swipe", "global_action" -> {
+            "tap_text", "tap_node", "tap_xy", "tap_region", "long_press", "scroll", "swipe", "global_action",
+            "android_control", "press_key", "run_ui_plan",
+            -> {
                 VerificationResult(
                     verified = anyChange || after.hasLoadingIndicator,
                     stateChanged = anyChange,
@@ -246,6 +248,12 @@ object StateVerificationEngine {
                     },
                 )
             }
+            "capture_screenshot" -> VerificationResult(
+                verified = true,
+                stateChanged = anyChange,
+                loadingDetected = after.hasLoadingIndicator,
+                summary = "Captured safe screen frame on ${after.packageName}.",
+            )
             else -> VerificationResult(
                 verified = true,
                 stateChanged = anyChange,

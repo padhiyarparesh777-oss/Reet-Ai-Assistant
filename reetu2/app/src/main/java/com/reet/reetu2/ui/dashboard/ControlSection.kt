@@ -36,6 +36,8 @@ import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Screenshot
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Wifi
@@ -62,12 +64,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reet.reetu2.agent.AutomationControlBus
+import com.reet.reetu2.agent.AutomationStatus
 import com.reet.reetu2.ai.PhoneActionCall
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.phone.MediaSessionBridge
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.PhoneControlManager
+import com.reet.reetu2.phone.ReetAccessibilityService
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.vision.ScreenVisionBus
 import com.reet.reetu2.vision.ScreenVisionStatus
@@ -89,12 +95,14 @@ fun ControlSection(
     onToggleVision: () -> Unit,
     onOpenPermissions: () -> Unit,
     onRunPrompt: (String) -> Unit,
+    onStopAgent: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val audioMgr = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val notifMgr = remember(context) { context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
+    val autoState by AutomationControlBus.state.collectAsStateWithLifecycle()
 
     var brightnessPct by remember { mutableFloatStateOf(readSystemBrightnessPct(context)) }
     var mediaVolPct by remember { mutableFloatStateOf(readStreamPct(audioMgr, AudioManager.STREAM_MUSIC)) }
@@ -148,6 +156,102 @@ fun ControlSection(
                         color = ReetuColors.textPrimary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
+
+        item {
+            val a11yLive = perms.accessibilityOn && ReetAccessibilityService.isEnabled()
+            val badgeText = when {
+                !perms.accessibilityOn -> "A11Y OFF"
+                autoState.paused -> "PAUSED"
+                autoState.status == AutomationStatus.ACTING -> "ACTING"
+                a11yLive -> "READY"
+                else -> "CONNECTING"
+            }
+            val badgeColor = when {
+                !perms.accessibilityOn -> ReetuColors.hudAmber
+                autoState.paused -> ReetuColors.hudAmber
+                autoState.status == AutomationStatus.ACTING -> ReetuColors.hudCyan
+                a11yLive -> ReetuColors.hudGreen
+                else -> ReetuColors.hudAmber
+            }
+            HudPanelFrame(
+                title = "Android Control Engine (Shared REET / JARVIS)",
+                icon = Icons.Outlined.TouchApp,
+                badgeText = badgeText,
+                badgeColor = badgeColor,
+            ) {
+                val capSummary = buildString {
+                    append(if (a11yLive) "Accessibility ON" else "Accessibility OFF")
+                    append(" • IME: ")
+                    append(if (ReetAccessibilityService.hasImeInputAccess()) "API33 Ready" else "Basic")
+                    append(" • Cursor: ")
+                    append(if (autoState.cursorEnabled) "ON" else "OFF")
+                    if (autoState.activeTaskLabel.isNotBlank()) {
+                        append(" • Task: ").append(autoState.activeTaskLabel)
+                    }
+                }
+                Text(
+                    text = capSummary,
+                    color = ReetuColors.textSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                if (!perms.accessibilityOn) {
+                    Text(
+                        text = "Device taps, typing, scrolling, and screenshots require Accessibility Service. Enable manually in Android Accessibility Settings.",
+                        color = ReetuColors.hudAmber,
+                        fontSize = 10.sp,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (!perms.accessibilityOn) {
+                        ControlToggleTile(
+                            label = "Enable Accessibility",
+                            icon = Icons.Outlined.TouchApp,
+                            active = false,
+                            onClick = onOpenPermissions,
+                        )
+                    }
+                    ControlToggleTile(
+                        label = if (autoState.paused) "Resume Automation" else "Pause Automation",
+                        icon = if (autoState.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                        active = !autoState.paused,
+                        onClick = {
+                            val nowPaused = AutomationControlBus.togglePause()
+                            feedbackLine = if (nowPaused) "Android automation paused." else "Android automation resumed."
+                        },
+                    )
+                    ControlDangerTile(
+                        label = "Emergency Stop",
+                        icon = Icons.Outlined.StopCircle,
+                        onClick = {
+                            AutomationControlBus.emergencyStop("Emergency stop pressed")
+                            onStopAgent()
+                            feedbackLine = "Emergency stop: cancelled active tasks, plans, and overlays."
+                        },
+                    )
+                    ControlToggleTile(
+                        label = if (autoState.cursorEnabled) "Visual Cursor ON" else "Visual Cursor OFF",
+                        icon = Icons.Outlined.TouchApp,
+                        active = autoState.cursorEnabled,
+                        onClick = {
+                            val next = !autoState.cursorEnabled
+                            AutomationControlBus.setCursorEnabled(next)
+                            feedbackLine = if (next) "Agent visual cursor enabled." else "Agent visual cursor hidden."
+                        },
+                    )
+                    ControlToggleTile(
+                        label = "Read Active Screen",
+                        icon = Icons.Outlined.RemoveRedEye,
+                        active = false,
+                        onClick = { runTool("read_screen") },
                     )
                 }
             }
@@ -452,6 +556,34 @@ private fun ControlToggleTile(
                 color = if (active) ReetuColors.textPrimary else ReetuColors.textSecondary,
                 fontSize = 10.sp,
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ControlDangerTile(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = ReetuColors.danger.copy(alpha = 0.16f),
+        border = BorderStroke(0.9.dp, ReetuColors.danger),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(icon, null, tint = ReetuColors.danger, modifier = Modifier.size(14.dp))
+            Text(
+                text = label,
+                color = ReetuColors.textPrimary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
             )
         }
     }

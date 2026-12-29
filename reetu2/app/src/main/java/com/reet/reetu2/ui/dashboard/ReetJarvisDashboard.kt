@@ -358,6 +358,7 @@ fun ReetJarvisDashboard(
                             selectedTab = JarvisNavTab.VOICE
                             onRunPrompt(prompt)
                         },
+                        onStopAgent = onStopAgent,
                     )
 
                     JarvisNavTab.LOGS -> AgentActivityContent(

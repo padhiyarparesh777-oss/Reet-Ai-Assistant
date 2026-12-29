@@ -435,6 +435,10 @@ class ChatEngine(
                 if (screenContext.isNotBlank()) {
                     appendLine("Current visible screen:\n$screenContext")
                 }
+                appendLine(
+                    "Device Automation Guidance: Use `android_control` or direct Reet UI tools (`open_app`, `read_screen`, `tap_text`, `tap_node`, `type_text`, `press_key`, `scroll`, `swipe`, `capture_screenshot`, `run_ui_plan`) step-by-step. " +
+                        "Read screen before tapping unfamiliar items; prefer `android_control` (`launch_app`, `get_screen`, `tap`, `type_text`, `scroll`, `key`) and observe the result after each step. Ask before sending messages, deleting, paying, or posting.",
+                )
                 appendLine(ToolCatalog.buildPromptSection(grantedPermissions, effectiveAllowed))
             } else if (hasLiveScreenImage || screenContext.isNotBlank()) {
                 appendLine()

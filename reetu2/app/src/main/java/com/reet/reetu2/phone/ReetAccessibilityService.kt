@@ -2,8 +2,6 @@ package com.reet.reetu2.phone
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
@@ -17,15 +15,21 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.reet.reetu2.agent.AutomationControlBus
+import com.reet.reetu2.agent.KeyMapEngine
+import com.reet.reetu2.agent.MuseScreenshotResult
+import com.reet.reetu2.agent.MuseScreenSnapshot
 import com.reet.reetu2.agent.ScreenObservation
+import com.reet.reetu2.agent.SettleEngine
+import com.reet.reetu2.agent.TextTyperEngine
+import com.reet.reetu2.agent.TextTypeMethod
 import com.reet.reetu2.agent.UIElementInfo
 import com.reet.reetu2.agent.UIElementResolver
-import kotlinx.coroutines.Dispatchers
+import com.reet.reetu2.vision.SensitiveScreenDetector
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -34,13 +38,44 @@ import kotlin.math.abs
 
 class ReetAccessibilityService : AccessibilityService() {
 
+    @Volatile
+    internal var lastEventUptimeMs: Long = 0L
+        private set
+
+    internal var cursorOverlay: AgentCursorOverlay? = null
+        private set
+
+    internal var screenshotter: ReetAccessibilityScreenshotter? = null
+        private set
+
+    @Volatile
+    internal var phoneAdapter: ReetMusePhoneAdapter? = null
+        private set
+
+    private var emergencyUnsubscribe: (() -> Unit)? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        lastEventUptimeMs = android.os.SystemClock.uptimeMillis()
+        cursorOverlay?.clear()
+        cursorOverlay = AgentCursorOverlay(this).apply {
+            jarvisTheme = desiredJarvisCursorTheme
+            enabled = AutomationControlBus.state.value.cursorEnabled
+        }
+        screenshotter?.shutdown()
+        screenshotter = ReetAccessibilityScreenshotter(this)
+        phoneAdapter = ReetMusePhoneAdapter(this)
+        emergencyUnsubscribe?.invoke()
+        emergencyUnsubscribe = AutomationControlBus.registerEmergencyHook {
+            cursorOverlay?.clear()
+        }
+        AutomationControlBus.reportAccessibilityState(true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        lastEventUptimeMs = android.os.SystemClock.uptimeMillis()
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         val cls = event.className?.toString()?.trim().orEmpty()
         when (event.eventType) {
@@ -50,13 +85,25 @@ class ReetAccessibilityService : AccessibilityService() {
                     if (cls.isNotEmpty() && !cls.startsWith("android.widget.") && !cls.startsWith("android.view.")) {
                         lastObservedActivity = cls
                     }
+                    val sens = SensitiveScreenDetector.assess(
+                        packageName = pkg,
+                        activityClass = cls,
+                    )
+                    if (sens.isSensitive &&
+                        AutomationControlBus.state.value.status == com.reet.reetu2.agent.AutomationStatus.ACTING
+                    ) {
+                        cursorOverlay?.clear()
+                        AutomationControlBus.pause("Sensitive screen ($pkg) detected — automation paused.")
+                    }
                 }
                 bumpUiEvent()
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
             -> {
                 if (pkg.isNotEmpty() && pkg != packageName && lastObservedPackage.isBlank()) {
                     lastObservedPackage = pkg
@@ -66,16 +113,32 @@ class ReetAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        cursorOverlay?.clear()
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        instance = null
+        teardownServiceComponents()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        instance = null
+        teardownServiceComponents()
         super.onDestroy()
+    }
+
+    private fun teardownServiceComponents() {
+        emergencyUnsubscribe?.invoke()
+        emergencyUnsubscribe = null
+        cursorOverlay?.clear()
+        cursorOverlay = null
+        screenshotter?.shutdown()
+        screenshotter = null
+        phoneAdapter = null
+        if (instance === this) {
+            instance = null
+        }
+        AutomationControlBus.reportAccessibilityState(false)
     }
 
     companion object {
@@ -83,7 +146,62 @@ class ReetAccessibilityService : AccessibilityService() {
         private var instance: ReetAccessibilityService? = null
 
         @Volatile
+        private var desiredJarvisCursorTheme: Boolean = false
+
+        @Volatile
         private var lastIndexedCoords: List<Pair<Float, Float>> = emptyList()
+
+        fun isEnabled(): Boolean = instance != null
+
+        fun setAgentCursorTheme(jarvis: Boolean, enabled: Boolean = AutomationControlBus.state.value.cursorEnabled) {
+            desiredJarvisCursorTheme = jarvis
+            AutomationControlBus.setCursorEnabled(enabled)
+            instance?.cursorOverlay?.let {
+                it.jarvisTheme = jarvis
+                it.enabled = enabled
+            }
+        }
+
+        fun phoneAdapter(): ReetMusePhoneAdapter? = instance?.phoneAdapter
+
+        fun hasImeInputAccess(): Boolean {
+            val svc = instance ?: return false
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && svc.inputMethod != null
+        }
+
+        suspend fun awaitSettled(sinceUptimeMs: Long): Boolean {
+            val svc = instance ?: return false
+            return SettleEngine.waitForQuiet(
+                lastEventMs = { svc.lastEventUptimeMs },
+                clock = AndroidMuseClock,
+                actionMs = sinceUptimeMs,
+            )
+        }
+
+        suspend fun readMuseSnapshot(): MuseScreenSnapshot? {
+            val adapter = phoneAdapter() ?: return null
+            return adapter.snapshot()
+        }
+
+        suspend fun captureSafeScreenshot(
+            quality: Double = 0.65,
+            maxSide: Int = 768,
+        ): MuseScreenshotResult {
+            val adapter = phoneAdapter() ?: return MuseScreenshotResult.Unavailable("accessibility_off")
+            if (AutomationControlBus.isPaused()) return MuseScreenshotResult.Unavailable("paused")
+            return adapter.screenshot(maxSide = maxSide, quality = quality)
+        }
+
+        suspend fun performKeyAction(keyName: String): String {
+            val svc = instance ?: return notEnabledMessage()
+            if (AutomationControlBus.isPaused()) return "Automation paused hai."
+            val action = KeyMapEngine.resolve(keyName) ?: return KeyMapEngine.unsupportedMessage(keyName)
+            val entry = MuseTextEntryDriver(svc)
+            val focused = entry.focused()
+            val via = MuseGlobalKeyDriver.press(svc, entry, action, focused)
+                ?: return "Key '$keyName' is not available on this screen (focus a text field if needed)."
+            return "Pressed key '$keyName' (via $via)."
+        }
 
         @Volatile
         private var lastIndexedNodes: List<IndexedNode> = emptyList()
@@ -160,8 +278,6 @@ class ReetAccessibilityService : AccessibilityService() {
             return foundPass
         }
 
-        fun isEnabled(): Boolean = instance != null
-
         fun launchActivity(intent: Intent): Boolean {
             val svc = instance ?: return false
             val launchIntent = Intent(intent).apply {
@@ -231,6 +347,83 @@ class ReetAccessibilityService : AccessibilityService() {
 
         fun observeScreen(maxItems: Int = 55): ScreenObservation? {
             val svc = instance ?: return null
+            val displayHelper = DisplayMetricsHelper(svc.applicationContext)
+            val density = displayHelper.density()
+            val museSnap = runCatching { MuseScreenTreeReader(svc, displayHelper).read() }.getOrNull()
+            if (museSnap != null && museSnap.items.isNotEmpty()) {
+                val capped = museSnap.items.take(maxItems)
+                val indexed = capped.map { item ->
+                    val role = when {
+                        item.password -> "password"
+                        item.className.contains("ProgressBar", ignoreCase = true) -> "loading"
+                        item.editable -> "input"
+                        item.clickable -> "button"
+                        item.scrollable -> "list"
+                        else -> "text"
+                    }
+                    IndexedNode(
+                        roleTag = role,
+                        label = item.text.replace("\"", "'").take(120),
+                        centerX = (item.centerX * density).toFloat(),
+                        centerY = (item.centerY * density).toFloat(),
+                        resourceId = item.resourceId,
+                        className = item.className,
+                        clickable = item.clickable,
+                        editable = item.editable,
+                        scrollable = item.scrollable,
+                        checked = item.checked,
+                        enabled = item.enabled,
+                        password = item.password,
+                        width = (item.width * density).toInt(),
+                        height = (item.height * density).toInt(),
+                    )
+                }
+                lastIndexedNodes = indexed
+                lastIndexedCoords = indexed.map { it.centerX to it.centerY }
+                val pkg = museSnap.packageName.orEmpty().ifBlank { lastObservedPackage }
+                val elements = indexed.mapIndexed { idx, item ->
+                    UIElementInfo(
+                        index = idx,
+                        roleTag = item.roleTag,
+                        label = item.label,
+                        resourceId = item.resourceId,
+                        className = item.className,
+                        clickable = item.clickable,
+                        editable = item.editable,
+                        scrollable = item.scrollable,
+                        checked = item.checked,
+                        enabled = item.enabled,
+                        password = item.password,
+                        centerX = item.centerX,
+                        centerY = item.centerY,
+                        width = item.width,
+                        height = item.height,
+                    )
+                }
+                val hasLoading = indexed.any {
+                    it.className.contains("ProgressBar", ignoreCase = true) ||
+                        it.label.contains("loading", ignoreCase = true) ||
+                        it.label.contains("buffering", ignoreCase = true)
+                }
+                val errorNode = indexed.firstOrNull {
+                    !it.password && Regex(
+                        """\b(?:something went wrong|not responding|couldn't connect|no internet|try again|network error|failed to load)\b""",
+                        RegexOption.IGNORE_CASE,
+                    ).containsMatchIn(it.label)
+                }
+                return ScreenObservation(
+                    packageName = pkg,
+                    activityClass = if (pkg == lastObservedPackage) lastObservedActivity else "",
+                    timestampMs = System.currentTimeMillis(),
+                    uiEventSeq = uiEventCounter.get(),
+                    elements = elements,
+                    hasLoadingIndicator = hasLoading,
+                    hasErrorDialog = errorNode != null,
+                    errorSnippet = errorNode?.label.orEmpty(),
+                    hasPasswordField = indexed.any { it.password },
+                    hasSecureWindow = false,
+                )
+            }
             val roots = allWindowRoots(svc, includeIme = false)
             if (roots.isEmpty()) return null
             val pkg = roots.firstOrNull()?.packageName?.toString().orEmpty().ifBlank { lastObservedPackage }
@@ -337,17 +530,44 @@ class ReetAccessibilityService : AccessibilityService() {
             return tapCoordinates(w * rx, h * ry)
         }
 
-        suspend fun tapCoordinates(x: Float, y: Float, longPress: Boolean = false): String {
+        suspend fun tapCoordinates(
+            x: Float,
+            y: Float,
+            longPress: Boolean = false,
+            doubleTap: Boolean = false,
+            longPressDurationMs: Long = 650L,
+        ): String {
             val svc = instance ?: return notEnabledMessage()
             val safeX = x.coerceAtLeast(1f)
             val safeY = y.coerceAtLeast(1f)
-            val path = Path().apply { moveTo(safeX, safeY) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, if (longPress) 650L else 65L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            val ok = dispatchGestureAwaiting(svc, gesture)
+            val builder = GestureDescription.Builder()
+            val holdMs = when {
+                longPress -> longPressDurationMs.coerceIn(100L, 2_000L)
+                else -> 55L
+            }
+            builder.addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(safeX, safeY) }, 0L, holdMs))
+            var secondOffset = 0L
+            if (doubleTap && !longPress) {
+                secondOffset = holdMs + 100L
+                builder.addStroke(
+                    GestureDescription.StrokeDescription(Path().apply { moveTo(safeX, safeY) }, secondOffset, holdMs),
+                )
+            }
+            val ok = dispatchGestureAwaiting(svc, builder.build())
+            if (ok) {
+                svc.cursorOverlay?.tap(
+                    xPx = safeX,
+                    yPx = safeY,
+                    holdMs = if (doubleTap) secondOffset + holdMs else holdMs,
+                    secondTapOffsetMs = secondOffset,
+                )
+            }
             return if (ok) {
-                if (longPress) "Long-pressed screen at (${safeX.toInt()}, ${safeY.toInt()})."
-                else "Touched screen at (${safeX.toInt()}, ${safeY.toInt()})."
+                when {
+                    longPress -> "Long-pressed screen at (${safeX.toInt()}, ${safeY.toInt()})."
+                    doubleTap -> "Double-tapped screen at (${safeX.toInt()}, ${safeY.toInt()})."
+                    else -> "Touched screen at (${safeX.toInt()}, ${safeY.toInt()})."
+                }
             } else {
                 "Screen touch gesture failed."
             }
@@ -383,7 +603,14 @@ class ReetAccessibilityService : AccessibilityService() {
                 y2 = y2.coerceAtLeast(1f),
                 durationMs = durationMs.coerceIn(60L, 2000L),
             )
-            return if (ok) {
+            if (ok) {
+                svc.cursorOverlay?.swipe(
+                    fromXPx = x1.coerceAtLeast(1f),
+                    fromYPx = y1.coerceAtLeast(1f),
+                    toXPx = x2.coerceAtLeast(1f),
+                    toYPx = y2.coerceAtLeast(1f),
+                    durationMs = durationMs.coerceIn(90L, 2000L),
+                )
                 "Swiped (${x1.toInt()},${y1.toInt()}) -> (${x2.toInt()},${y2.toInt()})."
             } else {
                 "Swipe gesture failed."
@@ -416,26 +643,29 @@ class ReetAccessibilityService : AccessibilityService() {
             val targetLabel = matchNode.text?.toString()
                 ?: matchNode.contentDescription?.toString()
                 ?: query
+            val targetRect = Rect().also(matchNode::getBoundsInScreen)
 
             if (longPress) {
                 val longClicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) ?: false
-                if (longClicked) return "Touched '$targetLabel' (long-press) on screen."
-                val rect = Rect()
-                matchNode.getBoundsInScreen(rect)
-                return if (!rect.isEmpty) {
-                    tapCoordinates(rect.exactCenterX(), rect.exactCenterY(), longPress = true)
+                if (longClicked) {
+                    if (!targetRect.isEmpty) svc.cursorOverlay?.tap(targetRect.exactCenterX(), targetRect.exactCenterY(), 650L)
+                    return "Touched '$targetLabel' (long-press) on screen."
+                }
+                return if (!targetRect.isEmpty) {
+                    tapCoordinates(targetRect.exactCenterX(), targetRect.exactCenterY(), longPress = true)
                 } else {
                     "Found '$targetLabel' but it could not be long-pressed."
                 }
             }
 
             val clicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
-            if (clicked) return "Touched '$targetLabel' on screen."
+            if (clicked) {
+                if (!targetRect.isEmpty) svc.cursorOverlay?.tap(targetRect.exactCenterX(), targetRect.exactCenterY(), 55L)
+                return "Touched '$targetLabel' on screen."
+            }
 
-            val rect = Rect()
-            matchNode.getBoundsInScreen(rect)
-            if (!rect.isEmpty) {
-                return tapCoordinates(rect.exactCenterX(), rect.exactCenterY())
+            if (!targetRect.isEmpty) {
+                return tapCoordinates(targetRect.exactCenterX(), targetRect.exactCenterY())
             }
             val longClickFallback = clickable?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) ?: false
             return if (longClickFallback) {
@@ -464,9 +694,9 @@ class ReetAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Injects text into the active input field (respecting password and visible-bounds guards),
-         * falling back to `ACTION_PASTE` when `ACTION_SET_TEXT` is unsupported or `append` is true,
-         * and optionally triggers IME Enter / clicks a visible Send button.
+         * Injects text into the active input field using MuseDive's 3-tier verified strategy
+         * (`set_text` -> sensitive `paste` -> API 33 `InputMethod.CurrentInputConnection`)
+         * with read-back verification and password-field protection.
          */
         suspend fun typeIntoActiveField(
             text: String,
@@ -474,6 +704,8 @@ class ReetAccessibilityService : AccessibilityService() {
             append: Boolean = false,
             targetQuery: String = "",
             targetIndex: Int? = null,
+            method: String = "auto",
+            clear: Boolean = false,
         ): String {
             val svc = instance ?: return notEnabledMessage()
             val roots = allWindowRoots(svc, includeIme = false)
@@ -494,84 +726,50 @@ class ReetAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val freshRoots = allWindowRoots(svc, includeIme = false)
-            val focusedInput = freshRoots.firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
-            if (focusedInput?.isPassword == true) {
+            val entry = MuseTextEntryDriver(svc)
+            val adapter = svc.phoneAdapter ?: ReetMusePhoneAdapter(svc)
+            val typer = TextTyperEngine(adapter, AndroidMuseClock)
+            val focusedField = typer.focused()
+                ?: return "No active text box / keyboard target found on screen."
+
+            if (focusedField.password) {
                 return "Blocked: cannot type into password fields for security."
             }
-            val focusedRect = Rect()
-            focusedInput?.getBoundsInScreen(focusedRect)
-            val targetNode = if (
-                focusedInput != null &&
-                focusedInput.isVisibleToUser &&
-                !focusedRect.isEmpty &&
-                focusedInput.isEditable
-            ) {
-                focusedInput
-            } else {
-                freshRoots.firstNotNullOfOrNull { findEditableNode(it, depth = 0) }
-            } ?: return "No active text box / keyboard target found on screen."
 
-            if (targetNode.isPassword) {
-                return "Blocked: cannot type into password fields for security."
-            }
-            val targetRect = Rect()
-            targetNode.getBoundsInScreen(targetRect)
-            if (!targetNode.isVisibleToUser || targetRect.isEmpty) {
-                return "Active text box is not visible on screen."
-            }
+            val replaceAll = clear || !append
+            val chain = TextTypeMethod.chain(method, adapter.readiness().imeAccess)
+                ?: listOf(TextTypeMethod.SET_TEXT, TextTypeMethod.PASTE)
+            val outcome = typer.type(
+                start = focusedField,
+                text = text,
+                methods = chain,
+                clear = replaceAll,
+            )
 
-            if (!targetNode.isFocused) {
-                targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (!outcome.committed) {
+                val stageHint = outcome.stage ?: "insert"
+                return if (outcome.maskedPassword) {
+                    "Blocked: this password field already has text; manual entry required."
+                } else {
+                    "Active input box did not confirm automated text ($stageHint)."
+                }
+            }
+            if (!submitAfter) {
+                return "Typed text into active input box (verified via ${outcome.method?.wire ?: "set_text"})."
             }
 
-            var typed = false
-            val payload = if (append) {
-                val existing = targetNode.text?.toString().orEmpty()
-                if (existing.isBlank() || existing == targetNode.hintText?.toString()) text else "$existing$text"
-            } else {
-                text
+            val refreshed = entry.reread(focusedField) ?: focusedField
+            val imeVia = entry.enter(refreshed)
+            if (imeVia != null) {
+                return "Typed text into active box and submitted ($imeVia)."
             }
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, payload)
-            }
-            typed = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-
-            if (!typed) {
-                typed = pasteTextIntoNode(svc, targetNode, text)
-            }
-
-            if (!typed) return "Active input box did not accept automated text."
-            if (!submitAfter) return "Typed text into active input box."
-
-            val submitted = triggerSubmit(svc, targetNode)
+            val focusedNode = refreshed.ref as? AccessibilityNodeInfo
+            val submitted = triggerSubmit(svc, focusedNode)
             return if (submitted) {
                 "Typed text into active box and submitted."
             } else {
                 "Typed text into active box (tap Send if needed)."
             }
-        }
-
-        private suspend fun pasteTextIntoNode(
-            svc: ReetAccessibilityService,
-            targetNode: AccessibilityNodeInfo,
-            text: String,
-        ): Boolean = withContext(Dispatchers.Main) {
-            runCatching {
-                val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("reet_input", text))
-                var pasted = targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                if (!pasted) {
-                    targetNode.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
-                    delay(120L)
-                    pasted = targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    runCatching { cm.clearPrimaryClip() }
-                }
-                pasted
-            }.getOrDefault(false)
         }
 
         fun pressSendOrEnter(): String {
@@ -857,7 +1055,7 @@ class ReetAccessibilityService : AccessibilityService() {
                         win.id !in selfOverlayWindowIds &&
                         (includeIme || win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD)
                 }
-                .sortedByDescending { it.isActive }
+                .sortedByDescending { it.layer }
             for (win in candidateWindows) {
                 val root = win.root ?: continue
                 if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
