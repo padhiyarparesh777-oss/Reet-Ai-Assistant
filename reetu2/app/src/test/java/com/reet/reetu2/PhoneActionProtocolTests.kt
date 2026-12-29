@@ -117,6 +117,7 @@ class PhoneActionProtocolTests {
             "Please call Neha" to ("call_number" to mapOf("name" to "Neha")),
             "राहुल को कॉल करो" to ("call_number" to mapOf("name" to "राहुल")),
             "मम्मी को कॉल कर दो" to ("call_number" to mapOf("name" to "मम्मी")),
+            "મમ્મી ને કોલ કરો" to ("call_number" to mapOf("name" to "મમ્મી")),
             "dial 9876543210" to ("dial_number" to mapOf("phone" to "9876543210")),
             "dial Rahul" to ("dial_number" to mapOf("name" to "Rahul")),
         )
