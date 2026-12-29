@@ -483,7 +483,24 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     suspend fun groqKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.groqKey()) }
     suspend fun proxyTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.proxyToken()) }
     suspend fun voxcpmTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.voxcpmToken()) }
-    suspend fun geminiKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.geminiKey()) }
+    suspend fun geminiKeyMasked(): String = withContext(Dispatchers.IO) {
+        val raw = app.providerRepository.geminiKeysRaw()
+        com.reet.reetu2.ai.GeminiKeyPool.maskPoolSummary(raw).ifBlank { mask(app.providerRepository.geminiKey()) }
+    }
+
+    suspend fun geminiRawPool(): String = withContext(Dispatchers.IO) {
+        app.providerRepository.geminiKeysRaw()
+    }
+
+    fun updateGeminiDailyBudget(budgetPerKey: Long) {
+        val safe = budgetPerKey.coerceAtLeast(0L)
+        com.reet.reetu2.ai.GeminiKeyPool.setConfiguredBudgetPerKey(safe)
+        updateSettings { it.copy(geminiDailyTokenBudgetPerKey = safe) }
+    }
+
+    fun setAutoAgentSwitch(enabled: Boolean) {
+        updateSettings { it.copy(autoAgentSwitchEnabled = enabled) }
+    }
 
     fun savePresetKeys(groqKey: String) {
         val cleanGroq = groqKey.trim()
@@ -786,9 +803,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     firebaseProjectId = parsed.projectId.ifBlank { it.firebaseProjectId },
                     firebaseAppId = parsed.appId.ifBlank { it.firebaseAppId },
                     firebaseDbUrl = parsed.databaseUrl.ifBlank { it.firebaseDbUrl },
+                    customGoogleWebClientId = parsed.googleWebClientId.ifBlank { it.customGoogleWebClientId },
                 )
             }
-            notify("Firebase config imported and Cloud Sync enabled.")
+            val msg = if (parsed.googleWebClientId.isNotBlank()) {
+                "Firebase Cloud Sync + Google Web Client ID imported and enabled."
+            } else {
+                "Firebase config imported and Cloud Sync enabled."
+            }
+            notify(msg)
         }
         return true
     }
@@ -1018,10 +1041,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             val settings = app.settingsRepository.current()
-            val (key, proxy) = withContext(Dispatchers.IO) {
-                val resolvedKey = pendingKey.ifBlank { app.providerRepository.apiKey(config) }
+            val (key, keySlotCount, proxy) = withContext(Dispatchers.IO) {
+                val rawPool = pendingKey.ifBlank { app.providerRepository.apiKey(config) }
                 val token = app.providerRepository.proxyToken()
-                resolvedKey to ProxyConfig(settings.proxyEnabled, settings.proxyUrl, token)
+                if (config.type == ProviderType.GEMINI) {
+                    val keys = com.reet.reetu2.ai.GeminiKeyPool.parseKeys(rawPool)
+                    val active = com.reet.reetu2.ai.GeminiKeyPool.selectActiveKey(
+                        rawPool = rawPool,
+                        presetKey = BuildConfig.PRESET_GEMINI_KEY,
+                        dailyBudgetPerKey = settings.geminiDailyTokenBudgetPerKey,
+                    )
+                    Triple(active, keys.size, ProxyConfig(settings.proxyEnabled, settings.proxyUrl, token))
+                } else {
+                    Triple(rawPool.trim(), 1, ProxyConfig(settings.proxyEnabled, settings.proxyUrl, token))
+                }
             }
             val provider = ProviderFactory.create(config, key, proxy)
             val reply = if (provider == null) {
@@ -1037,7 +1070,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 ) { }
             }
             val message = when (reply) {
-                is ProviderReply.Success -> "Connected. ${config.label} answered."
+                is ProviderReply.Success -> if (config.type == ProviderType.GEMINI && keySlotCount > 1) {
+                    "Connected. ${config.label} answered ($keySlotCount keys pooled & auto-rotating)."
+                } else {
+                    "Connected. ${config.label} answered."
+                }
                 is ProviderReply.Failure -> reply.message
             }
             _state.update { current ->

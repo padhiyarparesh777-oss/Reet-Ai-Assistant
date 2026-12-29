@@ -496,6 +496,8 @@ data class AppSettings(
     val ecoTelemetryMode: Boolean = false,
     val gmailConnectedEmail: String = "",
     val customGoogleWebClientId: String = "",
+    val geminiDailyTokenBudgetPerKey: Long = 1_000_000L,
+    val autoAgentSwitchEnabled: Boolean = true,
     // Multi-agent identity & independent configurations (REET AI & JARVIS AI)
     val activeAgent: AgentId = AgentId.REET,
     val agentProfilesConfigured: Boolean = false,

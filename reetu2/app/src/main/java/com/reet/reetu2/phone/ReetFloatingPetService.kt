@@ -686,6 +686,7 @@ class ReetFloatingPetService : Service() {
         val nowElapsed = SystemClock.elapsedRealtime()
         voiceSessionPausedByUser = true
         lastWakeActiveElapsedMs = 0L
+        ReetForegroundTurnBus.clearWakeGrace()
         mainHandler.removeCallbacks(resumeListeningRunnable)
         stopHeadlessListening()
         headlessAwaitingReply = false
@@ -1237,19 +1238,23 @@ class ReetFloatingPetService : Service() {
                             vm.ttsPlaybackAllowed = true
                         }
                     }
+                    val nowBg = SystemClock.elapsedRealtime()
                     if (lastSettings.backgroundListeningEnabled && hasMicPermission()) {
                         voiceSessionPausedByUser = false
+                    }
+                    if (ReetForegroundTurnBus.isWakeGraceActive(nowBg, WAKE_GRACE_WINDOW_MS)) {
+                        lastWakeActiveElapsedMs = maxOf(lastWakeActiveElapsedMs, ReetForegroundTurnBus.lastWakeGraceElapsedMs)
                     }
                     maybeUpgradeForegroundMic()
                     lastOrbPublished = null
                     listenNotBeforeElapsed = maxOf(
                         listenNotBeforeElapsed,
-                        SystemClock.elapsedRealtime() + BACKGROUND_START_GRACE_MS,
+                        nowBg + BACKGROUND_START_GRACE_MS,
                     )
                     publishHeadlessOrbState(force = true)
                     refreshThoughtBubbleOverlay(forceTextRefresh = true)
                     scheduleEdgePeekIfEligible()
-                    maybeEvaluateBackgroundListening(SystemClock.elapsedRealtime())
+                    maybeEvaluateBackgroundListening(nowBg)
                 }
                 updateOrbAnimations()
                 refreshCaptionOverlay()
@@ -1260,11 +1265,23 @@ class ReetFloatingPetService : Service() {
             ReetForegroundBus.hudVisible.collect { refreshCaptionOverlay() }
         }
 
+        var prevFgTurnBusy = ReetForegroundTurnBus.state.value.busy
         serviceScope.launch {
-            ReetForegroundTurnBus.state.collect {
+            ReetForegroundTurnBus.state.collect { fgTurn ->
+                val wasBusy = prevFgTurnBusy
+                prevFgTurnBusy = fgTurn.busy
                 publishHeadlessOrbState()
                 refreshCaptionOverlay()
                 updateOrbAnimations()
+                if (wasBusy && !fgTurn.busy && !ReetForegroundBus.isForeground.value &&
+                    lastSettings.backgroundListeningEnabled && !voiceSessionPausedByUser && !stopping
+                ) {
+                    val nowBg = SystemClock.elapsedRealtime()
+                    lastWakeActiveElapsedMs = maxOf(lastWakeActiveElapsedMs, nowBg)
+                    ReetForegroundTurnBus.touchWakeGrace(nowBg)
+                    listenNotBeforeElapsed = nowBg + SPEECH_END_GRACE_MS
+                    maybeEvaluateBackgroundListening(nowBg)
+                }
             }
         }
 
@@ -1429,7 +1446,8 @@ class ReetFloatingPetService : Service() {
     }
 
     private fun inWakeGraceWindow(nowElapsed: Long): Boolean =
-        lastWakeActiveElapsedMs > 0L && (nowElapsed - lastWakeActiveElapsedMs) < WAKE_GRACE_WINDOW_MS
+        (lastWakeActiveElapsedMs > 0L && (nowElapsed - lastWakeActiveElapsedMs) < WAKE_GRACE_WINDOW_MS) ||
+            ReetForegroundTurnBus.isWakeGraceActive(nowElapsed, WAKE_GRACE_WINDOW_MS)
 
     private fun ensureHeadlessSpeech(): SpeechInput = headlessSpeech ?: SpeechInput(this).apply {
         silentActivation = true
@@ -3015,59 +3033,6 @@ class ReetFloatingPetService : Service() {
         }
     }
 
-    private fun playTapChimeIfEnabled() {
-        if (!lastSettings.soundEffectsEnabled || stopping) return
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-        serviceScope.launch(Dispatchers.Default) {
-            runCatching {
-                val sampleRate = 22_050
-                val durationSamples = (sampleRate * 0.085f).toInt()
-                val buffer = ShortArray(durationSamples)
-                val freq1 = 880.0
-                val freq2 = 1318.5
-                for (i in 0 until durationSamples) {
-                    val progress = i.toFloat() / durationSamples
-                    val freq = if (progress < 0.45f) freq1 else freq2
-                    val env = sin(PI * progress).toFloat()
-                    val sample = sin(2.0 * PI * freq * i / sampleRate) * env * 0.14
-                    buffer[i] = (sample * Short.MAX_VALUE)
-                        .toInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                        .toShort()
-                }
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                val format = AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-                val minBuf = AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(buffer.size * 2)
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(minBuf)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-                try {
-                    track.write(buffer, 0, buffer.size)
-                    track.play()
-                    delay(110L)
-                } finally {
-                    runCatching { track.stop() }
-                    runCatching { track.release() }
-                }
-            }
-        }
-    }
-
     private fun handleCharacterDoubleTap() {
         performTapVibration()
 
@@ -3338,7 +3303,6 @@ class ReetFloatingPetService : Service() {
                                     val wasHiddenByDoubleTap = bubbleHiddenByDoubleTap
                                     setEdgePeeking(peeking = false, animate = true)
                                     performTapVibration()
-                                    playTapChimeIfEnabled()
                                     stickerView?.setPoseOverride(ReetPose.WINK_WAVE, durationMs = 1_400L)
                                     if (!wasHiddenByDoubleTap) {
                                         preSingleTapVoicePaused = voiceSessionPausedByUser
@@ -3352,7 +3316,6 @@ class ReetFloatingPetService : Service() {
                                 } else {
                                     preSingleTapVoicePaused = voiceSessionPausedByUser
                                     performTapVibration()
-                                    playTapChimeIfEnabled()
                                     val reactPose = if ((nowElapsed / 100L) % 2L == 0L) {
                                         ReetPose.HAPPY_JUMP
                                     } else {
@@ -3678,7 +3641,7 @@ class ReetFloatingPetService : Service() {
         private const val BACKGROUND_START_GRACE_MS = 60L
         private const val EDGE_PEEK_IDLE_MS = 2_600L
         private const val DOUBLE_TAP_WINDOW_MS = 260L
-        private const val WAKE_GRACE_WINDOW_MS = 20_000L
+        private const val WAKE_GRACE_WINDOW_MS = 60_000L
 
         fun start(context: Context): Boolean {
             if (!Settings.canDrawOverlays(context)) return false

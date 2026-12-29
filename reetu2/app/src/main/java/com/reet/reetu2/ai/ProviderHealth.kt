@@ -17,7 +17,11 @@ class ProviderCooldownTracker(
     private val states = ConcurrentHashMap<String, FailureState>()
 
     fun keyFor(candidate: ProviderChain.Candidate): String =
-        "${candidate.config.id}|${candidate.model.id}|${candidate.config.baseUrl}"
+        if (candidate.config.type == com.reet.reetu2.core.ProviderType.GEMINI && candidate.apiKey.isNotBlank()) {
+            "${candidate.config.id}|${GeminiKeyPool.keyFingerprint(candidate.apiKey)}|${candidate.model.id}|${candidate.config.baseUrl}"
+        } else {
+            "${candidate.config.id}|${candidate.model.id}|${candidate.config.baseUrl}"
+        }
 
     fun recordFailure(key: String, errorMessage: String) {
         val cooldown = ProviderChain.cooldownMsFor(errorMessage) ?: return

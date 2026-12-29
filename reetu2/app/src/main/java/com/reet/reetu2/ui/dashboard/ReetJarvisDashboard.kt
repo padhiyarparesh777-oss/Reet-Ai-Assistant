@@ -62,10 +62,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.agent.AgentConfigPolicy
+import com.reet.reetu2.ai.GeminiKeyPool
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.DashboardOrientation
+import com.reet.reetu2.core.UsageSummary
 import com.reet.reetu2.email.GmailRepository
 import com.reet.reetu2.notifications.NotificationFeedBus
 import com.reet.reetu2.phone.PermissionHub
@@ -101,6 +103,9 @@ fun ReetJarvisDashboard(
     actingStepTick: Int,
     modelLabel: String,
     conversationCount: Int,
+    usageSummary: UsageSummary = UsageSummary(),
+    geminiPoolSummary: GeminiKeyPool.PoolSummary = GeminiKeyPool.PoolSummary(),
+    onToggleAutoAgent: (Boolean) -> Unit = {},
     visionStatus: ScreenVisionStatus,
     visionSharingActive: Boolean,
     perms: PermissionSnapshot,
@@ -187,10 +192,15 @@ fun ReetJarvisDashboard(
                 orbState = orbState,
                 activeAgent = activeAgent,
                 activeAgentMode = activeAgentMode,
+                autoAgentEnabled = settings.autoAgentSwitchEnabled,
+                usageSummary = usageSummary,
+                geminiPoolSummary = geminiPoolSummary,
                 orientation = settings.dashboardOrientation,
                 conversationCount = conversationCount,
                 onSwitchAgent = onSwitchAgent,
+                onToggleAutoAgent = { onToggleAutoAgent(!settings.autoAgentSwitchEnabled) },
                 onSelectAgentMode = onSelectAgentMode,
+                onOpenProviders = onOpenProviders,
                 onCycleOrientation = {
                     val next = when (settings.dashboardOrientation) {
                         DashboardOrientation.AUTO -> DashboardOrientation.LANDSCAPE
@@ -382,10 +392,15 @@ private fun JarvisTopStatusBar(
     orbState: OrbState,
     activeAgent: AgentId,
     activeAgentMode: AgentMode,
+    autoAgentEnabled: Boolean,
+    usageSummary: UsageSummary,
+    geminiPoolSummary: GeminiKeyPool.PoolSummary,
     orientation: DashboardOrientation,
     conversationCount: Int,
     onSwitchAgent: (AgentId) -> Unit,
+    onToggleAutoAgent: () -> Unit,
     onSelectAgentMode: (AgentMode) -> Unit,
+    onOpenProviders: () -> Unit,
     onCycleOrientation: () -> Unit,
     onOpenChat: () -> Unit,
     onShowRecent: () -> Unit,
@@ -460,46 +475,60 @@ private fun JarvisTopStatusBar(
 
                 if (wide) {
                     Spacer(Modifier.weight(1f))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        AgentIdentitySegmentedPill(
-                            activeAgent = activeAgent,
-                            compact = false,
-                            onSwitchAgent = onSwitchAgent,
-                        )
-                        AgentModeSelectorChip(
-                            mode = activeAgentMode,
-                            onSelectMode = onSelectAgentMode,
-                        )
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "SYSTEM STATUS",
-                                color = ReetuColors.textMuted,
-                                fontSize = 8.sp,
-                                letterSpacing = 1.4.sp,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AgentIdentitySegmentedPill(
+                                activeAgent = activeAgent,
+                                compact = false,
+                                onSwitchAgent = onSwitchAgent,
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(statusCol),
-                                )
+                            AutoAgentSwitchChip(
+                                enabled = autoAgentEnabled,
+                                onToggle = onToggleAutoAgent,
+                            )
+                            AgentModeSelectorChip(
+                                mode = activeAgentMode,
+                                onSelectMode = onSelectAgentMode,
+                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = statusText,
-                                    color = statusCol,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    letterSpacing = 1.sp,
+                                    text = "SYSTEM STATUS",
+                                    color = ReetuColors.textMuted,
+                                    fontSize = 8.sp,
+                                    letterSpacing = 1.4.sp,
                                 )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(statusCol),
+                                    )
+                                    Text(
+                                        text = statusText,
+                                        color = statusCol,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 1.sp,
+                                    )
+                                }
                             }
                         }
+                        AgentTokenUsageBar(
+                            usageSummary = usageSummary,
+                            poolSummary = geminiPoolSummary,
+                            onClick = onOpenProviders,
+                        )
                     }
                     Spacer(Modifier.weight(1f))
                 } else {
@@ -608,12 +637,16 @@ private fun JarvisTopStatusBar(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     AgentIdentitySegmentedPill(
                         activeAgent = activeAgent,
                         compact = true,
                         onSwitchAgent = onSwitchAgent,
+                    )
+                    AutoAgentSwitchChip(
+                        enabled = autoAgentEnabled,
+                        onToggle = onToggleAutoAgent,
                     )
                     AgentModeSelectorChip(
                         mode = activeAgentMode,
@@ -636,9 +669,124 @@ private fun JarvisTopStatusBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                AgentTokenUsageBar(
+                    usageSummary = usageSummary,
+                    poolSummary = geminiPoolSummary,
+                    onClick = onOpenProviders,
+                )
             }
         }
     }
+}
+
+@Composable
+private fun AutoAgentSwitchChip(
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(999.dp),
+        color = if (enabled) ReetuColors.hudCyan.copy(alpha = 0.16f) else ReetuColors.hudRowBg,
+        border = BorderStroke(
+            0.8.dp,
+            if (enabled) ReetuColors.hudCyan.copy(alpha = 0.85f) else ReetuColors.hairline,
+        ),
+    ) {
+        Text(
+            text = if (enabled) "AUTO ON" else "AUTO OFF",
+            color = if (enabled) ReetuColors.hudCyan else ReetuColors.textMuted,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun AgentTokenUsageBar(
+    usageSummary: UsageSummary,
+    poolSummary: GeminiKeyPool.PoolSummary,
+    onClick: () -> Unit,
+) {
+    val usedToday = maxOf(
+        poolSummary.totalTokensToday,
+        usageSummary.tokensInToday + usageSummary.tokensOutToday,
+    )
+    val hasBudget = poolSummary.hasBudgetLimit && poolSummary.totalDailyBudget > 0L
+    val remaining = if (hasBudget) (poolSummary.totalDailyBudget - usedToday).coerceAtLeast(0L) else 0L
+    val remPct = if (hasBudget) ((remaining * 100.0) / poolSummary.totalDailyBudget).toInt().coerceIn(0, 100) else 100
+    val barColor = if (hasBudget && remPct <= 20) ReetuColors.hudAmber else ReetuColors.hudCyan
+    val keyTag = if (poolSummary.keyCount > 1) {
+        "KEY #${poolSummary.activeSlot.coerceAtLeast(1)}/${poolSummary.keyCount}"
+    } else if (poolSummary.keyCount == 1) {
+        "KEY #1"
+    } else {
+        "NO KEY"
+    }
+    val quotaText = if (hasBudget) {
+        "TOKENS ${formatHudTokens(usedToday)}/${formatHudTokens(poolSummary.totalDailyBudget)} · ${formatHudTokens(remaining)} LEFT ($remPct%) · $keyTag"
+    } else {
+        "TOKENS ${formatHudTokens(usedToday)} USED · UNLIMITED · $keyTag"
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(6.dp),
+        color = ReetuColors.hudRowBg.copy(alpha = 0.78f),
+        border = BorderStroke(0.6.dp, ReetuColors.hudBorder.copy(alpha = 0.65f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = quotaText,
+                    color = ReetuColors.textSecondary,
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "REQS ${usageSummary.requestsToday}",
+                    color = ReetuColors.textMuted,
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            if (hasBudget) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ReetuColors.hairline.copy(alpha = 0.45f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth((remPct / 100f).coerceIn(0.03f, 1f))
+                            .height(2.5.dp)
+                            .background(barColor),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatHudTokens(tokens: Long): String = when {
+    tokens >= 1_000_000L -> String.format(Locale.US, "%.2fM", tokens / 1_000_000.0)
+    tokens >= 1_000L -> String.format(Locale.US, "%.1fK", tokens / 1_000.0)
+    else -> tokens.toString()
 }
 
 @Composable

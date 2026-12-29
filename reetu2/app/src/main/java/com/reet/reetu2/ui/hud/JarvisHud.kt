@@ -612,7 +612,7 @@ private fun JarvisHeader(
                 OrbState.ANALYZING_SCREEN -> "Reading screen" to JarvisSky
                 OrbState.ACTING -> "Controlling phone" to JarvisGold
                 OrbState.SPEAKING -> "Speaking" to JarvisGold
-                OrbState.SUCCESS -> "Verified" to Color(0xFF34D399)
+                OrbState.SUCCESS -> "Verified" to JarvisSkySoft
                 OrbState.ERROR -> "Issue" to Color(0xFFF87171)
             }
             JarvisChip(label = statusLabel, dotColor = statusDot, onClick = onOpenActivityLog)
@@ -647,7 +647,7 @@ private fun JarvisHeader(
             JarvisChip(
                 label = if (autoReady) "Automation ON" else "Setup Access",
                 icon = Icons.Outlined.TouchApp,
-                dotColor = if (autoReady) Color(0xFF34D399) else Color(0xFFFBBF24),
+                dotColor = if (autoReady) JarvisSkySoft else Color(0xFFFBBF24),
                 onClick = onOpenPermissions,
             )
 

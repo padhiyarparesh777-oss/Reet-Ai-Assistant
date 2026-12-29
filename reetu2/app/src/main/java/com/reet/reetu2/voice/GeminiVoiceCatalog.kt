@@ -200,7 +200,11 @@ object GeminiVoiceCatalog {
     fun ttsModelOptions(): List<Pair<String, String>> =
         TTS_MODELS.map { it.id to "${it.displayName} · ${it.description}" }
 
-    fun buildLiveSystemInstruction(agentId: AgentId, settings: AppSettings): String {
+    fun buildLiveSystemInstruction(
+        agentId: AgentId,
+        settings: AppSettings,
+        liveDeviceSummary: String = "",
+    ): String {
         val base = if (agentId == AgentId.JARVIS) {
             "You are JARVIS AI, a calm, analytical, concise tactical AI assistant running live on Android. " +
                 "Speak naturally in a composed, direct male assistant tone with zero fluff. " +
@@ -225,8 +229,9 @@ object GeminiVoiceCatalog {
                 "\nPreferred speech language: Gujarati / Hindi / Hinglish (gu-IN). Match the user's spoken language naturally."
             else -> ""
         }
+        val telemetryBlock = if (liveDeviceSummary.isNotBlank()) "\n\n$liveDeviceSummary" else ""
         val extra = settings.customInstructions.trim()
         val tail = if (extra.isNotBlank()) "\n\nCustom user instructions:\n$extra" else ""
-        return "$base\n$languageRule$preferredRule$tail"
+        return "$base\n$languageRule$preferredRule$telemetryBlock$tail"
     }
 }

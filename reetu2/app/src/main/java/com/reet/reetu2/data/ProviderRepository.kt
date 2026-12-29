@@ -140,9 +140,21 @@ class ProviderRepository(
 
     fun groqKey(): String = secrets.get(SecretsStore.KEY_GROQ)
 
-    fun geminiKey(): String {
+    fun geminiKeysRaw(): String {
         ensureDefaults()
         return secrets.get(SecretsStore.KEY_GEMINI).ifBlank { BuildConfig.PRESET_GEMINI_KEY }
+    }
+
+    fun geminiKeys(): List<String> =
+        com.reet.reetu2.ai.GeminiKeyPool.parseKeys(geminiKeysRaw())
+
+    fun geminiKey(dailyBudgetPerKey: Long = com.reet.reetu2.ai.GeminiKeyPool.configuredBudgetPerKey): String {
+        ensureDefaults()
+        return com.reet.reetu2.ai.GeminiKeyPool.selectActiveKey(
+            rawPool = secrets.get(SecretsStore.KEY_GEMINI),
+            presetKey = BuildConfig.PRESET_GEMINI_KEY,
+            dailyBudgetPerKey = dailyBudgetPerKey,
+        )
     }
 
     fun proxyToken(): String = secrets.get(SecretsStore.KEY_PROXY)

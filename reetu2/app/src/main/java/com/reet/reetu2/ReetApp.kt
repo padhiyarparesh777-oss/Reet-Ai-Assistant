@@ -69,6 +69,7 @@ class ReetApp : Application() {
         super.onCreate()
         database = ReetDatabase(this)
         secretsStore = SecretsStore(this)
+        com.reet.reetu2.ai.GeminiKeyPool.attach(this)
         settingsRepository = SettingsRepository(this)
         providerRepository = ProviderRepository(database, secretsStore)
         chatRepository = ChatRepository(database)

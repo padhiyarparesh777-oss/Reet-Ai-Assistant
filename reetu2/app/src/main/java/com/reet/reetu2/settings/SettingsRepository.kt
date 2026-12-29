@@ -403,6 +403,9 @@ class SettingsRepository(context: Context) {
         ecoTelemetryMode = this[Keys.ECO_TELEMETRY_MODE] ?: false,
         gmailConnectedEmail = this[Keys.GMAIL_CONNECTED_EMAIL].orEmpty(),
         customGoogleWebClientId = this[Keys.CUSTOM_GOOGLE_WEB_CLIENT_ID].orEmpty(),
+        geminiDailyTokenBudgetPerKey = (this[Keys.GEMINI_DAILY_TOKEN_BUDGET]
+            ?: com.reet.reetu2.ai.GeminiKeyPool.DEFAULT_DAILY_BUDGET_PER_KEY).coerceAtLeast(0L),
+        autoAgentSwitchEnabled = this[Keys.AUTO_AGENT_SWITCH] ?: true,
         activeAgent = if (this[Keys.ACTIVE_AGENT] == null && (this[Keys.JARVIS_MODE_ENABLED] == true)) {
             AgentId.JARVIS
         } else {
@@ -538,6 +541,9 @@ class SettingsRepository(context: Context) {
         this[Keys.ECO_TELEMETRY_MODE] = settings.ecoTelemetryMode
         this[Keys.GMAIL_CONNECTED_EMAIL] = settings.gmailConnectedEmail
         this[Keys.CUSTOM_GOOGLE_WEB_CLIENT_ID] = settings.customGoogleWebClientId
+        this[Keys.GEMINI_DAILY_TOKEN_BUDGET] = settings.geminiDailyTokenBudgetPerKey.coerceAtLeast(0L)
+        this[Keys.AUTO_AGENT_SWITCH] = settings.autoAgentSwitchEnabled
+        com.reet.reetu2.ai.GeminiKeyPool.setConfiguredBudgetPerKey(settings.geminiDailyTokenBudgetPerKey)
         this[Keys.ACTIVE_AGENT] = settings.activeAgent.name
         this[Keys.AGENT_PROFILES_CONFIGURED] = settings.agentProfilesConfigured
         this[Keys.REET_PROFILE_JSON] = AgentConfigPolicy.encodeProfileJson(settings.reetProfile)
@@ -667,6 +673,8 @@ class SettingsRepository(context: Context) {
         val ECO_TELEMETRY_MODE = booleanPreferencesKey("eco_telemetry_mode")
         val GMAIL_CONNECTED_EMAIL = stringPreferencesKey("gmail_connected_email")
         val CUSTOM_GOOGLE_WEB_CLIENT_ID = stringPreferencesKey("custom_google_web_client_id")
+        val GEMINI_DAILY_TOKEN_BUDGET = longPreferencesKey("gemini_daily_token_budget")
+        val AUTO_AGENT_SWITCH = booleanPreferencesKey("auto_agent_switch_enabled")
         val ACTIVE_AGENT = stringPreferencesKey("active_agent")
         val AGENT_PROFILES_CONFIGURED = booleanPreferencesKey("agent_profiles_configured")
         val REET_PROFILE_JSON = stringPreferencesKey("reet_profile_json")

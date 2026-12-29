@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +50,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
@@ -115,6 +120,26 @@ fun AccountScreen(
     var gmailEmailDraft by remember { mutableStateOf(settings.gmailConnectedEmail) }
     var gmailAppPasswordDraft by remember { mutableStateOf("") }
     var gmailAppPasswordBusy by remember { mutableStateOf(false) }
+    var firebaseJsonDraft by remember { mutableStateOf("") }
+    var showFirebaseManual by remember { mutableStateOf(false) }
+
+    val googleServicesPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val rawJson = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }.orEmpty()
+            if (rawJson.isBlank()) {
+                viewModel.notify("Selected file could not be read.")
+            } else {
+                viewModel.importFirebaseConfigJson(rawJson)
+            }
+        }
+    }
 
     LaunchedEffect(settings.customGoogleWebClientId) {
         if (webClientIdDraft != settings.customGoogleWebClientId) {
@@ -203,6 +228,108 @@ fun AccountScreen(
                             else -> StatusTone.NEUTRAL
                         },
                     )
+                }
+            }
+        }
+
+        SectionHeader("Firebase & Google Cloud 1-Tap Import")
+        SettingsGroup {
+            Column(
+                modifier = Modifier.padding(ReetuSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val fbReady = settings.firebaseProjectId.isNotBlank()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (fbReady) "Firebase: ${settings.firebaseProjectId}" else "Firebase not configured",
+                        style = type.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = ReetuColors.textPrimary,
+                    )
+                    StatusPill(
+                        text = if (fbReady && settings.cloudSyncEnabled) "Sync ON" else if (fbReady) "Configured" else "Optional",
+                        tone = if (fbReady) StatusTone.SUCCESS else StatusTone.NEUTRAL,
+                        showDot = fbReady,
+                    )
+                }
+                Text(
+                    text = "Import google-services.json from Firebase Console (Project Settings -> Your Android App). " +
+                        "This auto-fills Firebase Cloud Sync AND your Google OAuth Web Client ID in one tap.",
+                    style = type.bodySmall,
+                    color = ReetuColors.textSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { googleServicesPicker.launch(arrayOf("application/json", "*/*")) },
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ReetuColors.accent,
+                            contentColor = ReetuColors.accentInk,
+                        ),
+                    ) {
+                        Text("Import google-services.json", style = type.label, color = ReetuColors.accentInk)
+                    }
+                    OutlinedButton(
+                        onClick = { showFirebaseManual = !showFirebaseManual },
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        border = BorderStroke(1.dp, ReetuColors.hairline),
+                    ) {
+                        Text(if (showFirebaseManual) "Hide JSON" else "Paste JSON", style = type.label, color = ReetuColors.textPrimary)
+                    }
+                }
+                if (showFirebaseManual) {
+                    OutlinedTextField(
+                        value = firebaseJsonDraft,
+                        onValueChange = { firebaseJsonDraft = it },
+                        label = { Text("Paste google-services.json or Firebase web config") },
+                        minLines = 3,
+                        maxLines = 6,
+                        textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = reetuTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            if (viewModel.importFirebaseConfigJson(firebaseJsonDraft)) {
+                                firebaseJsonDraft = ""
+                                showFirebaseManual = false
+                            }
+                        },
+                        enabled = firebaseJsonDraft.isNotBlank(),
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ReetuColors.accent,
+                            contentColor = ReetuColors.accentInk,
+                        ),
+                    ) {
+                        Text("Apply Config", style = type.label, color = ReetuColors.accentInk)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { openCloudUrl("https://console.firebase.google.com/") },
+                        shape = RoundedCornerShape(ReetuRadius.sm),
+                        border = BorderStroke(1.dp, ReetuColors.hairline),
+                    ) {
+                        Text("Firebase Console", style = type.label, color = ReetuColors.textPrimary)
+                    }
+                    if (signingSha1.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("APK SHA-1", signingSha1))
+                                viewModel.notify("SHA-1 copied: $signingSha1")
+                            },
+                            shape = RoundedCornerShape(ReetuRadius.sm),
+                            border = BorderStroke(1.dp, ReetuColors.hairline),
+                        ) {
+                            Text("Copy SHA-1", style = type.label, color = ReetuColors.textPrimary)
+                        }
+                    }
                 }
             }
         }

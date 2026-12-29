@@ -645,14 +645,7 @@ private fun SettingsRoot(
                         onCheckedChange = { enabled -> onUpdate { it.copy(vibrateOnTap = enabled) } },
                         icon = Icons.Outlined.Vibration,
                     )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Sound Effects",
-                        subtitle = "Soft tap chime when interacting with Reet",
-                        checked = settings.soundEffectsEnabled,
-                        onCheckedChange = { enabled -> onUpdate { it.copy(soundEffectsEnabled = enabled) } },
-                        icon = Icons.Outlined.VolumeUp,
-                    )
+
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
                         title = "Proactive check-ins",

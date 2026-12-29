@@ -50,9 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.agent.AgentConfigPolicy
+import com.reet.reetu2.ai.GeminiKeyPool
 import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AppSettings
@@ -91,6 +94,20 @@ fun ProvidersScreen(
     // Keystore decryption runs on Dispatchers.IO, never during composition on Main.
     val groqMasked by produceState<String?>(initialValue = null, state.loaded, state.secretsVersion) {
         value = viewModel.groqKeyMasked()
+    }
+    val geminiRawPool by produceState<String>(initialValue = "", state.loaded, state.secretsVersion) {
+        value = viewModel.geminiRawPool()
+    }
+    val poolRev by GeminiKeyPool.revision.collectAsStateWithLifecycle()
+    val poolSummary = remember(geminiRawPool, settings.geminiDailyTokenBudgetPerKey, state.usage, poolRev) {
+        GeminiKeyPool.summarizePool(
+            rawPool = geminiRawPool,
+            dailyBudgetPerKey = settings.geminiDailyTokenBudgetPerKey,
+            fallbackUsedTokensToday = state.usage.tokensInToday + state.usage.tokensOutToday,
+        )
+    }
+    var budgetDraft by remember(settings.geminiDailyTokenBudgetPerKey) {
+        mutableStateOf(settings.geminiDailyTokenBudgetPerKey.toString())
     }
 
     Box(
@@ -160,6 +177,110 @@ fun ProvidersScreen(
                     color = ReetuColors.textMuted,
                     modifier = Modifier.padding(horizontal = ReetuSpacing.xxs),
                 )
+
+                SectionHeader("Gemini Pro Multi-Key Pool & Daily Budget")
+                SettingsGroup {
+                    Column(
+                        modifier = Modifier.padding(ReetuSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val todayTotal = poolSummary.totalTokensToday
+                        val budgetText = if (poolSummary.hasBudgetLimit) {
+                            "${formatTokensCompactUi(todayTotal)} used / ${formatTokensCompactUi(poolSummary.totalDailyBudget)} (${poolSummary.remainingPercent}% left)"
+                        } else {
+                            "${formatTokensCompactUi(todayTotal)} used today · Unlimited limit"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (poolSummary.keyCount > 0) {
+                                    "${poolSummary.keyCount} Gemini key(s) · Active #${poolSummary.activeSlot.coerceAtLeast(1)}"
+                                } else {
+                                    "No Gemini keys added yet"
+                                },
+                                style = type.body,
+                                color = ReetuColors.textPrimary,
+                            )
+                            StatusPill(
+                                text = budgetText,
+                                tone = if (poolSummary.remainingPercent <= 20 && poolSummary.hasBudgetLimit) {
+                                    StatusTone.WARNING
+                                } else {
+                                    StatusTone.SUCCESS
+                                },
+                            )
+                        }
+                        Text(
+                            text = "Add 2–3 Gemini Pro API keys (one per line inside Google Gemini below). On HTTP 429, quota limit, or daily token cap, Reet rotates automatically to the next key.",
+                            style = type.meta,
+                            color = ReetuColors.textSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(
+                                500_000L to "500K",
+                                1_000_000L to "1M",
+                                2_000_000L to "2M",
+                                0L to "No Cap",
+                            ).forEach { (cap, label) ->
+                                val selected = settings.geminiDailyTokenBudgetPerKey == cap
+                                Surface(
+                                    onClick = { viewModel.updateGeminiDailyBudget(cap) },
+                                    shape = RoundedCornerShape(ReetuRadius.sm),
+                                    color = if (selected) ReetuColors.accentSoft else ReetuColors.surface2,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) ReetuColors.accent else ReetuColors.hairline,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = type.label,
+                                        color = if (selected) ReetuColors.accent else ReetuColors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = budgetDraft,
+                                onValueChange = { raw -> budgetDraft = raw.filter { it.isDigit() }.take(10) },
+                                label = { Text("Daily token limit per key") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = {
+                                    val parsed = budgetDraft.toLongOrNull() ?: 1_000_000L
+                                    viewModel.updateGeminiDailyBudget(parsed)
+                                    viewModel.notify("Daily limit set to ${if (parsed == 0L) "Unlimited" else "$parsed tokens/key"}.")
+                                },
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ReetuColors.accent,
+                                    contentColor = ReetuColors.accentInk,
+                                ),
+                            ) {
+                                Text("Apply", style = type.label, color = ReetuColors.accentInk)
+                            }
+                        }
+                    }
+                }
 
                 SectionHeader("Providers")
                 state.providers.forEach { provider ->
@@ -368,6 +489,8 @@ fun ProviderEditorDialog(
     var model by rememberSaveable(provider.config.id) { mutableStateOf(provider.config.model) }
     // Pending API key input is a secret: keep it in plain remember, not saved instance state.
     var apiKey by remember(provider.config.id) { mutableStateOf("") }
+    var revealGeminiKeys by remember(provider.config.id) { mutableStateOf(false) }
+    val isGeminiMultiKey = provider.config.type == ProviderType.GEMINI
     val hostedFreeLlmApi = remember { HostedFreeLlmApi.current() }
 
     AlertDialog(
@@ -442,6 +565,8 @@ fun ProviderEditorDialog(
                     label = {
                         Text(
                             when {
+                                isGeminiMultiKey && provider.hasKey -> "Replace Gemini key pool (1 key per line)"
+                                isGeminiMultiKey -> "Gemini API keys (1 per line for auto-rotation)"
                                 provider.hasKey -> "Replace API key (optional)"
                                 !provider.config.type.requiresKey -> "API key (optional)"
                                 else -> "API key"
@@ -451,6 +576,7 @@ fun ProviderEditorDialog(
                     placeholder = {
                         Text(
                             when {
+                                isGeminiMultiKey -> "AIzaSyAccount1...\nAIzaSyAccount2...\nAIzaSyAccount3..."
                                 provider.hasKey -> "Key saved in Keystore"
                                 provider.config.type == ProviderType.FREE -> "Not required"
                                 provider.config.type == ProviderType.FREELLMAPI -> "Paste unified key from FreeLLMAPI dashboard"
@@ -458,14 +584,44 @@ fun ProviderEditorDialog(
                             },
                         )
                     },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = !isGeminiMultiKey,
+                    minLines = if (isGeminiMultiKey) 2 else 1,
+                    maxLines = if (isGeminiMultiKey) 5 else 1,
+                    visualTransformation = if (!isGeminiMultiKey || !revealGeminiKeys) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isGeminiMultiKey) KeyboardType.Text else KeyboardType.Password,
+                    ),
                     textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
                     shape = RoundedCornerShape(ReetuRadius.sm),
                     colors = reetuTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (isGeminiMultiKey) {
+                    val draftCount = GeminiKeyPool.parseKeys(apiKey).size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (draftCount > 0) {
+                                "$draftCount key(s) entered · Auto-rotates on 429 / daily cap"
+                            } else {
+                                "Paste 2–3 Gemini Pro keys (one per line) to auto-switch on limit."
+                            },
+                            style = type.meta,
+                            color = ReetuColors.textSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { revealGeminiKeys = !revealGeminiKeys }) {
+                            Text(if (revealGeminiKeys) "Hide" else "Show", color = ReetuColors.accent)
+                        }
+                    }
+                }
                 if (provider.config.type == ProviderType.FREELLMAPI) {
                     Text(
                         text = if (hostedFreeLlmApi != null) {
@@ -559,4 +715,10 @@ fun ProviderEditorDialog(
             }
         },
     )
+}
+
+private fun formatTokensCompactUi(tokens: Long): String = when {
+    tokens >= 1_000_000L -> String.format(java.util.Locale.US, "%.2fM", tokens / 1_000_000.0)
+    tokens >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", tokens / 1_000.0)
+    else -> tokens.toString()
 }

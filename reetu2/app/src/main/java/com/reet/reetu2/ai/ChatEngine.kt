@@ -50,6 +50,7 @@ class ChatEngine(
         phonePermissionsSummary: String = "",
         screenContext: String = "",
         screenFrameDataUri: String = "",
+        liveDeviceSummary: String = "",
         grantedPermissions: Set<ToolPermission>? = ToolCatalog.permissionsFromSummary(phonePermissionsSummary),
         isVoiceTurn: Boolean = false,
         onDelta: suspend (String) -> Unit,
@@ -115,6 +116,7 @@ class ChatEngine(
             query = lastUserText,
             phonePermissionsSummary = phonePermissionsSummary,
             screenContext = screenContext,
+            liveDeviceSummary = liveDeviceSummary,
             hasLiveScreenImage = screenFrameDataUri.isNotBlank() && visionDecision.visionSupported,
             visionCapabilityNotice = if (!visionDecision.visionSupported && hasAnyVisualInput) {
                 visionDecision.capabilityNotice
@@ -285,6 +287,7 @@ class ChatEngine(
             query: String = "",
             phonePermissionsSummary: String = "",
             screenContext: String = "",
+            liveDeviceSummary: String = "",
             hasLiveScreenImage: Boolean = false,
             visionCapabilityNotice: String = "",
             grantedPermissions: Set<ToolPermission>? = ToolCatalog.permissionsFromSummary(phonePermissionsSummary),
@@ -415,6 +418,9 @@ class ChatEngine(
                 appendLine("Phone Control Tool Bridge:")
                 if (phonePermissionsSummary.isNotBlank()) {
                     appendLine("Live device permissions: $phonePermissionsSummary")
+                }
+                if (liveDeviceSummary.isNotBlank()) {
+                    appendLine(liveDeviceSummary)
                 }
                 if (hasLiveScreenImage) {
                     appendLine("Live Screen Vision is ACTIVE: the latest Android screen frame image is attached to the user's turn. Combine the visual frame with the accessibility hierarchy below.")

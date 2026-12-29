@@ -212,7 +212,7 @@ class SpeechInput(private val context: Context) {
         speech.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (boundSeq != sessionSeq || !sessionActive) return
-                restoreSuppressedEarconStreams()
+                // Keep earcon stream suppressed through EARCON_MUTE_MAX_MS so late start chimes stay silent.
                 onTranscribing?.invoke(false)
                 onListeningChanged?.invoke(true)
             }
@@ -232,6 +232,9 @@ class SpeechInput(private val context: Context) {
 
             override fun onEndOfSpeech() {
                 if (boundSeq != sessionSeq || !sessionActive || resultDelivered) return
+                if (silentActivation) {
+                    suppressEarconBriefly()
+                }
                 emitRms(0f)
                 if (speechDetectedInSession) {
                     onTranscribing?.invoke(true)
@@ -241,7 +244,6 @@ class SpeechInput(private val context: Context) {
 
             override fun onError(error: Int) {
                 if (boundSeq != sessionSeq) return
-                restoreSuppressedEarconStreams()
                 recognizerBusyInService = false
                 if (!sessionActive || resultDelivered) return
                 val canFallback = !usingOnDevice &&
@@ -270,7 +272,6 @@ class SpeechInput(private val context: Context) {
 
             override fun onResults(results: Bundle?) {
                 if (boundSeq != sessionSeq) return
-                restoreSuppressedEarconStreams()
                 recognizerBusyInService = false
                 if (!sessionActive || resultDelivered) return
                 resultDelivered = true
@@ -311,6 +312,9 @@ class SpeechInput(private val context: Context) {
 
     /** Stops the active utterance cleanly and releases recognizer resources. */
     fun stop() {
+        if (silentActivation && (sessionActive || recognizerBusyInService)) {
+            suppressEarconBriefly()
+        }
         cancelPendingSessionOnly()
         cleanupRecognizer()
     }
@@ -322,7 +326,6 @@ class SpeechInput(private val context: Context) {
         sessionActive = false
         resultDelivered = false
         speechDetectedInSession = false
-        restoreSuppressedEarconStreams()
         emitRms(0f)
         onTranscribing?.invoke(false)
         onListeningChanged?.invoke(false)
@@ -332,17 +335,27 @@ class SpeechInput(private val context: Context) {
         usingOnDevice = false
         cancelPendingSessionOnly()
         cleanupRecognizer()
+        restoreSuppressedEarconStreams()
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    private fun suppressStartEarconBriefly() {
-        restoreSuppressedEarconStreams()
+    private fun suppressStartEarconBriefly() = suppressEarconBriefly()
+
+    private fun suppressEarconBriefly() {
         val am = runCatching { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull() ?: return
+        if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        mainHandler.removeCallbacks(unmuteRunnable)
         runCatching {
-            // Mute only STREAM_SYSTEM briefly to suppress Google's start chime without disrupting STREAM_MUSIC / HAL routing.
-            if (!am.isStreamMute(AudioManager.STREAM_SYSTEM)) {
-                am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
-                mutedStreams.add(AudioManager.STREAM_SYSTEM)
+            // Mute only STREAM_SYSTEM & STREAM_NOTIFICATION briefly so both start and stop recognizer chimes stay 100% silent
+            // without touching STREAM_MUSIC, STREAM_RING, or HAL audio routing.
+            val targetStreams = intArrayOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
+            for (stream in targetStreams) {
+                if (stream !in mutedStreams && !am.isStreamMute(stream)) {
+                    am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+                    mutedStreams.add(stream)
+                }
+            }
+            if (mutedStreams.isNotEmpty()) {
                 mainHandler.postDelayed(unmuteRunnable, EARCON_MUTE_MAX_MS)
             }
         }
@@ -406,7 +419,7 @@ class SpeechInput(private val context: Context) {
     }
 
     companion object {
-        private const val EARCON_MUTE_MAX_MS = 260L
+        private const val EARCON_MUTE_MAX_MS = 580L
         private const val RESTART_AFTER_CLEAN_DELAY_MS = 70L
         private const val RESTART_AFTER_ACTIVE_DELAY_MS = 160L
         const val UNAVAILABLE_MESSAGE =

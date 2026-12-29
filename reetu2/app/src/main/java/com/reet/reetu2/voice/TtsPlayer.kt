@@ -201,12 +201,23 @@ class TtsPlayer(context: Context) {
         return speak(clean, eff, voxcpmToken, geminiApiKey)
     }
 
-    private fun resolveGeminiKey(supplied: String): String {
-        val clean = supplied.trim()
-        if (clean.isNotEmpty()) return clean
-        val stored = runCatching { SecretsStore(appContext).get(SecretsStore.KEY_GEMINI) }.getOrDefault("").trim()
-        return stored.ifBlank { BuildConfig.PRESET_GEMINI_KEY.trim() }
+    private fun resolveGeminiKeys(supplied: String, dailyBudgetPerKey: Long): List<String> {
+        com.reet.reetu2.ai.GeminiKeyPool.attach(appContext)
+        val rawStored = runCatching { SecretsStore(appContext).get(SecretsStore.KEY_GEMINI) }.getOrDefault("").trim()
+        val combinedPool = listOf(supplied.trim(), rawStored)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+        return com.reet.reetu2.ai.GeminiKeyPool.orderedKeySlots(
+            rawPool = combinedPool,
+            presetKey = BuildConfig.PRESET_GEMINI_KEY.trim(),
+            dailyBudgetPerKey = dailyBudgetPerKey,
+        ).map { it.key }
     }
+
+    private fun resolveGeminiKey(supplied: String): String =
+        resolveGeminiKeys(supplied, com.reet.reetu2.ai.GeminiKeyPool.configuredBudgetPerKey)
+            .firstOrNull()
+            .orEmpty()
 
     private fun buildQueuedSpeech(
         clean: String,
@@ -340,27 +351,54 @@ class TtsPlayer(context: Context) {
                     )
                 } else {
                     val safeGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(item.agentId, item.geminiVoice.name)
-                    val stats = GeminiTtsClient.synthesise(
-                        apiKey = item.geminiApiKey,
-                        text = item.text,
-                        agentId = item.agentId,
-                        voiceName = safeGeminiVoice.name,
-                        modelId = item.geminiTtsModel,
-                        languageHint = item.languageHint,
-                        shouldStop = { released || synthesisToken != expectedToken },
-                        onRegisterCancelable = { conn ->
-                            if (synthesisToken == expectedToken) activeConnection = conn
-                        },
-                        onPcmChunk = ::handlePcmChunk,
+                    val candidateKeys = resolveGeminiKeys(
+                        item.geminiApiKey,
+                        com.reet.reetu2.ai.GeminiKeyPool.configuredBudgetPerKey,
                     )
+                    if (candidateKeys.isEmpty()) {
+                        throw IllegalStateException("Gemini API key missing for voice synthesis.")
+                    }
+                    var stats: GeminiTtsClient.SynthesisStats? = null
+                    var lastErr: Throwable? = null
+                    for ((idx, candidateKey) in candidateKeys.withIndex()) {
+                        if (released || synthesisToken != expectedToken) break
+                        try {
+                            stats = GeminiTtsClient.synthesise(
+                                apiKey = candidateKey,
+                                text = item.text,
+                                agentId = item.agentId,
+                                voiceName = safeGeminiVoice.name,
+                                modelId = item.geminiTtsModel,
+                                languageHint = item.languageHint,
+                                shouldStop = { released || synthesisToken != expectedToken },
+                                onRegisterCancelable = { conn ->
+                                    if (synthesisToken == expectedToken) activeConnection = conn
+                                },
+                                onPcmChunk = ::handlePcmChunk,
+                            )
+                            break
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            lastErr = t
+                            val errMsg = t.message.orEmpty()
+                            if (com.reet.reetu2.ai.GeminiKeyPool.isQuotaFailure(errMsg)) {
+                                com.reet.reetu2.ai.GeminiKeyPool.markQuotaExhausted(candidateKey, errMsg)
+                            }
+                            if (itemStartedPlaying || idx == candidateKeys.lastIndex) {
+                                throw t
+                            }
+                        }
+                    }
+                    val resolvedStats = stats ?: throw (lastErr ?: IllegalStateException("Gemini TTS failed"))
                     lastMetrics = VoiceMetrics(
                         voiceId = safeGeminiVoice.name,
                         isFemale = safeGeminiVoice.gender == GeminiVoiceCatalog.VoiceGender.FEMALE,
-                        sampleRate = stats.sampleRate,
-                        firstAudioMs = stats.firstAudioMs,
-                        totalMs = stats.totalMs,
-                        audioDurationMs = stats.audioDurationMs,
-                        transport = "gemini-${stats.modelId}",
+                        sampleRate = resolvedStats.sampleRate,
+                        firstAudioMs = resolvedStats.firstAudioMs,
+                        totalMs = resolvedStats.totalMs,
+                        audioDurationMs = resolvedStats.audioDurationMs,
+                        transport = "gemini-${resolvedStats.modelId}",
                     )
                 }
             }

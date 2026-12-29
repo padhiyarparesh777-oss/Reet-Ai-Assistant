@@ -149,6 +149,9 @@ class GeminiLiveSession(
     @Volatile
     private var activeModelId: String = GeminiVoiceCatalog.DEFAULT_LIVE_MODEL_ID
 
+    @Volatile
+    private var lastApiKey: String = ""
+
     private val userTranscriptBuf = StringBuilder()
     private val assistantTranscriptBuf = StringBuilder()
 
@@ -167,6 +170,7 @@ class GeminiLiveSession(
         agentId: AgentId,
         settings: AppSettings,
         tools: List<ToolSpec> = emptyList(),
+        liveDeviceSummary: String = "",
         wsUrlOverride: String? = null,
     ) {
         val cleanKey = apiKey.trim()
@@ -185,9 +189,10 @@ class GeminiLiveSession(
             return
         }
 
+        lastApiKey = cleanKey
         val modelSpec = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
         val enforcedVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agentId, settings.geminiVoiceName)
-        val instruction = GeminiVoiceCatalog.buildLiveSystemInstruction(agentId, settings)
+        val instruction = GeminiVoiceCatalog.buildLiveSystemInstruction(agentId, settings, liveDeviceSummary)
         val wsUrl = wsUrlOverride ?: buildWebSocketUrl(cleanKey)
         val setupPayload = buildSetupJson(
             modelId = modelSpec.id,
@@ -308,6 +313,11 @@ class GeminiLiveSession(
             if (!isCurrentSeq(seq)) return
             // Invalidate the session seq first so the mic loop exits and stale playback skips.
             activeSessionSeq.incrementAndGet()
+            if (errorMessage != null && lastApiKey.isNotBlank() &&
+                com.reet.reetu2.ai.GeminiKeyPool.isQuotaFailure(errorMessage)
+            ) {
+                com.reet.reetu2.ai.GeminiKeyPool.markQuotaExhausted(lastApiKey, errorMessage)
+            }
             val ws = webSocket
             webSocket = null
             if (errorMessage == null) runCatching { ws?.close(1000, "Closed") }

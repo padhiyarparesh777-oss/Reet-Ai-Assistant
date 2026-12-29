@@ -4,35 +4,41 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Monochrome galaxy-core mark for Android 13+ themed icons. -->
+    <!-- Monochrome 3D Neural Orbit mark matching in-app core for Android 13+ themed icons -->
     <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="3.2"
-        android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M80.5,69.5 A31,31 0 1,1 27.5,38.5" />
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,20 A34,34 0 0,1 85.4,41 M85.4,67 A34,34 0 0,1 54,88 M22.6,41 A34,34 0 0,1 54,20" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="32">
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="2.4"
+            android:strokeLineCap="round"
+            android:pathData="M24,54 A30,13.5 0 1,0 84,54 A30,13.5 0 1,0 24,54 Z" />
+    </group>
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-34">
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="2.4"
+            android:strokeLineCap="round"
+            android:pathData="M24,54 A30,13.5 0 1,0 84,54 A30,13.5 0 1,0 24,54 Z" />
+    </group>
     <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.4"
-        android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M29.2,43.3 A31,31 0 0,0 79.4,72.8" />
-    <path
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.6"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000"
-        android:pathData="M54,34 A20,20 0 0,1 71.3,64" />
-    <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.6"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000"
-        android:pathData="M36.7,64 A20,20 0 0,1 37.2,43.6" />
+        android:strokeWidth="1.5"
+        android:pathData="M54,43.5 A10.5,10.5 0 1,0 54,64.5 A10.5,10.5 0 1,0 54,43.5 Z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M54,41 A13,13 0 1,0 54,67 A13,13 0 1,0 54,41 Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M77,31 A2.4,2.4 0 1,0 77,35.8 A2.4,2.4 0 1,0 77,31 Z" />
+        android:pathData="M54,48 A6,6 0 1,0 54,60 A6,6 0 1,0 54,48 Z" />
 </vector>

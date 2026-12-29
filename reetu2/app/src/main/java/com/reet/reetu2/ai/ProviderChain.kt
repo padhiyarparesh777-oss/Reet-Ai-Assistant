@@ -119,6 +119,7 @@ object ProviderChain {
         apiKeyFor: (ProviderConfig) -> String,
         presetGroqKey: String = "",
         presetGeminiKey: String = "",
+        dailyBudgetPerKey: Long = settings.geminiDailyTokenBudgetPerKey,
     ): List<Candidate> {
         val enabled = configs.filter { it.enabled }
         val activePair = ModelCatalog.splitKey(ModelCatalog.migrateModelKeyIfRetired(settings.activeModelKey))
@@ -187,6 +188,27 @@ object ProviderChain {
             val key = resolveKey(cfg)
             if (!isDirectlyUsable(cfg, key)) return@flatMap emptyList()
             val model = resolveSpec(cfg) ?: return@flatMap emptyList()
+            if (cfg.type == ProviderType.GEMINI) {
+                val slots = GeminiKeyPool.orderedKeySlots(
+                    rawPool = apiKeyFor(cfg),
+                    presetKey = presetGeminiKey,
+                    dailyBudgetPerKey = dailyBudgetPerKey,
+                )
+                return@flatMap slots.map { slot ->
+                    val slotLabel = if (slots.size > 1) {
+                        "${model.label} (Key #${slot.slotNumber}) · ${cfg.label}"
+                    } else {
+                        "${model.label} · ${cfg.label}"
+                    }
+                    Candidate(
+                        config = cfg,
+                        model = model,
+                        apiKey = slot.key,
+                        useProxy = false,
+                        label = slotLabel,
+                    )
+                }
+            }
             val isFreeLlmApiAuto = cfg.type == ProviderType.FREELLMAPI &&
                 ModelCatalog.isAutoModelId(model.id)
             if (!isFreeLlmApiAuto) {
@@ -359,6 +381,9 @@ object ProviderChain {
             when (val finalReply = reply) {
                 is ProviderReply.Success -> {
                     cooldownTracker.recordSuccess(healthKey)
+                    if (candidate.config.type == ProviderType.GEMINI && candidate.apiKey.isNotBlank()) {
+                        GeminiKeyPool.recordUsage(candidate.apiKey, finalReply.usage.total)
+                    }
                     return ExecutionResult(
                         ok = true,
                         text = finalReply.text,
@@ -387,6 +412,12 @@ object ProviderChain {
                         isHostedColdStartFailure(finalReply)
                     ) {
                         skippedHostedAutoProviders.add(candidate.config.id)
+                    }
+                    if (candidate.config.type == ProviderType.GEMINI &&
+                        candidate.apiKey.isNotBlank() &&
+                        GeminiKeyPool.isQuotaFailure(finalReply.message)
+                    ) {
+                        GeminiKeyPool.markQuotaExhausted(candidate.apiKey, finalReply.message)
                     }
                     cooldownTracker.recordFailure(healthKey, finalReply.message)
                     lastError = finalReply.message

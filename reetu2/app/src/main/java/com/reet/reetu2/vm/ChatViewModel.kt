@@ -47,11 +47,14 @@ import com.reet.reetu2.agent.AgentActionCoordinator
 import com.reet.reetu2.agent.AgentActivityLog
 import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.agent.AgentPhase
+import com.reet.reetu2.agent.AutoAgentRouter
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AgentProfileConfig
 import com.reet.reetu2.core.HudDashboardMode
+import com.reet.reetu2.core.UsageSummary
 import com.reet.reetu2.core.VoiceEngineMode
+import com.reet.reetu2.telemetry.TelemetryAiContextBuilder
 import com.reet.reetu2.phone.ForegroundTurnState
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
@@ -133,6 +136,7 @@ data class ChatUiState(
     val voiceMuted: Boolean = false,
     val analyzingScreen: Boolean = false,
     val recentOutcomeSuccess: Boolean? = null,
+    val usageSummary: UsageSummary = UsageSummary(),
 ) {
     val isEmptyChat: Boolean get() = messages.isEmpty()
     val activeModel: ModelSpec? get() = ModelCatalog.resolveActive(models, activeModelKey)
@@ -252,14 +256,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val agent = AgentConfigPolicy.activeAgent(current)
             val profile = AgentConfigPolicy.profileFor(current, agent)
             val perms = withContext(Dispatchers.IO) { PermissionHub.snapshot(app) }
+            val (allowedTools, liveDeviceSummary) = withContext(Dispatchers.IO) {
+                AgentConfigPolicy.filterAllowedTools(profile, toToolPermissions(perms)) to
+                    TelemetryAiContextBuilder.collectLiveSummary(app)
+            }
             if (!isActive) return@launch
-            val allowedTools = AgentConfigPolicy.filterAllowedTools(profile, toToolPermissions(perms))
             VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
             liveSession().start(
                 apiKey = geminiKey,
                 agentId = agent,
                 settings = current,
                 tools = allowedTools,
+                liveDeviceSummary = liveDeviceSummary,
             )
         }
         liveStartJob = job
@@ -424,6 +432,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (appended.isNotEmpty() && _state.value.activeConversationId == convId) {
                 _state.update { it.copy(messages = it.messages + appended, lastProviderLabel = modelId) }
             }
+            refreshUsageSummary()
+        }
+    }
+
+    private fun refreshUsageSummary() {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) { runCatching { app.usageRepository.summary() }.getOrNull() }
+            if (summary != null) {
+                _state.update { it.copy(usageSummary = summary) }
+            }
+        }
+    }
+
+    fun setAutoAgentSwitch(enabled: Boolean) {
+        viewModelScope.launch {
+            app.settingsRepository.update { it.copy(autoAgentSwitchEnabled = enabled) }
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            publishCaptionStatus(if (enabled) "Auto Agent switching ON." else "Auto Agent switching OFF.")
         }
     }
 
@@ -480,6 +506,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshConversations()
             refreshModels()
+            refreshUsageSummary()
             surfaceMissedRemindersIfAny()
         }
         viewModelScope.launch {
@@ -664,6 +691,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshConversations()
             refreshModels()
+            refreshUsageSummary()
             surfaceMissedRemindersIfAny()
         }
     }
@@ -1484,6 +1512,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 switchAgentFromWakeWord(wokenAgent)
             }
             settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            val activePending = _state.value.pendingConfirmation
+            val hasUnexpiredPending = activePending != null && !ActionGate.isExpired(activePending) && attachments.isEmpty()
+            if (wokenAgent == null && !hasUnexpiredPending && text.isNotBlank()) {
+                val routedAgent = AutoAgentRouter.decideAgent(
+                    userText = text,
+                    currentAgent = AgentConfigPolicy.activeAgent(settings),
+                    explicitWakeAgent = null,
+                    autoSwitchEnabled = settings.autoAgentSwitchEnabled,
+                )
+                if (routedAgent != AgentConfigPolicy.activeAgent(settings)) {
+                    switchAgentFromWakeWord(routedAgent)
+                    settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+                }
+            }
             val conversationId = ensureActiveConversation(text, settings)
 
             val userMessage = Message(
@@ -1935,16 +1977,91 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
         val step = AgentLoopRunner.toActionStep(call, result, durationMs)
         flashOutcome(result.ok)
+        val (displayMsg, spokenMsg) = decorateVoiceActionOutcome(
+            conversationId = conversationId,
+            call = call,
+            result = result,
+            speakOverride = speakOverride,
+        )
         appendAssistantOutcomeMessage(
             conversationId = conversationId,
-            content = result.message,
+            content = displayMsg,
             modelLabel = phoneModelLabel(currentSettings),
             isError = !result.ok,
             steps = listOf(step),
-            speakTextIfEnabled = result.message,
+            speakTextIfEnabled = spokenMsg,
             currentSettings = currentSettings,
             speakOverride = speakOverride,
         )
+    }
+
+    private fun decorateVoiceActionOutcome(
+        conversationId: Long,
+        call: PhoneActionCall,
+        result: PhoneExecutionResult,
+        speakOverride: Boolean,
+    ): Pair<String, String> {
+        if (!speakOverride || !result.ok) return result.message to result.message
+        val tool = call.tool.lowercase(java.util.Locale.ROOT)
+        val nowMs = System.currentTimeMillis()
+        when {
+            tool == "type_text" && !call.args["submit"].equals("true", ignoreCase = true) -> {
+                val preview = call.args["text"].orEmpty().trim().take(36)
+                val prompt = if (preview.isNotBlank()) {
+                    "\"$preview\" type kar diya — send kar doon boss?"
+                } else {
+                    "Message type kar diya — send kar doon boss?"
+                }
+                _state.update {
+                    it.copy(
+                        pendingConfirmation = PendingConfirmation(
+                            call = PhoneActionCall("press_send"),
+                            promptHinglish = prompt,
+                            detail = "Tap Send via Accessibility",
+                            createdAtMs = nowMs,
+                            expiresAtMs = nowMs + ActionGate.DEFAULT_VOICE_TIMEOUT_MS,
+                            conversationId = conversationId,
+                            speakAfter = true,
+                        ),
+                    )
+                }
+                ReetForegroundTurnBus.touchWakeGrace(SystemClock.elapsedRealtime())
+                return prompt to prompt
+            }
+            (tool == "open_whatsapp" || tool == "compose_sms") && call.args["message"]?.isNotBlank() == true -> {
+                val prompt = "Message ready kar diya — send kar doon boss?"
+                _state.update {
+                    it.copy(
+                        pendingConfirmation = PendingConfirmation(
+                            call = PhoneActionCall("press_send"),
+                            promptHinglish = prompt,
+                            detail = "Tap Send via Accessibility",
+                            createdAtMs = nowMs,
+                            expiresAtMs = nowMs + ActionGate.DEFAULT_VOICE_TIMEOUT_MS,
+                            conversationId = conversationId,
+                            speakAfter = true,
+                        ),
+                    )
+                }
+                ReetForegroundTurnBus.touchWakeGrace(SystemClock.elapsedRealtime())
+                val cleanBase = result.message
+                    .removeSuffix(" — send aap tap kar do.")
+                    .trimEnd('.', ' ')
+                val display = "$cleanBase — send kar doon boss?"
+                return display to display
+            }
+            tool in setOf("open_app", "open_url", "play_youtube", "open_settings") -> {
+                ReetForegroundTurnBus.touchWakeGrace(SystemClock.elapsedRealtime())
+                val base = result.message.trimEnd('.', ' ')
+                val spoken = if (base.contains("aage kya", ignoreCase = true) || base.endsWith("?")) {
+                    base
+                } else {
+                    "$base — aage kya karu boss?"
+                }
+                return result.message to spoken
+            }
+            else -> return result.message to result.message
+        }
     }
 
     private fun flashOutcome(success: Boolean) {
@@ -1995,6 +2112,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (shouldSpeakOutput(currentSettings, speakOverride)) {
             speakText(AgentLoopRunner.conciseSpokenText(speakTextIfEnabled), currentSettings)
         }
+        refreshUsageSummary()
     }
 
     private fun publishCaptionStatus(status: String) {
@@ -2082,8 +2200,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val (baseTurns, assistant, project, projectFiles, memories, perms) = coroutineScope {
+            val (baseTurns, assistant, project, projectFiles, memories, perms, liveDeviceSummary) = coroutineScope {
                 val turnsDef = async(Dispatchers.IO) { buildTurns(history) }
+                val liveSummaryDef = async(Dispatchers.IO) { TelemetryAiContextBuilder.collectLiveSummary(app) }
                 val assistantDef = async(Dispatchers.IO) {
                     _state.value.activeAssistantId?.let { id -> app.assistantRepository.get(id) }
                 }
@@ -2101,6 +2220,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     projectFiles = files,
                     memories = memoriesDef.await(),
                     perms = permsDef.await(),
+                    liveDeviceSummary = liveSummaryDef.await(),
                 )
             }
             val grantedSet = toToolPermissions(perms)
@@ -2143,6 +2263,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         memories = memories,
                         phonePermissionsSummary = permsSummary,
                         screenContext = screenSnapshot,
+                        liveDeviceSummary = liveDeviceSummary,
                         grantedPermissions = grantedSet,
                         isVoiceTurn = speakOverride,
                         onDelta = onDelta,
@@ -2168,6 +2289,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         phonePermissionsSummary = permsSummary,
                         screenContext = screenSnapshot,
                         screenFrameDataUri = screenFrameDataUri,
+                        liveDeviceSummary = liveDeviceSummary,
                         grantedPermissions = grantedSet,
                         isVoiceTurn = speakOverride,
                         onDelta = onDelta,
@@ -2357,9 +2479,49 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            if (runOutcome.shouldSpeakFinal) {
-                speakText(runOutcome.spokenSummary, currentSettings)
+            var spokenOut = runOutcome.spokenSummary
+            if (speakOverride && runOutcome.ok && runOutcome.pendingConfirmation == null) {
+                val lastExecStep = runOutcome.actionSteps.lastOrNull { it.ok && it.tool != "done" }
+                if (lastExecStep != null) {
+                    val tool = lastExecStep.tool.lowercase(java.util.Locale.ROOT)
+                    val nowMs = System.currentTimeMillis()
+                    when {
+                        tool == "type_text" &&
+                            !lastExecStep.argsSummary.contains("submit=true", ignoreCase = true) &&
+                            ReetAccessibilityService.isEnabled() -> {
+                            val prompt = "Message type kar diya — send kar doon boss?"
+                            _state.update {
+                                it.copy(
+                                    pendingConfirmation = PendingConfirmation(
+                                        call = PhoneActionCall("press_send"),
+                                        promptHinglish = prompt,
+                                        detail = "Tap Send via Accessibility",
+                                        createdAtMs = nowMs,
+                                        expiresAtMs = nowMs + ActionGate.DEFAULT_VOICE_TIMEOUT_MS,
+                                        conversationId = conversationId,
+                                        speakAfter = true,
+                                    ),
+                                )
+                            }
+                            ReetForegroundTurnBus.touchWakeGrace(SystemClock.elapsedRealtime())
+                            spokenOut = prompt
+                        }
+                        tool in setOf("open_app", "open_url", "play_youtube", "open_settings") -> {
+                            ReetForegroundTurnBus.touchWakeGrace(SystemClock.elapsedRealtime())
+                            if (!spokenOut.trimEnd().endsWith("?") &&
+                                !spokenOut.contains("aage kya", ignoreCase = true)
+                            ) {
+                                spokenOut = "${spokenOut.trimEnd('.', ' ')} — aage kya karu boss?"
+                            }
+                        }
+                    }
+                }
             }
+
+            if (runOutcome.shouldSpeakFinal) {
+                speakText(spokenOut, currentSettings)
+            }
+            refreshUsageSummary()
         } catch (c: CancellationException) {
             throw c
         } finally {
@@ -2589,6 +2751,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val projectFiles: List<com.reet.reetu2.core.ProjectFile>,
         val memories: List<com.reet.reetu2.core.MemoryItem>,
         val perms: PermissionSnapshot,
+        val liveDeviceSummary: String,
     )
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {

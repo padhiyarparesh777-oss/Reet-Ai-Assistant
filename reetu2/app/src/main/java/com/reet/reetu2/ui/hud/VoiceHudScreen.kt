@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
@@ -70,6 +69,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -96,6 +96,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.ReetApp
+import com.reet.reetu2.ai.GeminiKeyPool
 import com.reet.reetu2.ai.PhoneActionProtocol
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
@@ -131,7 +132,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
-private const val WAKE_GRACE_WINDOW_MS = 20_000L
+private const val WAKE_GRACE_WINDOW_MS = 60_000L
 
 /**
  * Voice-first Home HUD supporting both Cute Kitten Sticker Reet (Pink Cute default)
@@ -176,6 +177,29 @@ fun VoiceHudScreen(
     LaunchedEffect(keyCheckSeq, settings.voiceEngine, settings.activeAgent) {
         hasGeminiKey = null
         hasGeminiKey = chatViewModel.hasGeminiKeyForLive()
+    }
+    val poolRev by GeminiKeyPool.revision.collectAsStateWithLifecycle()
+    val geminiRawPool by produceState(
+        initialValue = "",
+        key1 = keyCheckSeq,
+        key2 = poolRev,
+        key3 = settings.activeModelKey,
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            app.providerRepository.geminiKeysRaw()
+        }
+    }
+    val geminiPoolSummary = remember(
+        geminiRawPool,
+        settings.geminiDailyTokenBudgetPerKey,
+        chatState.usageSummary,
+        poolRev,
+    ) {
+        GeminiKeyPool.summarizePool(
+            rawPool = geminiRawPool,
+            dailyBudgetPerKey = settings.geminiDailyTokenBudgetPerKey,
+            fallbackUsedTokensToday = chatState.usageSummary.tokensInToday + chatState.usageSummary.tokensOutToday,
+        )
     }
     val liveDuplexRequested = settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE &&
         settings.geminiLiveDuplexEnabled
@@ -245,19 +269,6 @@ fun VoiceHudScreen(
         return am.ringerMode == AudioManager.RINGER_MODE_SILENT
     }
 
-    fun playTapChime() {
-        if (!latestSettings.soundEffectsEnabled || isRingerSilent()) return
-        scope.launch {
-            val tg = runCatching {
-                ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45).apply {
-                    startTone(ToneGenerator.TONE_PROP_BEEP, 90)
-                }
-            }.getOrNull() ?: return@launch
-            delay(140L)
-            runCatching { tg.release() }
-        }
-    }
-
     fun refreshPermissions() {
         val snap = PermissionHub.snapshot(context)
         permsSnapshot = snap
@@ -277,6 +288,10 @@ fun VoiceHudScreen(
                 hudWakeStandbyPaused = false
             }
             if (event == Lifecycle.Event.ON_STOP) {
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                if (lastManualOrWakeElapsedMs > 0L || continuousVoiceMode) {
+                    com.reet.reetu2.phone.ReetForegroundTurnBus.touchWakeGrace(nowElapsed)
+                }
                 continuousVoiceMode = false
                 startPending = false
                 speech.stop()
@@ -487,6 +502,7 @@ fun VoiceHudScreen(
                 wake.strippedCommand.isBlank() -> {
                     val woken = wake.detectedAgent
                     lastManualOrWakeElapsedMs = nowElapsed
+                    com.reet.reetu2.phone.ReetForegroundTurnBus.touchWakeGrace(nowElapsed)
                     if (useGeminiLiveDuplexLatest) {
                         continuousVoiceMode = false
                         scope.launch {
@@ -519,6 +535,7 @@ fun VoiceHudScreen(
                 }
                 else -> {
                     lastManualOrWakeElapsedMs = nowElapsed
+                    com.reet.reetu2.phone.ReetForegroundTurnBus.touchWakeGrace(nowElapsed)
                     OrbCaptionBus.publishUtterance(wake.strippedCommand, final = true)
                     dispatchCommand(wake.strippedCommand, wokenAgent = wake.detectedAgent)
                 }
@@ -553,16 +570,11 @@ fun VoiceHudScreen(
                 }
                 else -> {
                     if (continuousVoiceMode) {
-                        consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
-                        if (consecutiveSpeechErrors >= 5) {
-                            continuousVoiceMode = false
-                            VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
-                            toast("Mic service busy hai — dubara start karne ke liye orb tap karein.")
-                        } else {
-                            restartDelayMs = ContinuousListeningPolicy.retryDelayMs(code, consecutiveSpeechErrors)
-                                .coerceAtLeast(350L)
-                            hudErrorRestartTick += 1
-                        }
+                        consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(6)
+                        restartDelayMs = ContinuousListeningPolicy.retryDelayMs(code, consecutiveSpeechErrors)
+                            .coerceAtLeast(350L)
+                            .let { if (consecutiveSpeechErrors >= 5) maxOf(it, 2_200L) else it }
+                        hudErrorRestartTick += 1
                     } else {
                         toast(err)
                         if (!isRingerSilent()) {
@@ -590,7 +602,9 @@ fun VoiceHudScreen(
         localActing
     LaunchedEffect(isBusyForGrace) {
         if (wasBusyForGrace && !isBusyForGrace) {
-            lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
+            val nowElapsed = SystemClock.elapsedRealtime()
+            lastManualOrWakeElapsedMs = nowElapsed
+            com.reet.reetu2.phone.ReetForegroundTurnBus.touchWakeGrace(nowElapsed)
         }
         wasBusyForGrace = isBusyForGrace
     }
@@ -616,12 +630,10 @@ fun VoiceHudScreen(
         if (startPending && !listening && !transcribing) {
             startPending = false
             speech.stop()
-            consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(5)
-            if (continuousVoiceMode && consecutiveSpeechErrors < 5) {
-                restartDelayMs = 600L
+            consecutiveSpeechErrors = (consecutiveSpeechErrors + 1).coerceAtMost(6)
+            if (continuousVoiceMode) {
+                restartDelayMs = if (consecutiveSpeechErrors >= 5) 2_200L else 700L
                 hudErrorRestartTick += 1
-            } else if (consecutiveSpeechErrors >= 5) {
-                continuousVoiceMode = false
             }
         }
     }
@@ -815,7 +827,9 @@ fun VoiceHudScreen(
                 hudWakeStandbyPaused = false
                 consecutiveSpeechErrors = 0
                 restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
-                lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
+                val tapElapsed = SystemClock.elapsedRealtime()
+                lastManualOrWakeElapsedMs = tapElapsed
+                com.reet.reetu2.phone.ReetForegroundTurnBus.touchWakeGrace(tapElapsed)
                 if (!useGeminiLiveDuplexLatest && hasMic && speech.isAvailable()) {
                     continuousVoiceMode = true
                     VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
@@ -954,6 +968,9 @@ fun VoiceHudScreen(
                         actingStepTick = actingTick,
                         modelLabel = modelLabel,
                         conversationCount = chatState.conversations.size,
+                        usageSummary = chatState.usageSummary,
+                        geminiPoolSummary = geminiPoolSummary,
+                        onToggleAutoAgent = chatViewModel::setAutoAgentSwitch,
                         visionStatus = visionState.status,
                         visionSharingActive = visionState.isSharingActive,
                         perms = permsSnapshot,
@@ -1135,7 +1152,6 @@ fun VoiceHudScreen(
                                     ReetPose.WINK_WAVE
                                 }
                                 tapReactSeq += 1
-                                playTapChime()
                                 handlePrimaryOrbOrMicTap()
                             },
                         )
@@ -1755,7 +1771,7 @@ private fun HudPermissionSummaryPill(
         "Notifications" to notificationsGranted,
     )
     val grantedCount = items.count { it.second }
-    val greenColor = if (ReetuColors.isPinkTheme) ReetuColors.success else Color(0xFF34D399)
+    val greenColor = if (ReetuColors.isPinkTheme) ReetuColors.success else ReetuColors.hudGreen
     val redColor = ReetuColors.danger
     val summaryColor = if (grantedCount == items.size) greenColor else redColor
 

@@ -9,8 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
  * while it keeps finishing a turn/TTS after the app goes to the background.
  *
  * The floating-orb service uses [ForegroundTurnState.busy] to keep background
- * microphone listening paused until the foreground turn/TTS really settles, and
- * [requestStop] lets a background Stop/orb tap cancel that foreground turn too.
+ * microphone listening paused until the foreground turn/TTS really settles,
+ * [requestStop] lets a background Stop/orb tap cancel that foreground turn too,
+ * and [touchWakeGrace] / [isWakeGraceActive] seamlessly hand off an active wake-word
+ * conversation window when an action (e.g., "Instagram open karo") backgrounds MainActivity.
  */
 data class ForegroundTurnState(
     val busy: Boolean = false,
@@ -24,12 +26,31 @@ object ReetForegroundTurnBus {
     private val lock = Any()
     private val stopActions = mutableListOf<Pair<Any, () -> Unit>>()
 
+    @Volatile
+    var lastWakeGraceElapsedMs: Long = 0L
+        private set
+
     fun setState(value: ForegroundTurnState) {
         _state.value = value
     }
 
     fun clear() {
         _state.value = ForegroundTurnState()
+    }
+
+    fun touchWakeGrace(nowElapsedMs: Long) {
+        if (nowElapsedMs > 0L) {
+            lastWakeGraceElapsedMs = maxOf(lastWakeGraceElapsedMs, nowElapsedMs)
+        }
+    }
+
+    fun clearWakeGrace() {
+        lastWakeGraceElapsedMs = 0L
+    }
+
+    fun isWakeGraceActive(nowElapsedMs: Long, windowMs: Long): Boolean {
+        val last = lastWakeGraceElapsedMs
+        return last > 0L && (nowElapsedMs - last) in 0L until windowMs
     }
 
     fun registerStop(owner: Any, action: () -> Unit) {

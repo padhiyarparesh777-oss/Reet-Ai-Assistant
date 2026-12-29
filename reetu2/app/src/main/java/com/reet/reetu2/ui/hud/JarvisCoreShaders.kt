@@ -4,7 +4,7 @@ package com.reet.reetu2.ui.hud
  * GLSL ES 3.00 shaders for the upgraded Organic 3D Neural Particle Orbit Core:
  * - Transparent RGBA premultiplied compositing (zero opaque square background)
  * - Smooth `uThemeMix` morph between REET AI (0.0: Neon Pink + Magenta + Rose)
- *   and JARVIS AI (1.0: Neon Cyan + Emerald Green + Mint)
+ *   and JARVIS AI (1.0: Sky Blue + Ice Sky + Pure Cobalt)
  * - Irregular multi-orbit 3D particle precession, connected synaptic filaments,
  *   soft volumetric center aura, and voice/state wave harmonics.
  */
@@ -69,13 +69,13 @@ vec3 neuralRamp(float h, float pattern, float alertTint, float scanPulse, float 
     reetCol = mix(reetCol, reetPink, smoothstep(0.32, 0.74, h));
     reetCol = mix(reetCol, reetCore, smoothstep(0.72, 1.0, h) * 0.92);
 
-    // JARVIS AI (themeMix = 1.0): Deep Cyber Cyan -> Neon Cyan -> Emerald Green -> Mint Core
-    vec3 jDeep = vec3(0.00, 0.44, 0.65);
-    vec3 jCyan = vec3(0.00, 0.94, 1.00);
-    vec3 jGrn  = vec3(0.00, 1.00, 0.56);
-    vec3 jCore = vec3(0.86, 1.00, 0.94);
-    vec3 jCol = mix(jDeep, jCyan, smoothstep(0.0, 0.34, h));
-    jCol = mix(jCol, jGrn, smoothstep(0.32, 0.74, h));
+    // JARVIS AI (themeMix = 1.0): Deep Cerulean -> Electric Sky Blue -> Ice Sky -> Luminous Sky Core
+    vec3 jDeep = vec3(0.03, 0.36, 0.72);
+    vec3 jSky  = vec3(0.08, 0.65, 0.94);
+    vec3 jIce  = vec3(0.42, 0.84, 1.00);
+    vec3 jCore = vec3(0.90, 0.98, 1.00);
+    vec3 jCol = mix(jDeep, jSky, smoothstep(0.0, 0.34, h));
+    jCol = mix(jCol, jIce, smoothstep(0.32, 0.74, h));
     jCol = mix(jCol, jCore, smoothstep(0.72, 1.0, h) * 0.92);
 
     vec3 c = mix(reetCol, jCol, clamp(themeMix, 0.0, 1.0));
@@ -138,7 +138,7 @@ void main() {
     if (r > 1.0) discard;
     float core = 1.0 - smoothstep(0.0, 1.0, r);
     vec3 col = neuralRamp(vHeat, uPattern, uAlertTint, uScanPulse, uThemeMix);
-    vec3 hotCore = mix(vec3(1.0, 0.90, 0.97), vec3(0.90, 1.0, 0.96), clamp(uThemeMix, 0.0, 1.0));
+    vec3 hotCore = mix(vec3(1.0, 0.90, 0.97), vec3(0.89, 0.97, 1.00), clamp(uThemeMix, 0.0, 1.0));
     float alpha;
     if (vKind < 0.5) {
         float glow = pow(core, 2.05);
@@ -153,7 +153,7 @@ void main() {
     } else {
         float trail = pow(core, 1.72);
         alpha = trail * 0.88;
-        vec3 outerEdge = mix(vec3(0.96, 0.32, 0.90), vec3(0.0, 0.96, 1.0), clamp(uThemeMix, 0.0, 1.0));
+        vec3 outerEdge = mix(vec3(0.96, 0.32, 0.90), vec3(0.22, 0.76, 1.00), clamp(uThemeMix, 0.0, 1.0));
         col = mix(col, outerEdge, 0.32);
     }
     float shimmer = 0.82 + 0.18 * sin(uTime * 2.5 + vPhase * 3.0);
@@ -275,7 +275,7 @@ void main() {
     float k = 28.0 - 7.5 * clamp(uEnergy + uBass * 0.65, 0.0, 1.45);
     float halo = exp(-dist * dist * k) * (0.16 + 0.14 * uEnergy + 0.22 * uBass + 0.08 * uGlow);
     vec3 reetHalo = vec3(1.00, 0.22, 0.68);
-    vec3 jarvisHalo = vec3(0.00, 0.96, 0.68);
+    vec3 jarvisHalo = vec3(0.22, 0.74, 0.98);
     vec3 coreHalo = mix(reetHalo, jarvisHalo, clamp(uThemeMix, 0.0, 1.0)) * halo;
 
     vec3 scene = texture(uScene, vUv).rgb;
