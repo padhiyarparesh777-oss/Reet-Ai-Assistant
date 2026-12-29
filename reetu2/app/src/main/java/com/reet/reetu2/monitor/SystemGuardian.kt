@@ -495,7 +495,17 @@ class SystemGuardian(
                 apiKeyFor = { providerRepository.apiKey(it) },
                 presetGroqKey = BuildConfig.PRESET_GROQ_KEY,
                 presetGeminiKey = BuildConfig.PRESET_GEMINI_KEY,
-            ).filter { !it.useProxy && it.config.type in freeTypes }
+            )
+                .filter { !it.useProxy && it.config.type in freeTypes }
+                .sortedBy {
+                    when (it.config.type) {
+                        ProviderType.FREELLMAPI -> 0
+                        ProviderType.GROQ -> 1
+                        ProviderType.GEMINI -> 2
+                        ProviderType.FREE -> 3
+                        else -> 4
+                    }
+                }
         }.getOrElse { emptyList() }
         if (candidates.isEmpty()) {
             return AnalysisCall(false, "", "No free AI provider/model configured", "")
@@ -667,9 +677,10 @@ class SystemGuardian(
         val usedRam = (memoryInfo.totalMem - memoryInfo.availMem).coerceAtLeast(0L)
 
         val pssBytes = runCatching {
-            val infos = Debug.getProcessMemoryInfo(intArrayOf(Process.myPid()))
-            infos.firstOrNull()?.totalPss?.toLong()?.times(1024L)
-        }.getOrNull() ?: run {
+            val memoryInfo = Debug.MemoryInfo()
+            Debug.getMemoryInfo(memoryInfo)
+            memoryInfo.totalPss.toLong() * 1024L
+        }.getOrNull()?.takeIf { it > 0L } ?: run {
             val rt = Runtime.getRuntime()
             (rt.totalMemory() - rt.freeMemory()).coerceAtLeast(0L)
         }

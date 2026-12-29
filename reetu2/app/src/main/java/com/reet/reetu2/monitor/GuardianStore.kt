@@ -32,7 +32,7 @@ class GuardianStore(private val database: ReetDatabase) {
             put("provider", event.provider)
             put("model", event.model)
             put("voice_engine", event.voiceEngine)
-            if (event.httpCode != null) put("http_code", event.httpCode) else putNull("http_code")
+            if (event.httpCode != null) put("http_code", event.httpCode.toInt()) else putNull("http_code")
             put("thread_name", event.threadName)
             put("fingerprint", event.fingerprint)
             put("recent_events", event.recentEvents)
@@ -57,7 +57,7 @@ class GuardianStore(private val database: ReetDatabase) {
         )
         db.execSQL(
             "UPDATE guardian_bugs SET occurrences = occurrences + 1, last_seen = ?, updated_at = ? WHERE fingerprint = ?",
-            arrayOf(nowMs, nowMs, fingerprint),
+            arrayOf<Any>(nowMs, nowMs, fingerprint),
         )
     }
 
@@ -139,7 +139,7 @@ class GuardianStore(private val database: ReetDatabase) {
             put("agent", bug.agent)
             put("provider", bug.provider)
             put("voice_engine", bug.voiceEngine)
-            if (bug.httpCode != null) put("http_code", bug.httpCode) else putNull("http_code")
+            if (bug.httpCode != null) put("http_code", bug.httpCode.toInt()) else putNull("http_code")
             put("exception_type", bug.exceptionType)
             put("stack_trace", bug.stackTrace)
             put("recent_events", bug.recentEvents)

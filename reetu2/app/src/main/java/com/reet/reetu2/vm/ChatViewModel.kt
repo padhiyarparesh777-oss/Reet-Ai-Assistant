@@ -524,6 +524,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val activeAgent = AgentConfigPolicy.activeAgent(settings)
             val activeProfile = AgentConfigPolicy.profileFor(settings, activeAgent)
             AgentActivityLog.setActiveAgentContext(activeAgent, activeProfile.mode)
+            app.guardian.updateRuntime(
+                agent = activeAgent.displayName,
+                model = settings.activeModelKey.substringAfter("::", ""),
+                voiceEngine = "Gemini Live",
+                voiceModel = settings.geminiLiveModel,
+            )
             val transcriptionReady = withContext(Dispatchers.IO) {
                 app.audioTranscriber.isConfigured(settings)
             }
@@ -553,6 +559,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val nextProfile = AgentConfigPolicy.profileFor(effective, nextAgent)
                 val agentChanged = _state.value.activeAgent != nextAgent
                 settings = effective
+                app.guardian.updateRuntime(
+                    agent = nextAgent.displayName,
+                    model = effective.activeModelKey.substringAfter("::", ""),
+                    voiceEngine = "Gemini Live",
+                    voiceModel = effective.geminiLiveModel,
+                )
                 AgentActivityLog.setActiveAgentContext(nextAgent, nextProfile.mode)
                 _state.update { current ->
                     current.copy(

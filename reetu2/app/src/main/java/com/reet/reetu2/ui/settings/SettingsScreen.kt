@@ -209,10 +209,10 @@ fun SettingsScreen(
     }
 
     fun navigateBack() {
-        if (page == SettingsPage.ROOT || page == deepLinkPage) {
-            onBack()
-        } else {
-            navigateTo(SettingsPage.ROOT)
+        when {
+            page == SettingsPage.ROOT || page == deepLinkPage -> onBack()
+            page == SettingsPage.GUARDIAN -> navigateTo(SettingsPage.DEVELOPER)
+            else -> navigateTo(SettingsPage.ROOT)
         }
     }
 
@@ -629,7 +629,19 @@ private fun SettingsRoot(
                     )
                 }
 
-                // 6) Non-essential & Power-User settings kept tucked behind Long-Press
+                // 6) Developer Tools
+                SectionHeader("Developer Tools")
+                SettingsGroup {
+                    SettingRow(
+                        title = "Developer Tools",
+                        subtitle = "Reet System Guardian · real-time monitor & AI bug hunter",
+                        icon = Icons.Outlined.Build,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.DEVELOPER) },
+                    )
+                }
+
+                // 7) Non-essential & Power-User settings kept tucked behind Long-Press
                 SectionHeader("Hidden Advanced")
                 LongPressAdvancedCard(
                     title = "Advanced system, Labs & Reset",
@@ -679,14 +691,6 @@ private fun SettingsRoot(
                         icon = Icons.Outlined.Explore,
                         showChevron = true,
                         onClick = { onPage(SettingsPage.LABS) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Developer Tools",
-                        subtitle = "Reet System Guardian · real-time monitor & AI bug hunter",
-                        icon = Icons.Outlined.Build,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.DEVELOPER) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(
@@ -1423,12 +1427,22 @@ private fun DeveloperToolsPage(
     onBack: () -> Unit,
     onOpenGuardian: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val guardian = remember(context) { (context.applicationContext as com.reet.reetu2.ReetApp).guardian }
+    val stats by guardian.stats.collectAsStateWithLifecycle()
+    val config by guardian.config.collectAsStateWithLifecycle()
+    val statusLabel = when {
+        !config.enabled -> "DISABLED"
+        config.paused -> "PAUSED"
+        else -> "ACTIVE"
+    }
     SettingsPageScaffold(title = "Developer Tools", onBack = onBack) {
         SectionHeader("Monitoring & debugging")
         SettingsGroup {
             SettingRow(
                 title = "Reet System Guardian",
-                subtitle = "Live diagnostics, runtime metrics, AI bug notebook & exports",
+                subtitle = "$statusLabel · ${stats.totalErrors} error(s) · ${stats.bugsUnresolved} unresolved bug(s)",
+                value = statusLabel,
                 icon = Icons.Outlined.BugReport,
                 showChevron = true,
                 onClick = onOpenGuardian,

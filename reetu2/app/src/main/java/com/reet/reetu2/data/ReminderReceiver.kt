@@ -16,6 +16,8 @@ import androidx.core.content.ContextCompat
 import com.reet.reetu2.MainActivity
 import com.reet.reetu2.R
 import com.reet.reetu2.ReetApp
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 
 /**
  * Receives AlarmManager reminder broadcasts and displays a local notification,
@@ -92,6 +94,11 @@ class ReminderReceiver : BroadcastReceiver() {
         reason: String,
     ) {
         Log.w(TAG, "Reminder $reminderId ('$title') could not notify ($reason); keeping unfired.")
+        GuardianLog.warning(
+            component = GuardianComponent.BACKGROUND,
+            message = "Reminder notification blocked ($reason)",
+            detail = "reminderId=$reminderId",
+        )
         ReminderScheduler.recordMissedNotification(context, reminderId, title)
     }
 

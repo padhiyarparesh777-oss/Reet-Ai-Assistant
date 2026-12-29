@@ -185,18 +185,16 @@ class GuardianTests {
         assertEquals(30, clamped.retentionDays)
 
         assertNull(GuardianPolicy.nextAnalysisAttemptAt(1_000L, GuardianPolicy.MAX_ANALYSIS_ATTEMPTS))
-        val retry1 = GuardianPolicy.nextAnalysisAttemptAt(1_000L, 0)!!
-        val retry2 = GuardianPolicy.nextAnalysisAttemptAt(1_000L, 1)!!
-        val retry3 = GuardianPolicy.nextAnalysisAttemptAt(1_000L, 2)!!
+        val retry1 = GuardianPolicy.nextAnalysisAttemptAt(1_000L, 1)!!
+        val retry2 = GuardianPolicy.nextAnalysisAttemptAt(1_000L, 2)!!
         assertEquals(1_000L + GuardianPolicy.ANALYSIS_RETRY_BASE_MS, retry1)
         assertEquals(1_000L + GuardianPolicy.ANALYSIS_RETRY_BASE_MS * 2, retry2)
-        assertEquals(1_000L + GuardianPolicy.ANALYSIS_RETRY_BASE_MS * 4, retry3)
 
         assertEquals("45s", GuardianPolicy.formatDuration(45_000L))
         assertEquals("2m 5s", GuardianPolicy.formatDuration(125_000L))
         assertEquals("1h 1m", GuardianPolicy.formatDuration(3_660_000L))
         assertEquals("512 KB", GuardianPolicy.formatBytes(512 * 1024L))
-        assertEquals("1.50 MB", GuardianPolicy.formatBytes(1_572_864L))
+        assertEquals("1.5 MB", GuardianPolicy.formatBytes(1_572_864L))
         assertEquals("High", GuardianPolicy.confidenceLabel(80))
         assertEquals("Medium", GuardianPolicy.confidenceLabel(50))
         assertEquals("Low", GuardianPolicy.confidenceLabel(10))

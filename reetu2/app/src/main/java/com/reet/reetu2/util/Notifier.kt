@@ -15,6 +15,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.reet.reetu2.MainActivity
 import com.reet.reetu2.R
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
 
 /**
  * Optional "reply ready" notification, used only while the app is in the
@@ -79,10 +81,18 @@ object Notifier {
         }
         try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
-        } catch (_: SecurityException) {
-            // Permission revoked between check and notify; skip silently.
-        } catch (_: RuntimeException) {
-            // System blocked the notification (e.g. app ops); never crash the chat.
+        } catch (e: SecurityException) {
+            GuardianLog.warning(
+                component = GuardianComponent.NOTIFICATION,
+                message = "Reply notification blocked by SecurityException",
+                throwable = e,
+            )
+        } catch (e: RuntimeException) {
+            GuardianLog.warning(
+                component = GuardianComponent.NOTIFICATION,
+                message = "Reply notification blocked by system",
+                throwable = e,
+            )
         }
     }
 

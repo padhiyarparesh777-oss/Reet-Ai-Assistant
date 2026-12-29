@@ -1,5 +1,8 @@
 package com.reet.reetu2.ai
 
+import com.reet.reetu2.monitor.GuardianComponent
+import com.reet.reetu2.monitor.GuardianLog
+import com.reet.reetu2.monitor.GuardianSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -62,7 +65,24 @@ internal object JsonHttp {
             if (body != null) {
                 connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
-            readResponse(connection)
+            readResponse(connection).also { res ->
+                if (!res.ok) {
+                    GuardianLog.warning(
+                        component = GuardianComponent.NETWORK,
+                        message = "HTTP $method failed (${res.code})",
+                        detail = "URL=${GuardianSanitizer.sanitizeText(url, 180)}; body=${GuardianSanitizer.sanitizeText(res.body, 220)}",
+                        httpCode = res.code,
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            GuardianLog.error(
+                component = GuardianComponent.NETWORK,
+                message = "Network $method error: ${t.message ?: t.javaClass.simpleName}",
+                throwable = t,
+                detail = "URL=${GuardianSanitizer.sanitizeText(url, 180)}",
+            )
+            throw t
         } finally {
             connection.disconnect()
         }
@@ -76,9 +96,26 @@ internal object JsonHttp {
         }
         try {
             if (connection.responseCode !in 200..299) {
-                throw IOException("Image download failed (HTTP ${connection.responseCode})")
+                val code = connection.responseCode
+                GuardianLog.warning(
+                    component = GuardianComponent.NETWORK,
+                    message = "Download failed (HTTP $code)",
+                    detail = "URL=${GuardianSanitizer.sanitizeText(url, 180)}",
+                    httpCode = code,
+                )
+                throw IOException("Image download failed (HTTP $code)")
             }
             connection.inputStream.use { it.readBytes() }
+        } catch (t: Throwable) {
+            if (t !is IOException || t.message?.startsWith("Image download failed") != true) {
+                GuardianLog.error(
+                    component = GuardianComponent.NETWORK,
+                    message = "Download error: ${t.message ?: t.javaClass.simpleName}",
+                    throwable = t,
+                    detail = "URL=${GuardianSanitizer.sanitizeText(url, 180)}",
+                )
+            }
+            throw t
         } finally {
             connection.disconnect()
         }
