@@ -341,7 +341,7 @@ class GuardianTests {
 
         val errorsOnly = GuardianReportFormatter.formatErrorsOnly(events, bugs, "2.0.90", "Android 14")
         assertTrue(errorsOnly.startsWith("REET AI SYSTEM DIAGNOSTIC REPORT"))
-        assertTrue(errorsOnly.contains("Quota error"))
+        assertTrue(errorsOnly.contains("AI reply failed: HTTP 429 quota exceeded"))
         assertFalse(errorsOnly.contains("Info noise line"))
 
         val unresolved = GuardianReportFormatter.formatUnresolvedBugs(bugs, "2.0.90", "Android 14")
