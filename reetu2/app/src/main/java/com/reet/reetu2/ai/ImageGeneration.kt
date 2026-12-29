@@ -36,19 +36,19 @@ class ImageGenerator(private val providers: ProviderRepository) {
         val provider = settings.imageProvider
         val endpoint = when (provider) {
             ImageProviderType.NONE -> return ImageOutcome.NotConfigured(
-                "Image generation is off. Configure a provider in Settings → Web & Image.",
+                "Image generation is off. Configure a provider in Settings → Hidden Advanced (long-press) → Web search & proxy.",
             )
             ImageProviderType.OPENAI ->
                 settings.imageEndpoint.trim().ifBlank { "https://api.openai.com/v1/images/generations" }
             ImageProviderType.CUSTOM -> settings.imageEndpoint.trim()
         }
         if (endpoint.isBlank()) {
-            return ImageOutcome.NotConfigured("Custom image endpoint is empty. Set it in Settings → Web & Image.")
+            return ImageOutcome.NotConfigured("Custom image endpoint is empty. Set it in Settings → Hidden Advanced (long-press) → Web search & proxy.")
         }
 
         val key = providers.imageKey()
         if (provider == ImageProviderType.OPENAI && key.isBlank()) {
-            return ImageOutcome.NotConfigured("OpenAI image key missing. Add it in Settings → Web & Image.")
+            return ImageOutcome.NotConfigured("OpenAI image key missing. Add it in Settings → Hidden Advanced (long-press) → Web search & proxy.")
         }
 
         val finalPrompt = if (style.suffix.isBlank()) clean else "$clean, ${style.suffix}"

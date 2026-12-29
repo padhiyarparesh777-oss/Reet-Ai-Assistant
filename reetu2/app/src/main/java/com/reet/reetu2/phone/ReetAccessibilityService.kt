@@ -1136,6 +1136,6 @@ class ReetAccessibilityService : AccessibilityService() {
         }
 
         private fun notEnabledMessage(): String =
-            "Accessibility Service is OFF. Enable 'Reetu2.0 Phone Assistant' in Settings → Special Features → Permissions."
+            "Accessibility Service is OFF. Enable 'Reetu2.0 Phone Assistant' in Settings → Permissions, System & Data → Permissions & System Access."
     }
 }

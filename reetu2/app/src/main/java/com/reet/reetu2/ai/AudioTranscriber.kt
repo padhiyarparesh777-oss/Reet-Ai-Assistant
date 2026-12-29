@@ -43,7 +43,7 @@ class AudioTranscriber(private val providers: ProviderRepository) {
         val provider = settings.transcriptionProvider
         val endpoint = when (provider) {
             TranscriptionProviderType.NONE -> return@withContext TranscriptionOutcome.NotConfigured(
-                "Audio transcription is not configured. Set it up in Settings → Voice.",
+                "Audio transcription is not configured. Set it up in Settings → Voice & Gemini Live → Voice, Gemini Live & Speech (long-press Advanced for transcription).",
             )
             TranscriptionProviderType.OPENAI ->
                 settings.transcriptionEndpoint.trim().ifBlank { DEFAULT_OPENAI_ENDPOINT }
@@ -53,7 +53,7 @@ class AudioTranscriber(private val providers: ProviderRepository) {
         }
         if (endpoint.isBlank()) {
             return@withContext TranscriptionOutcome.NotConfigured(
-                "Custom transcription endpoint is empty. Set it in Settings → Voice.",
+                "Custom transcription endpoint is empty. Set it in Settings → Voice & Gemini Live → Voice, Gemini Live & Speech (long-press Advanced for transcription).",
             )
         }
         val key = when (provider) {
@@ -64,7 +64,7 @@ class AudioTranscriber(private val providers: ProviderRepository) {
             key.isBlank()
         ) {
             return@withContext TranscriptionOutcome.NotConfigured(
-                "${provider.label} key missing. Add it in Settings → Voice.",
+                "${provider.label} key missing. Add it in Settings → Voice & Gemini Live → Voice, Gemini Live & Speech (long-press Advanced for transcription).",
             )
         }
 

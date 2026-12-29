@@ -802,7 +802,7 @@ private fun ModelPickerSheet(
                 Column(modifier = Modifier.padding(vertical = ReetuSpacing.md)) {
                     Text("No model ready.", style = type.body, color = ReetuColors.textPrimary)
                     Text(
-                        "Enable Free AI or add a provider key in Settings → AI providers.",
+                        "Enable Free AI or add a provider key in Settings → AI Models & Memory → AI providers & models.",
                         style = type.bodySmall,
                         color = ReetuColors.textSecondary,
                         modifier = Modifier.padding(top = 4.dp),

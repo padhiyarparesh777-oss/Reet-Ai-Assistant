@@ -357,7 +357,7 @@ object AgentConfigPolicy {
         if (agentConfig.mode == AgentMode.RESEARCH_AGENT && !perms.webSearchEnabled) {
             lines.add("Research Mode is selected while Web Search is OFF for this agent. Do not pretend you searched the live web.")
         } else if (perms.webSearchEnabled && settings.searchProvider == SearchProviderType.NONE) {
-            lines.add("Web Search toggle is ON, but no Search Provider API (Tavily/Brave) is configured in Settings -> Web & Image. Live web retrieval is unavailable.")
+            lines.add("Web Search toggle is ON, but no Search Provider API (Tavily/Brave) is configured in Settings -> Hidden Advanced (long-press) -> Web search & proxy. Live web retrieval is unavailable.")
         }
         if (!perms.memoryEnabled) {
             lines.add("Personal Memory is DISABLED for ${agentConfig.agentId.displayName}. Do not claim to save memories.")

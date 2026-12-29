@@ -226,7 +226,7 @@ fun ChatComposer(
                     subtitle = if (transcriptionConfigured) {
                         "MP3, WAV or M4A (auto-transcribed)"
                     } else {
-                        "Configure transcription in Settings → Voice"
+                        "Configure transcription in Settings → Voice & Gemini Live → Voice, Gemini Live & Speech"
                     },
                     icon = Icons.Outlined.AudioFile,
                 ) {

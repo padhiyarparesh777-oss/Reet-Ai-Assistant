@@ -94,6 +94,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -190,6 +192,11 @@ fun SettingsScreen(
     // Saved as a String so rotation restores the current subpage reliably.
     var pageName by rememberSaveable(startPage) { mutableStateOf(pageForStart(startPage).name) }
     val page = SettingsPage.entries.firstOrNull { it.name == pageName } ?: SettingsPage.ROOT
+    // A deep-linked start page (e.g. opened from Image generation or a notification) exits
+    // Settings when going back instead of dropping the user onto the Settings root.
+    val deepLinkPage = remember(startPage) {
+        if (startPage == SettingsStartPage.ROOT) null else pageForStart(startPage)
+    }
     var editingProviderId by rememberSaveable { mutableStateOf("") }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var confirmResetAll by rememberSaveable { mutableStateOf(false) }
@@ -197,6 +204,14 @@ fun SettingsScreen(
 
     fun navigateTo(target: SettingsPage) {
         pageName = target.name
+    }
+
+    fun navigateBack() {
+        if (page == SettingsPage.ROOT || page == deepLinkPage) {
+            onBack()
+        } else {
+            navigateTo(SettingsPage.ROOT)
+        }
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -241,7 +256,7 @@ fun SettingsScreen(
         )
     }
 
-    BackHandler(enabled = page != SettingsPage.ROOT) { navigateTo(SettingsPage.ROOT) }
+    BackHandler { navigateBack() }
 
     AnimatedContent(
         targetState = page,
@@ -328,7 +343,7 @@ fun SettingsScreen(
             SettingsPage.ACCOUNT -> AccountScreen(
                 state = state,
                 viewModel = viewModel,
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
             )
 
             SettingsPage.PROVIDERS -> ProvidersScreen(
@@ -336,38 +351,38 @@ fun SettingsScreen(
                 viewModel = viewModel,
                 editingProviderId = editingProviderId.ifBlank { null },
                 onEditProvider = { editingProviderId = it.orEmpty() },
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
             )
 
             SettingsPage.VOICE -> VoiceSettingsScreen(
                 state = state,
                 viewModel = viewModel,
                 onUpdate = viewModel::updateSettings,
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
             )
 
             SettingsPage.PERSONA_AGENT -> PersonaAgentScreen(
                 state = state,
                 onUpdate = viewModel::updateSettings,
                 onOpenVoice = { navigateTo(SettingsPage.VOICE) },
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
             )
 
             SettingsPage.WEB_IMAGE -> WebSearchProxyPage(
                 state = state,
                 viewModel = viewModel,
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
             )
 
             SettingsPage.DISPLAY -> DisplaySettingsPage(
                 state = state,
                 onUpdate = viewModel::updateSettings,
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
             )
 
             SettingsPage.DATA -> DataPage(
                 state = state,
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
                 onExport = viewModel::exportAllChats,
                 onClear = { confirmClear = true },
             )
@@ -375,11 +390,11 @@ fun SettingsScreen(
             SettingsPage.SECURITY -> SecurityPage(
                 state = state,
                 onUpdate = viewModel::updateSettings,
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
             )
 
             SettingsPage.LABS -> LabsPage(
-                onBack = { navigateTo(SettingsPage.ROOT) },
+                onBack = { navigateBack() },
                 onOpenExplore = onOpenExplore,
                 onOpenLibrary = onOpenLibrary,
                 onOpenProjects = onOpenProjects,
@@ -704,25 +719,32 @@ private fun SettingsRoot(
 @Composable
 private fun SettingsSliderBlock(
     label: String,
-    valueText: String,
+    valueText: (Float) -> String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
+    onCommit: (Float) -> Unit,
     enabled: Boolean = true,
 ) {
     val type = LocalReetuTypography.current
     val alpha = if (enabled) 1f else 0.45f
+    var dragValue by remember(value) { mutableStateOf<Float?>(null) }
+    val shown = (dragValue ?: value).coerceIn(valueRange.start, valueRange.endInclusive)
     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(label, style = type.body, color = ReetuColors.textPrimary.copy(alpha = alpha))
-            Text(valueText, style = type.mono, color = ReetuColors.accent.copy(alpha = alpha))
+            Text(valueText(shown), style = type.mono, color = ReetuColors.accent.copy(alpha = alpha))
         }
         Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            value = shown,
+            onValueChange = { dragValue = it },
+            onValueChangeFinished = {
+                val finalValue = dragValue ?: value
+                dragValue = null
+                onCommit(finalValue)
+            },
             valueRange = valueRange,
             enabled = enabled,
             colors = SliderDefaults.colors(
@@ -779,6 +801,7 @@ private fun WebSearchProxyPage(
                 ReetuSelectionRow(
                     label = "Search provider",
                     value = settings.searchProvider.label,
+                    selectedCode = settings.searchProvider.name,
                     options = SearchProviderType.entries.map { it.name to it.label },
                     onSelect = { name ->
                         viewModel.updateSettings { it.copy(searchProvider = SearchProviderType.valueOf(name)) }
@@ -839,6 +862,7 @@ private fun WebSearchProxyPage(
                 ReetuSelectionRow(
                     label = "Provider",
                     value = settings.imageProvider.label,
+                    selectedCode = settings.imageProvider.name,
                     options = ImageProviderType.entries.map { it.name to it.label },
                     onSelect = { name ->
                         viewModel.updateSettings { it.copy(imageProvider = ImageProviderType.valueOf(name)) }
@@ -1039,16 +1063,23 @@ private fun DisplaySettingsPage(
             }
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp)) {
+                var fontDrag by remember(settings.fontScale) { mutableStateOf<Float?>(null) }
+                val shownFont = (fontDrag ?: settings.fontScale).coerceIn(0.85f, 1.3f)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Text scale", style = type.body, color = ReetuColors.textPrimary)
-                    Text("${(settings.fontScale * 100).toInt()}%", style = type.mono, color = ReetuColors.accent)
+                    Text("${(shownFont * 100).toInt()}%", style = type.mono, color = ReetuColors.accent)
                 }
                 Slider(
-                    value = settings.fontScale,
-                    onValueChange = { value -> onUpdate { it.copy(fontScale = value) } },
+                    value = shownFont,
+                    onValueChange = { value -> fontDrag = value },
+                    onValueChangeFinished = {
+                        val finalValue = (fontDrag ?: settings.fontScale).coerceIn(0.85f, 1.3f)
+                        fontDrag = null
+                        if (finalValue != settings.fontScale) onUpdate { it.copy(fontScale = finalValue) }
+                    },
                     valueRange = 0.85f..1.3f,
                     steps = 8,
                     colors = SliderDefaults.colors(
@@ -1091,23 +1122,23 @@ private fun DisplaySettingsPage(
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingsSliderBlock(
                 label = "Character Size",
-                valueText = "${settings.characterSizeDp.roundToInt()} dp",
+                valueText = { "${it.roundToInt()} dp" },
                 value = settings.characterSizeDp,
                 valueRange = 50f..250f,
-                onValueChange = { v ->
+                onCommit = { v ->
                     val rounded = v.roundToInt().toFloat().coerceIn(50f, 250f)
-                    onUpdate { it.copy(characterSizeDp = rounded) }
+                    if (rounded != settings.characterSizeDp) onUpdate { it.copy(characterSizeDp = rounded) }
                 },
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingsSliderBlock(
                 label = "Character Opacity",
-                valueText = "${(settings.characterOpacity * 100).roundToInt()}%",
+                valueText = { "${(it * 100).roundToInt()}%" },
                 value = settings.characterOpacity,
                 valueRange = 0.30f..1.0f,
-                onValueChange = { v ->
+                onCommit = { v ->
                     val snapped = ((v * 100f).roundToInt() / 100f).coerceIn(0.30f, 1.0f)
-                    onUpdate { it.copy(characterOpacity = snapped) }
+                    if (snapped != settings.characterOpacity) onUpdate { it.copy(characterOpacity = snapped) }
                 },
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
@@ -1120,24 +1151,24 @@ private fun DisplaySettingsPage(
             )
             SettingsSliderBlock(
                 label = "Bubble Size",
-                valueText = "${String.format(Locale.US, "%.2f", settings.thoughtBubbleSize)}×",
+                valueText = { String.format(Locale.US, "%.2f", it) + "×" },
                 value = settings.thoughtBubbleSize,
                 valueRange = 0.75f..1.5f,
                 enabled = settings.thoughtBubbleEnabled,
-                onValueChange = { v ->
+                onCommit = { v ->
                     val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.75f, 1.5f)
-                    onUpdate { it.copy(thoughtBubbleSize = snapped) }
+                    if (snapped != settings.thoughtBubbleSize) onUpdate { it.copy(thoughtBubbleSize = snapped) }
                 },
             )
             SettingsSliderBlock(
                 label = "Bubble Text Change Time",
-                valueText = "${settings.bubbleCycleSeconds} sec",
+                valueText = { "${it.roundToInt()} sec" },
                 value = settings.bubbleCycleSeconds.toFloat(),
                 valueRange = 3f..30f,
                 enabled = settings.thoughtBubbleEnabled,
-                onValueChange = { v ->
+                onCommit = { v ->
                     val secs = v.roundToInt().coerceIn(3, 30)
-                    onUpdate { it.copy(bubbleCycleSeconds = secs) }
+                    if (secs != settings.bubbleCycleSeconds) onUpdate { it.copy(bubbleCycleSeconds = secs) }
                 },
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
@@ -1205,13 +1236,13 @@ private fun DisplaySettingsPage(
             )
             SettingsSliderBlock(
                 label = "Edge Hide %",
-                valueText = "${settings.edgeHidePercent}%",
+                valueText = { "${it.roundToInt()}%" },
                 value = settings.edgeHidePercent.toFloat(),
                 valueRange = 15f..65f,
                 enabled = settings.autoHideOnEdge,
-                onValueChange = { v ->
+                onCommit = { v ->
                     val pct = v.roundToInt().coerceIn(15, 65)
-                    onUpdate { it.copy(edgeHidePercent = pct) }
+                    if (pct != settings.edgeHidePercent) onUpdate { it.copy(edgeHidePercent = pct) }
                 },
             )
             SettingToggleRow(
@@ -1457,9 +1488,13 @@ internal fun ReetuSelectionRow(
     value: String,
     options: List<Pair<String, String>>,
     onSelect: (String) -> Unit,
+    selectedCode: String? = null,
 ) {
     val type = LocalReetuTypography.current
     var open by rememberSaveable { mutableStateOf(false) }
+    val activeCode = selectedCode ?: options.firstOrNull { (code, title) ->
+        code == value || title == value
+    }?.first
     Box {
         Row(
             modifier = Modifier
@@ -1478,6 +1513,12 @@ internal fun ReetuSelectionRow(
                 text = value,
                 style = type.bodySmall,
                 color = ReetuColors.accent,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .widthIn(max = 180.dp),
             )
             Icon(
                 imageVector = Icons.Outlined.ChevronRight,
@@ -1499,7 +1540,7 @@ internal fun ReetuSelectionRow(
                         onSelect(code)
                     },
                     trailingIcon = {
-                        if (code == value || title == value) {
+                        if (code == activeCode) {
                             Icon(
                                 Icons.Outlined.Check,
                                 contentDescription = null,

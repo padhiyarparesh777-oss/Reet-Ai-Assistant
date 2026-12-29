@@ -166,7 +166,7 @@ internal object HttpSse {
         val detail = extractErrorMessage(body)
         val base = when (code) {
             400 -> "The provider rejected the request (400)."
-            401, 403 -> "API key was rejected ($code). Check the key in Settings → AI Providers."
+            401, 403 -> "API key was rejected ($code). Check the key in Settings → AI Models & Memory → AI providers & models."
             402 -> "Free tier cooldown or quota reached (402). Wait ~45 seconds or switch providers."
             404 -> "Model or endpoint not found (404). Check the model id and base URL."
             413 -> "Request too large (413). Remove attachments or shorten the chat."

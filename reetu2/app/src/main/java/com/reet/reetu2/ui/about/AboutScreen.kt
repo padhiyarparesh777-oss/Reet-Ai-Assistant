@@ -268,7 +268,7 @@ fun AboutScreen(
                                 "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
                                 "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
                                 "requests go to that provider or proxy you configured. Voice synthesis uses Google Gemini Live / Gemini 3.8 TTS " +
-                                "or an optional OpenBMB/VoxCPM server URL if configured in Settings -> Voice & Gemini Live. " +
+                                "or an optional OpenBMB/VoxCPM server URL if configured in Settings -> Voice & Gemini Live -> Voice, Gemini Live & Speech (long-press Advanced). " +
                                 "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->
                             "Built with AndroidX / Jetpack Compose (Apache 2.0), Kotlin Coroutines (Apache 2.0), " +

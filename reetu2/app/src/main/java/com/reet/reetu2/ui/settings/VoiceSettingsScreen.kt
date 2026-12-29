@@ -217,25 +217,31 @@ fun VoiceSettingsScreen(
                         onCheckedChange = { enabled -> onUpdate { it.copy(voiceEnabled = enabled) } },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Gemini Live 2-way voice call",
-                        subtitle = "Tap mic orb for real-time BidiGenerateContent streaming with barge-in",
-                        checked = settings.geminiLiveDuplexEnabled,
-                        onCheckedChange = { enabled ->
-                            onUpdate {
-                                it.copy(
-                                    geminiLiveDuplexEnabled = enabled,
-                                    voiceEngine = if (enabled) VoiceEngineMode.GEMINI_LIVE else it.voiceEngine,
-                                )
-                            }
-                        },
-                    )
+                    if (settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE) {
+                        SettingToggleRow(
+                            title = "Gemini Live 2-way voice call",
+                            subtitle = "Tap mic orb for real-time BidiGenerateContent streaming with barge-in",
+                            checked = settings.geminiLiveDuplexEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdate { it.copy(geminiLiveDuplexEnabled = enabled) }
+                            },
+                        )
+                    } else {
+                        SettingToggleRow(
+                            title = "Gemini Live 2-way voice call",
+                            subtitle = "Unavailable with VoxCPM2 engine — switch Voice engine mode in Advanced (long-press)",
+                            checked = false,
+                            enabled = false,
+                            onCheckedChange = {},
+                        )
+                    }
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                         val selectedLiveModel = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
                         ReetuSelectionRow(
                             label = "Gemini Live model",
                             value = selectedLiveModel.displayName,
+                            selectedCode = selectedLiveModel.id,
                             options = GeminiVoiceCatalog.liveModelOptions(),
                             onSelect = { modelId ->
                                 onUpdate { it.copy(geminiLiveModel = modelId) }
@@ -246,6 +252,7 @@ fun VoiceSettingsScreen(
                         ReetuSelectionRow(
                             label = if (editingAgent == AgentId.JARVIS) "Male Gemini voice" else "Female Gemini voice",
                             value = "${enforcedVoice.name} · ${enforcedVoice.description}",
+                            selectedCode = enforcedVoice.name,
                             options = GeminiVoiceCatalog.voiceOptionsFor(editingAgent),
                             onSelect = { picked ->
                                 onUpdate {
@@ -265,6 +272,7 @@ fun VoiceSettingsScreen(
                         ReetuSelectionRow(
                             label = "Gemini TTS model (chat replies)",
                             value = selectedTtsModel.displayName,
+                            selectedCode = selectedTtsModel.id,
                             options = GeminiVoiceCatalog.ttsModelOptions(),
                             onSelect = { modelId ->
                                 onUpdate { it.copy(geminiTtsModel = modelId) }
@@ -276,6 +284,7 @@ fun VoiceSettingsScreen(
                         ReetuSelectionRow(
                             label = "Speech language",
                             value = langLabel,
+                            selectedCode = editedProfile.speechLanguage,
                             options = speechLanguages,
                             onSelect = { code ->
                                 onUpdate {
@@ -374,69 +383,50 @@ fun VoiceSettingsScreen(
                         ReetuSelectionRow(
                             label = "Voice engine mode",
                             value = settings.voiceEngine.label,
+                            selectedCode = settings.voiceEngine.name,
                             options = VoiceEngineMode.entries.map { it.name to it.label },
                             onSelect = { name ->
                                 val picked = VoiceEngineMode.valueOf(name)
-                                onUpdate { it.copy(voiceEngine = picked) }
+                                onUpdate {
+                                    it.copy(
+                                        voiceEngine = picked,
+                                        geminiLiveDuplexEnabled = if (picked == VoiceEngineMode.GEMINI_LIVE) {
+                                            it.geminiLiveDuplexEnabled
+                                        } else {
+                                            false
+                                        },
+                                    )
+                                }
                             },
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Speaking speed", style = type.body, color = ReetuColors.textPrimary)
-                            Text(
-                                "${String.format(Locale.US, "%.2f", editedProfile.voiceSpeed)}×",
-                                style = type.mono,
-                                color = ReetuColors.accent,
-                            )
-                        }
-                        Slider(
+                        VoiceSliderBlock(
+                            label = "Speaking speed",
                             value = editedProfile.voiceSpeed,
-                            onValueChange = { value ->
+                            valueRange = 0.6f..1.6f,
+                            valueText = { "${String.format(Locale.US, "%.2f", it)}×" },
+                            onCommit = { value ->
                                 onUpdate {
                                     AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
                                         p.copy(voiceSpeed = value)
                                     }
                                 }
                             },
-                            valueRange = 0.6f..1.6f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ReetuColors.accent,
-                                activeTrackColor = ReetuColors.accent,
-                                inactiveTrackColor = ReetuColors.surface3,
-                            ),
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Voice pitch", style = type.body, color = ReetuColors.textPrimary)
-                            Text(
-                                "${String.format(Locale.US, "%.2f", editedProfile.voicePitch)}×",
-                                style = type.mono,
-                                color = ReetuColors.accent,
-                            )
-                        }
-                        Slider(
+                        VoiceSliderBlock(
+                            label = "Voice pitch",
                             value = editedProfile.voicePitch,
-                            onValueChange = { value ->
+                            valueRange = 0.6f..1.6f,
+                            valueText = { "${String.format(Locale.US, "%.2f", it)}×" },
+                            onCommit = { value ->
                                 onUpdate {
                                     AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
                                         p.copy(voicePitch = value)
                                     }
                                 }
                             },
-                            valueRange = 0.6f..1.6f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ReetuColors.accent,
-                                activeTrackColor = ReetuColors.accent,
-                                inactiveTrackColor = ReetuColors.surface3,
-                            ),
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
@@ -482,6 +472,7 @@ fun VoiceSettingsScreen(
                         ReetuSelectionRow(
                             label = "VoxCPM2 voice preset",
                             value = VoxCpmVoiceCatalog.voiceLabel(editingAgent, editedProfile.voxcpmVoiceId),
+                            selectedCode = selectedVoxVoice.id,
                             options = VoxCpmVoiceCatalog.voiceOptionsFor(editingAgent),
                             onSelect = { picked ->
                                 onUpdate {
@@ -509,47 +500,26 @@ fun VoiceSettingsScreen(
                             colors = reetuTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("CFG guidance", style = type.bodySmall, color = ReetuColors.textPrimary)
-                            Text(
-                                String.format(Locale.US, "%.1f", editedProfile.voxcpmCfgValue),
-                                style = type.mono,
-                                color = ReetuColors.accent,
-                            )
-                        }
-                        Slider(
+                        VoiceSliderBlock(
+                            label = "CFG guidance",
                             value = editedProfile.voxcpmCfgValue,
-                            onValueChange = { value ->
+                            valueRange = 1.0f..4.0f,
+                            valueText = { String.format(Locale.US, "%.1f", it) },
+                            onCommit = { value ->
                                 onUpdate {
                                     AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
                                         p.copy(voxcpmCfgValue = value.coerceIn(1.0f, 4.0f))
                                     }
                                 }
                             },
-                            valueRange = 1.0f..4.0f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ReetuColors.accent,
-                                activeTrackColor = ReetuColors.accent,
-                                inactiveTrackColor = ReetuColors.surface3,
-                            ),
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Inference timesteps (DiT)", style = type.bodySmall, color = ReetuColors.textPrimary)
-                            Text(
-                                "${editedProfile.voxcpmInferenceSteps} steps",
-                                style = type.mono,
-                                color = ReetuColors.accent,
-                            )
-                        }
-                        Slider(
+                        VoiceSliderBlock(
+                            label = "Inference timesteps (DiT)",
                             value = editedProfile.voxcpmInferenceSteps.toFloat(),
-                            onValueChange = { value ->
+                            valueRange = 4f..20f,
+                            steps = 15,
+                            valueText = { "${it.roundToInt()} steps" },
+                            onCommit = { value ->
                                 val steps = value.roundToInt().coerceIn(4, 20)
                                 onUpdate {
                                     AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
@@ -557,13 +527,6 @@ fun VoiceSettingsScreen(
                                     }
                                 }
                             },
-                            valueRange = 4f..20f,
-                            steps = 15,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ReetuColors.accent,
-                                activeTrackColor = ReetuColors.accent,
-                                inactiveTrackColor = ReetuColors.surface3,
-                            ),
                         )
                         OutlinedTextField(
                             value = settings.voxcpmServerUrl,
@@ -676,6 +639,7 @@ fun VoiceSettingsScreen(
                         ReetuSelectionRow(
                             label = "Provider",
                             value = settings.transcriptionProvider.label,
+                            selectedCode = settings.transcriptionProvider.name,
                             options = TranscriptionProviderType.entries.map { it.name to it.label },
                             onSelect = { name ->
                                 val picked = TranscriptionProviderType.valueOf(name)
@@ -777,4 +741,41 @@ fun VoiceSettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun VoiceSliderBlock(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    valueText: (Float) -> String,
+    onCommit: (Float) -> Unit,
+    steps: Int = 0,
+) {
+    val type = LocalReetuTypography.current
+    var dragValue by remember(value) { mutableStateOf<Float?>(null) }
+    val shown = (dragValue ?: value).coerceIn(valueRange.start, valueRange.endInclusive)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = type.body, color = ReetuColors.textPrimary)
+        Text(valueText(shown), style = type.mono, color = ReetuColors.accent)
+    }
+    Slider(
+        value = shown,
+        onValueChange = { dragValue = it },
+        onValueChangeFinished = {
+            val finalValue = (dragValue ?: value).coerceIn(valueRange.start, valueRange.endInclusive)
+            dragValue = null
+            if (finalValue != value) onCommit(finalValue)
+        },
+        valueRange = valueRange,
+        steps = steps,
+        colors = SliderDefaults.colors(
+            thumbColor = ReetuColors.accent,
+            activeTrackColor = ReetuColors.accent,
+            inactiveTrackColor = ReetuColors.surface3,
+        ),
+    )
 }

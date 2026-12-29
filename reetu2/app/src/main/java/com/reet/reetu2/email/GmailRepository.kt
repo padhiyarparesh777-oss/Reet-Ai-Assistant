@@ -281,7 +281,7 @@ object GmailRepository {
             ?: " + this APK signing SHA-1"
         return "Google Play Services rejected Gmail OAuth (DEVELOPER_ERROR). " +
             "Register an Android OAuth 2.0 client in Google Cloud Console for $runtimePackageName$shaPart " +
-            "and enable the Gmail API (copy both in Settings -> Account). Meanwhile use Notification Access."
+            "and enable the Gmail API (copy both in Settings -> Account & Agents -> Sign in / profile). Meanwhile use Notification Access."
     }
 
     fun effectiveGoogleWebClientId(buildConfigId: String, customId: String): String {

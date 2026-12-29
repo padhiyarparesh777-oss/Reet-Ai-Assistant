@@ -210,7 +210,7 @@ object VoxCpmClient {
         val base = normalizeServerUrl(rawServerUrl)
         if (base.isEmpty()) {
             throw VoxCpmException(
-                "VoxCPM server URL not configured. Set your VoxCPM2 server or Space URL in Settings -> Voice & speech.",
+                "VoxCPM server URL not configured. Set your VoxCPM2 server or Space URL in Settings -> Voice & Gemini Live -> Voice, Gemini Live & Speech -> long-press Advanced & custom server.",
             )
         }
         val enforcedVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(agentId, voiceId)

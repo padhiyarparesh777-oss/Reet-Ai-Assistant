@@ -598,7 +598,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         geminiLiveTesting = false,
                         geminiLiveTestOk = false,
-                        geminiLiveTestResult = "Gemini API key missing. Add it in Settings -> AI providers.",
+                        geminiLiveTestResult = "Gemini API key missing. Add it in Settings -> AI Models & Memory -> AI providers & models.",
                     )
                 }
                 return@launch

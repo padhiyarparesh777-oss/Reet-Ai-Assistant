@@ -232,6 +232,8 @@ fun LongPressAdvancedCard(
                 .sizeIn(minHeight = 56.dp)
                 .clip(RoundedCornerShape(ReetuRadius.md))
                 .combinedClickable(
+                    onClickLabel = "Show long-press hint",
+                    onLongClickLabel = "Unlock advanced options",
                     onClick = {
                         if (expanded) {
                             expanded = false

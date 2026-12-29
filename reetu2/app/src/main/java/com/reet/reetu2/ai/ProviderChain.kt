@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
 object ProviderChain {
 
     const val ALL_FAILED_HINGLISH_ERROR =
-        "AI jawab nahi de pa raha. Settings → AI providers me key/connection test karo."
+        "AI jawab nahi de pa raha. Settings → AI Models & Memory me key/connection test karo."
 
     /** FreeLLMAPI auto strategies tried in order when an `auto*` model is selected. */
     val AUTO_AGENT_VARIANTS: List<String> = listOf(

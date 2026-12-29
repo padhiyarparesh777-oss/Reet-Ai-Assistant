@@ -70,7 +70,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -172,13 +171,17 @@ fun VoiceHudScreen(
     val liveState by chatViewModel.geminiLiveState.collectAsStateWithLifecycle()
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     var keyCheckSeq by remember { mutableIntStateOf(0) }
-    val hasGeminiKey by produceState(initialValue = false, keyCheckSeq, settings.voiceEngine, settings.activeAgent) {
-        value = chatViewModel.hasGeminiKeyForLive()
+    var hasGeminiKey by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(keyCheckSeq, settings.voiceEngine, settings.activeAgent) {
+        hasGeminiKey = null
+        hasGeminiKey = chatViewModel.hasGeminiKeyForLive()
     }
-    val useGeminiLiveDuplex = settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE &&
-        settings.geminiLiveDuplexEnabled &&
-        hasGeminiKey
+    val liveDuplexRequested = settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE &&
+        settings.geminiLiveDuplexEnabled
+    val liveKeyPending = liveDuplexRequested && hasGeminiKey == null
+    val useGeminiLiveDuplex = liveDuplexRequested && hasGeminiKey == true
     val useGeminiLiveDuplexLatest by rememberUpdatedState(useGeminiLiveDuplex)
+    val liveKeyPendingLatest by rememberUpdatedState(liveKeyPending)
     val visionState by ScreenVisionBus.state.collectAsStateWithLifecycle()
     val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
     val captionState by OrbCaptionBus.state.collectAsStateWithLifecycle()
@@ -271,11 +274,14 @@ fun VoiceHudScreen(
                 keyCheckSeq += 1
             }
             if (event == Lifecycle.Event.ON_STOP) {
+                continuousVoiceMode = false
                 startPending = false
                 speech.stop()
                 chatViewModel.stopGeminiLive()
+                VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 listening = false
                 transcribing = false
+                localActing = false
                 rmsLevel = 0f
                 OrbCaptionBus.finalizeUtterance()
             }
@@ -341,6 +347,11 @@ fun VoiceHudScreen(
     }
 
     fun startActiveVoiceCapture() {
+        if (liveKeyPendingLatest) {
+            startPending = false
+            continuousVoiceMode = false
+            return
+        }
         if (useGeminiLiveDuplexLatest) {
             startPending = false
             continuousVoiceMode = false
@@ -385,6 +396,10 @@ fun VoiceHudScreen(
     }
 
     fun beginListeningOrRequestMic() {
+        if (liveKeyPendingLatest) {
+            continuousVoiceMode = false
+            return
+        }
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO,
@@ -562,8 +577,9 @@ fun VoiceHudScreen(
     // Auto-start listening when triggered from Quick Settings tile or Floating Orb.
     // Consumption is hoisted to the activity shell so Back/rotation never replays it.
     val effectiveHandledAutoListenSeq = maxOf(handledAutoListenSeq, localHandledAutoListenSeq)
-    LaunchedEffect(autoListenTriggerSeq, effectiveHandledAutoListenSeq) {
+    LaunchedEffect(autoListenTriggerSeq, effectiveHandledAutoListenSeq, hasGeminiKey) {
         if (autoListenTriggerSeq > effectiveHandledAutoListenSeq) {
+            if (liveKeyPendingLatest) return@LaunchedEffect
             localHandledAutoListenSeq = autoListenTriggerSeq
             onAutoListenConsumed?.invoke(autoListenTriggerSeq)
             lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
@@ -733,6 +749,10 @@ fun VoiceHudScreen(
         if (latestSettings.vibrateOnTap) {
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
+        if (liveKeyPendingLatest) {
+            toast("Gemini key check ho raha hai — ek second...")
+            return
+        }
         if (liveSessionActive) {
             continuousVoiceMode = false
             startPending = false
@@ -844,11 +864,14 @@ fun VoiceHudScreen(
     )
 
     val onStopListeningOnly: () -> Unit = {
+        continuousVoiceMode = false
         startPending = false
         speech.stop()
         chatViewModel.stopGeminiLive()
+        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
         listening = false
         transcribing = false
+        localActing = false
         rmsLevel = 0f
     }
 
@@ -906,7 +929,10 @@ fun VoiceHudScreen(
                             onStopListeningOnly()
                             onOpenAccount()
                         },
-                        onOpenProviders = onOpenProviders,
+                        onOpenProviders = {
+                            onStopListeningOnly()
+                            onOpenProviders()
+                        },
                         onToggleVision = {
                             when (visionState.status) {
                                 ScreenVisionStatus.CAPTURING -> ScreenVisionBus.requestPause(context)
@@ -916,11 +942,13 @@ fun VoiceHudScreen(
                             }
                         },
                         onStopVision = { ScreenVisionBus.requestStop(context) },
-                        onOpenPermissions = onOpenPermissions,
+                        onOpenPermissions = {
+                            onStopListeningOnly()
+                            onOpenPermissions()
+                        },
                         onStopAgent = onStopAgentAll,
                         onOpenMemory = {
-                            speech.stop()
-                            listening = false
+                            onStopListeningOnly()
                             onOpenMemory()
                         },
                         onOpenExplore = {
@@ -965,73 +993,6 @@ fun VoiceHudScreen(
                         )
                     }
                 }
-            }
-            settings.jarvisModeEnabled -> {
-                JarvisHud(
-                    orbState = orbState,
-                    rmsLevel = effectiveRms,
-                    actingStepTick = actingTick,
-                    modelLabel = modelLabel,
-                    conversationCount = chatState.conversations.size,
-                    visionStatus = visionState.status,
-                    visionSharingActive = visionState.isSharingActive,
-                    autoReady = autoReady,
-                    isAgentBusy = isAgentBusy,
-                    caption = captionState,
-                    captionActive = captionActive,
-                    queuedVoice = queuedVoice,
-                    showIntro = showJarvisIntro,
-                    onIntroFinished = {
-                        showJarvisIntro = false
-                        onJarvisIntroConsumed()
-                    },
-                    onPrimaryOrbTap = ::handlePrimaryOrbOrMicTap,
-                    onOpenChat = {
-                        onStopListeningOnly()
-                        onOpenChat()
-                    },
-                    onShowRecent = { showRecentSheet = true },
-                    onOpenActivityLog = {
-                        onStopListeningOnly()
-                        onOpenActivityLog()
-                    },
-                    onOpenSettings = {
-                        onStopListeningOnly()
-                        onOpenSettings()
-                    },
-                    onOpenProviders = onOpenProviders,
-                    onToggleVision = {
-                        when (visionState.status) {
-                            ScreenVisionStatus.CAPTURING -> ScreenVisionBus.requestPause(context)
-                            ScreenVisionStatus.PAUSED -> ScreenVisionBus.requestResume(context)
-                            ScreenVisionStatus.STOPPED, ScreenVisionStatus.ERROR -> ScreenVisionBus.requestStart(context)
-                            else -> Unit
-                        }
-                    },
-                    onStopVision = { ScreenVisionBus.requestStop(context) },
-                    onOpenPermissions = onOpenPermissions,
-                    onStopAgent = onStopAgentAll,
-                    onOpenMemory = {
-                        speech.stop()
-                        listening = false
-                        onOpenMemory()
-                    },
-                    onOpenPrivacy = {
-                        speech.stop()
-                        listening = false
-                        onOpenPrivacy()
-                    },
-                    onClearQueue = chatViewModel::clearQueuedVoiceCommands,
-                    onExitJarvis = {
-                        onStopListeningOnly()
-                        scope.launch {
-                            app.settingsRepository.setJarvisModeEnabled(false)
-                            chatViewModel.refreshFromSettings()
-                            toast("Jarvis Mode off. Reetu wapas aa gayi.")
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
             settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER -> {
             val stickerSize = minOf(maxWidth * 0.62f, maxHeight * 0.34f).coerceIn(150.dp, 260.dp)
@@ -1078,7 +1039,10 @@ fun VoiceHudScreen(
                         onStopListeningOnly()
                         onOpenSettings()
                     },
-                    onOpenProviders = onOpenProviders,
+                    onOpenProviders = {
+                        onStopListeningOnly()
+                        onOpenProviders()
+                    },
                     onToggleVision = {
                         when (visionState.status) {
                             ScreenVisionStatus.CAPTURING -> ScreenVisionBus.requestPause(context)
@@ -1088,7 +1052,10 @@ fun VoiceHudScreen(
                         }
                     },
                     onStopVision = { ScreenVisionBus.requestStop(context) },
-                    onOpenPermissions = onOpenPermissions,
+                    onOpenPermissions = {
+                        onStopListeningOnly()
+                        onOpenPermissions()
+                    },
                     onStopAgent = onStopAgentAll,
                 )
 
@@ -1213,7 +1180,10 @@ fun VoiceHudScreen(
                             accessibilityGranted = permsSnapshot.accessibilityOn,
                             micGranted = permsSnapshot.micGranted,
                             notificationsGranted = permsSnapshot.notificationsGranted,
-                            onClick = onOpenPermissions,
+                            onClick = {
+                                onStopListeningOnly()
+                                onOpenPermissions()
+                            },
                         )
                     }
                 }
@@ -1226,23 +1196,19 @@ fun VoiceHudScreen(
                     orbState = orbState,
                     onPrimaryMicTap = ::handlePrimaryOrbOrMicTap,
                     onOpenChat = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenChat()
                     },
                     onOpenMemory = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenMemory()
                     },
                     onOpenPermissions = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenPermissions()
                     },
                     onOpenPrivacy = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenPrivacy()
                     },
                 )
@@ -1282,7 +1248,10 @@ fun VoiceHudScreen(
                         onStopListeningOnly()
                         onOpenSettings()
                     },
-                    onOpenProviders = onOpenProviders,
+                    onOpenProviders = {
+                        onStopListeningOnly()
+                        onOpenProviders()
+                    },
                     onToggleVision = {
                         when (visionState.status) {
                             ScreenVisionStatus.CAPTURING -> ScreenVisionBus.requestPause(context)
@@ -1292,7 +1261,10 @@ fun VoiceHudScreen(
                         }
                     },
                     onStopVision = { ScreenVisionBus.requestStop(context) },
-                    onOpenPermissions = onOpenPermissions,
+                    onOpenPermissions = {
+                        onStopListeningOnly()
+                        onOpenPermissions()
+                    },
                     onStopAgent = onStopAgentAll,
                 )
             }
@@ -1305,23 +1277,19 @@ fun VoiceHudScreen(
                     orbState = orbState,
                     onPrimaryMicTap = ::handlePrimaryOrbOrMicTap,
                     onOpenChat = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenChat()
                     },
                     onOpenMemory = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenMemory()
                     },
                     onOpenPermissions = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenPermissions()
                     },
                     onOpenPrivacy = {
-                        speech.stop()
-                        listening = false
+                        onStopListeningOnly()
                         onOpenPrivacy()
                     },
                 )
@@ -1355,6 +1323,7 @@ fun VoiceHudScreen(
                     TextButton(
                         onClick = {
                             showRecentSheet = false
+                            onStopListeningOnly()
                             onOpenChat()
                         },
                     ) {
@@ -1366,6 +1335,7 @@ fun VoiceHudScreen(
                     Surface(
                         onClick = {
                             showRecentSheet = false
+                            onStopListeningOnly()
                             onOpenConversation(convo.id)
                         },
                         shape = RoundedCornerShape(ReetuRadius.sm),

@@ -11,6 +11,12 @@ import android.os.Build
 /**
  * Routes REET/JARVIS speech to the phone's main bottom loudspeaker instead of the top
  * earpiece whenever no wired/Bluetooth headset is connected, and boosts speech loudness.
+ *
+ * - One-shot TTS uses the media usage path (`USAGE_MEDIA`) with an explicit built-in speaker
+ *   preference when no headset is connected.
+ * - Gemini Live duplex sessions use `USAGE_VOICE_COMMUNICATION` together with an explicit
+ *   communication-device selection of the built-in speaker, so Android's hardware echo
+ *   canceller keeps a valid output reference while audio still plays from the bottom speaker.
  */
 internal object VoiceSpeakerOutput {
 
@@ -23,9 +29,17 @@ internal object VoiceSpeakerOutput {
     internal const val SPEAKER_PCM_BOOST = 2.0f
     internal const val HEADSET_PCM_BOOST = 1.25f
 
+    /** Media-path attributes for one-shot TTS playback through the main loudspeaker. */
     fun loudspeakerAttributes(): AudioAttributes =
         AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+    /** Communication-path attributes for duplex Live audio (keeps hardware AEC aligned). */
+    fun liveDuplexAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
@@ -59,11 +73,21 @@ internal object VoiceSpeakerOutput {
     }
 
     /**
-     * Prefers the built-in bottom loudspeaker when no wired/Bluetooth headset is connected,
-     * maximizes track volume, and attaches a best-effort [LoudnessEnhancer]. Call before
-     * `track.play()` so device selection applies to the first frame.
+     * Routes one-shot TTS to the built-in bottom loudspeaker when no wired/Bluetooth headset
+     * is active, maximizes track volume, and attaches a best-effort [LoudnessEnhancer].
+     * Call before `track.play()` so device selection applies to the first frame.
      */
-    fun routeToLoudspeaker(context: Context, track: AudioTrack): LoudnessEnhancer? {
+    fun routeToLoudspeaker(context: Context, track: AudioTrack): LoudnessEnhancer? =
+        route(context, track, liveDuplex = false)
+
+    /**
+     * Routes a Gemini Live duplex track to the built-in bottom loudspeaker and selects it as
+     * the active communication device on Android 12+ so hardware AEC keeps its echo reference.
+     */
+    fun routeLiveDuplexToLoudspeaker(context: Context, track: AudioTrack): LoudnessEnhancer? =
+        route(context, track, liveDuplex = true)
+
+    private fun route(context: Context, track: AudioTrack, liveDuplex: Boolean): LoudnessEnhancer? {
         val audioManager = runCatching {
             context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         }.getOrNull()
@@ -77,7 +101,7 @@ internal object VoiceSpeakerOutput {
                 if (speaker != null) {
                     track.setPreferredDevice(speaker)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (liveDuplex && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val commSpeaker = audioManager.availableCommunicationDevices
                         .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     if (commSpeaker != null) {

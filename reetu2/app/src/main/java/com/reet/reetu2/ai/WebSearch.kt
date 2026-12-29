@@ -26,7 +26,7 @@ class WebSearchClient(private val providers: ProviderRepository) {
         if (clean.isEmpty()) return SearchOutcome.Failure("Nothing to search for.")
         return when (settings.searchProvider) {
             SearchProviderType.NONE -> SearchOutcome.NotConfigured(
-                "Web search is off. Add a Tavily or Brave key in Settings → Web & Image.",
+                "Web search is off. Add a Tavily or Brave key in Settings → Hidden Advanced (long-press) → Web search & proxy.",
             )
             SearchProviderType.TAVILY -> tavily(clean)
             SearchProviderType.BRAVE -> brave(clean)
@@ -37,7 +37,7 @@ class WebSearchClient(private val providers: ProviderRepository) {
     private suspend fun tavily(query: String): SearchOutcome {
         val key = providers.searchKey()
         if (key.isBlank()) {
-            return SearchOutcome.NotConfigured("Tavily key missing. Add it in Settings → Web & Image.")
+            return SearchOutcome.NotConfigured("Tavily key missing. Add it in Settings → Hidden Advanced (long-press) → Web search & proxy.")
         }
         val body = JSONObject()
             .put("api_key", key)
@@ -59,7 +59,7 @@ class WebSearchClient(private val providers: ProviderRepository) {
     private suspend fun brave(query: String): SearchOutcome {
         val key = providers.searchKey()
         if (key.isBlank()) {
-            return SearchOutcome.NotConfigured("Brave Search key missing. Add it in Settings → Web & Image.")
+            return SearchOutcome.NotConfigured("Brave Search key missing. Add it in Settings → Hidden Advanced (long-press) → Web search & proxy.")
         }
         val url = "https://api.search.brave.com/res/v1/web/search?q=" +
             URLEncoder.encode(query, "UTF-8") + "&count=5"
@@ -81,7 +81,7 @@ class WebSearchClient(private val providers: ProviderRepository) {
     private suspend fun custom(settings: AppSettings, query: String): SearchOutcome {
         val endpoint = settings.searchEndpoint.trim()
         if (endpoint.isBlank()) {
-            return SearchOutcome.NotConfigured("Custom search endpoint missing. Set it in Settings → Web & Image.")
+            return SearchOutcome.NotConfigured("Custom search endpoint missing. Set it in Settings → Hidden Advanced (long-press) → Web search & proxy.")
         }
         val key = providers.searchKey()
         val body = JSONObject()

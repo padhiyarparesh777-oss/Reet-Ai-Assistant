@@ -17,8 +17,10 @@ import com.reet.reetu2.voice.GeminiLiveSession
 import com.reet.reetu2.voice.GeminiTtsClient
 import com.reet.reetu2.voice.GeminiTtsException
 import com.reet.reetu2.voice.GeminiVoiceCatalog
+import com.reet.reetu2.voice.SpeechRequestGate
 import com.reet.reetu2.voice.VoiceSpeakerOutput
 import com.reet.reetu2.voice.VoxCpmTextProcessor
+import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import com.reet.reetu2.voice.WavAudioCodec
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -29,8 +31,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -467,6 +471,195 @@ class GeminiVoiceAndLiveTests {
         assertTrue("Negative speech must keep polarity", boosted[2] <= -4800)
         assertTrue("Peak must compress cleanly without wrap-around", boosted[3] in 25000..32500)
         assertTrue("Negative peak must compress cleanly without wrap-around", boosted[4] in -32500..-25000)
+    }
+
+    @Test
+    fun liveAsyncToolsGatingAndCancellationAndStatusParsing() {
+        val sampleTool = ToolSpec(
+            name = "open_app",
+            title = "Open App",
+            description = "Open an Android app by name",
+            argsSchema = "{\"app\":\"YouTube\"}",
+            argKeys = listOf("app"),
+            riskTier = RiskTier.T1_AUTO_SAFE,
+        )
+        val previewDecl = JSONObject(
+            GeminiLiveSession.buildSetupJson(
+                modelId = "gemini-3.1-flash-live-preview",
+                voiceName = "Aoede",
+                systemInstruction = "Preview",
+                tools = listOf(sampleTool),
+            ),
+        ).getJSONObject("setup")
+            .getJSONArray("tools").getJSONObject(0)
+            .getJSONArray("functionDeclarations").getJSONObject(0)
+        assertFalse("3.1 flash live preview rejects async NON_BLOCKING tools", previewDecl.has("behavior"))
+
+        val defaultDecl = JSONObject(
+            GeminiLiveSession.buildSetupJson(
+                modelId = "gemini-4-live",
+                voiceName = "Aoede",
+                systemInstruction = "Default",
+                tools = listOf(sampleTool),
+            ),
+        ).getJSONObject("setup")
+            .getJSONArray("tools").getJSONObject(0)
+            .getJSONArray("functionDeclarations").getJSONObject(0)
+        assertEquals("NON_BLOCKING", defaultDecl.getString("behavior"))
+
+        val cancelled = GeminiLiveSession.parseServerEvent(
+            JSONObject()
+                .put(
+                    "toolCallCancellation",
+                    JSONObject().put("ids", JSONArray().put("call_7").put("  ").put("call_8")),
+                )
+                .toString(),
+        )
+        assertEquals(listOf("call_7", "call_8"), cancelled.toolCallCancellations)
+
+        val nestedStatus = GeminiLiveSession.parseServerEvent(
+            JSONObject()
+                .put("interactionStatus", "IDLE")
+                .put("serverContent", JSONObject().put("interactionStatus", "IN_PROGRESS"))
+                .toString(),
+        )
+        assertEquals("IN_PROGRESS", nestedStatus.interactionStatus)
+
+        val rootStatus = GeminiLiveSession.parseServerEvent(
+            JSONObject().put("interactionStatus", "IDLE").toString(),
+        )
+        assertEquals("IDLE", rootStatus.interactionStatus)
+    }
+
+    @Test
+    fun geminiTtsParserRejectsMalformedBlankBase64AndTruncatedResponses() {
+        try {
+            GeminiTtsClient.extractAudioFromInteractionJson("")
+            fail("Blank body must fail")
+        } catch (expected: GeminiTtsException) {
+            assertTrue(expected.message.orEmpty().contains("empty", ignoreCase = true))
+        }
+        try {
+            GeminiTtsClient.extractAudioFromInteractionJson("{not-json")
+            fail("Malformed JSON must fail")
+        } catch (expected: GeminiTtsException) {
+            assertTrue(expected.message.orEmpty().contains("JSON", ignoreCase = true))
+        }
+        try {
+            GeminiTtsClient.extractAudioFromInteractionJson(
+                """{"steps":[{"content":[{"type":"audio","data":"%%%not-base64%%%"}]}]}""",
+            )
+            fail("Invalid base64 must fail")
+        } catch (expected: GeminiTtsException) {
+            assertTrue(expected.message.orEmpty().contains("base64", ignoreCase = true))
+        }
+
+        val payload = "\u007b\"ok\":true}".toByteArray(Charsets.UTF_8)
+        assertEquals(
+            "{\"ok\":true}",
+            GeminiTtsClient.readStreamText(ByteArrayInputStream(payload), payload.size, strict = true),
+        )
+        try {
+            GeminiTtsClient.readStreamText(
+                ByteArrayInputStream(payload),
+                expectedBytes = payload.size + 5,
+                strict = true,
+            )
+            fail("Short Content-Length must be treated as truncation")
+        } catch (expected: GeminiTtsException) {
+            assertTrue(expected.message.orEmpty().contains("truncated", ignoreCase = true))
+        }
+        val failingStream = object : InputStream() {
+            override fun read(): Int = throw IOException("boom")
+        }
+        try {
+            GeminiTtsClient.readStreamText(failingStream, strict = true)
+            fail("Read errors on 2xx bodies must propagate")
+        } catch (expected: GeminiTtsException) {
+            assertTrue(expected.message.orEmpty().contains("truncated", ignoreCase = true))
+        }
+        assertEquals("", GeminiTtsClient.readStreamText(failingStream, strict = false))
+    }
+
+    @Test
+    fun geminiTtsHttpEmptyAndMalformedResponsesFailClearly() {
+        LocalLoopbackHttpServer { req ->
+            when {
+                req.path.endsWith("/empty") -> LoopbackHttpResponse(200, "application/json", ByteArray(0))
+                req.path.endsWith("/malformed") -> LoopbackHttpResponse(
+                    200,
+                    "application/json",
+                    "{broken".toByteArray(Charsets.UTF_8),
+                )
+                else -> LoopbackHttpResponse(
+                    200,
+                    "application/json",
+                    """{"steps":[]}""".toByteArray(Charsets.UTF_8),
+                )
+            }
+        }.use { server ->
+            for (suffix in listOf("empty", "malformed", "no-audio")) {
+                try {
+                    GeminiTtsClient.synthesise(
+                        apiKey = "AIza_tts_test",
+                        text = "Hello",
+                        agentId = AgentId.REET,
+                        voiceName = "Aoede",
+                        interactionsUrl = "http://127.0.0.1:${server.port}/v1beta/interactions/$suffix",
+                    ) { _, _ -> }
+                    fail("Expected GeminiTtsException for $suffix response")
+                } catch (expected: GeminiTtsException) {
+                    assertTrue(expected.message.orEmpty().isNotBlank())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun selectionOptionsExposeCanonicalCodesMatchingDisplayLabels() {
+        val liveOptions = GeminiVoiceCatalog.liveModelOptions()
+        for (spec in GeminiVoiceCatalog.LIVE_MODELS) {
+            assertEquals(spec.id, GeminiVoiceCatalog.liveModelSpec(spec.id).id)
+            val match = liveOptions.firstOrNull { it.first == spec.id }
+            assertNotNull("Live model option code missing for ${spec.id}", match)
+            assertTrue(match!!.second.startsWith(spec.displayName))
+        }
+        val ttsOptions = GeminiVoiceCatalog.ttsModelOptions()
+        for (spec in GeminiVoiceCatalog.TTS_MODELS) {
+            assertEquals(spec.id, GeminiVoiceCatalog.ttsModelSpec(spec.id).id)
+            val match = ttsOptions.firstOrNull { it.first == spec.id }
+            assertNotNull("TTS model option code missing for ${spec.id}", match)
+            assertTrue(match!!.second.startsWith(spec.displayName))
+        }
+        for (agent in AgentId.entries) {
+            val enforcedGemini = GeminiVoiceCatalog.enforceVoiceForAgent(agent, "wrong")
+            val geminiOption = GeminiVoiceCatalog.voiceOptionsFor(agent).firstOrNull { it.first == enforcedGemini.name }
+            assertNotNull("Gemini voice option code missing for $agent", geminiOption)
+            assertEquals(enforcedGemini.dropdownLabel, geminiOption!!.second)
+
+            val enforcedVox = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, "wrong")
+            val voxOption = VoxCpmVoiceCatalog.voiceOptionsFor(agent).firstOrNull { it.first == enforcedVox.id }
+            assertNotNull("VoxCPM voice option code missing for $agent", voxOption)
+            assertEquals(enforcedVox.dropdownLabel, voxOption!!.second)
+        }
+        for (lang in GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES) {
+            assertTrue(
+                "Speech language code ${lang.speechTag} must be selectable",
+                GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES.any { it.speechTag == lang.speechTag },
+            )
+        }
+    }
+
+    @Test
+    fun speechRequestGateInvalidatesCancelledTokens() {
+        val gate = SpeechRequestGate()
+        val first = gate.begin()
+        assertTrue(gate.isCurrent(first))
+        gate.cancel()
+        assertFalse(gate.isCurrent(first))
+        val second = gate.begin()
+        assertTrue(gate.isCurrent(second))
+        assertFalse(gate.isCurrent(first))
     }
 
     private fun encodePcm16Wav(samples: ShortArray, sampleRate: Int): ByteArray {

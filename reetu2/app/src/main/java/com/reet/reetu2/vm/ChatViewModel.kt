@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.reet.reetu2.ReetApp
 import com.reet.reetu2.ai.ActionGate
 import com.reet.reetu2.ai.AgentLoopRunner
+import com.reet.reetu2.ai.CallValidationResult
 import com.reet.reetu2.ai.ChatEngine
 import com.reet.reetu2.ai.ChatTurn
 import com.reet.reetu2.ai.ConfirmIntent
@@ -89,6 +90,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -199,6 +201,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var geminiLiveSession: GeminiLiveSession? = null
+    private var liveStartJob: Job? = null
 
     private fun liveSession(): GeminiLiveSession = geminiLiveSession ?: GeminiLiveSession(
         context = app,
@@ -209,6 +212,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         onError = { message ->
             _state.update { it.copy(banner = message) }
             publishCaptionStatus(message)
+            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
         },
     ).also { session ->
         geminiLiveSession = session
@@ -233,18 +237,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun startGeminiLive() {
         stop()
         stopSpeaking()
-        viewModelScope.launch {
+        liveStartJob?.cancel()
+        val job = viewModelScope.launch {
             val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val geminiKey = withContext(Dispatchers.IO) { app.providerRepository.geminiKey() }
+            if (!isActive) return@launch
             if (geminiKey.isBlank()) {
-                val msg = "Gemini API key missing for Live mode. Add it in Settings -> AI providers."
+                val msg = "Gemini API key missing for Live mode. Add it in Settings -> AI Models & Memory -> AI providers & models."
                 _state.update { it.copy(banner = msg) }
                 publishCaptionStatus(msg)
+                VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
                 return@launch
             }
             val agent = AgentConfigPolicy.activeAgent(current)
             val profile = AgentConfigPolicy.profileFor(current, agent)
             val perms = withContext(Dispatchers.IO) { PermissionHub.snapshot(app) }
+            if (!isActive) return@launch
             val allowedTools = AgentConfigPolicy.filterAllowedTools(profile, toToolPermissions(perms))
             VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
             liveSession().start(
@@ -254,38 +262,102 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 tools = allowedTools,
             )
         }
+        liveStartJob = job
     }
 
     fun stopGeminiLive() {
+        liveStartJob?.cancel()
+        liveStartJob = null
+        val wasActive = geminiLiveSession?.isActive() == true
         geminiLiveSession?.stop()
+        if (wasActive || VoiceSessionBus.active.value) {
+            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+        }
     }
 
     private suspend fun executeLiveToolCall(call: PhoneActionCall): String {
         val currentSettings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
-        val (allowed, blockedReason) = actionToolGate(currentSettings, call.tool)
+        val validation = PhoneActionProtocol.validateAndSanitizeCall(call)
+        if (validation is CallValidationResult.Invalid) {
+            AgentActivityLog.record(
+                phase = AgentPhase.SAFETY_CHECK,
+                title = "Live tool rejected",
+                detail = validation.reason,
+                ok = false,
+            )
+            return validation.reason
+        }
+        val sanitized = (validation as CallValidationResult.Valid).call
+        val (allowed, blockedReason) = actionToolGate(currentSettings, sanitized.tool)
         if (!allowed) {
             AgentActivityLog.record(
                 phase = AgentPhase.SAFETY_CHECK,
-                title = "${ToolCatalog.titleFor(call.tool)} blocked",
+                title = "${ToolCatalog.titleFor(sanitized.tool)} blocked",
                 detail = blockedReason,
                 ok = false,
             )
             return blockedReason
         }
+        val enriched = enrichCallForGate(sanitized)
+        val preflight = PhoneControlManager.preflightTarget(app, enriched, currentSettings)
+        if (preflight.error != null) {
+            val err = preflight.error
+            AgentActivityLog.record(
+                phase = AgentPhase.SAFETY_CHECK,
+                title = "${ToolCatalog.titleFor(sanitized.tool)} preflight failed",
+                detail = err.message,
+                ok = false,
+            )
+            return err.message
+        }
+        val gatedCall = preflight.call
+        when (val decision = ActionGate.evaluate(gatedCall)) {
+            is GateDecision.Refuse -> {
+                AgentActivityLog.record(
+                    phase = AgentPhase.SAFETY_CHECK,
+                    title = "${ToolCatalog.titleFor(gatedCall.tool)} refused",
+                    detail = decision.reason,
+                    ok = false,
+                )
+                return decision.reason
+            }
+            is GateDecision.RequireConfirmation -> {
+                AgentActivityLog.record(
+                    phase = AgentPhase.SAFETY_CHECK,
+                    title = "${ToolCatalog.titleFor(gatedCall.tool)} needs confirmation",
+                    detail = decision.detail,
+                    ok = false,
+                )
+                return "Confirmation required before running '${gatedCall.tool}': ${decision.promptHinglish} Use Chat to confirm this sensitive action."
+            }
+            is GateDecision.Allow -> {
+                if (!currentSettings.autoExecuteActions) {
+                    val (prompt, detail) = ActionGate.confirmationPrompt(decision.call)
+                    AgentActivityLog.record(
+                        phase = AgentPhase.SAFETY_CHECK,
+                        title = "${ToolCatalog.titleFor(gatedCall.tool)} needs confirmation",
+                        detail = detail,
+                        ok = false,
+                    )
+                    return "Confirmation required before running '${gatedCall.tool}': $prompt Enable Direct fast-path or confirm in Chat."
+                }
+            }
+        }
+        val callToRun = gatedCall
         AgentActivityLog.record(
             phase = AgentPhase.EXECUTING,
-            title = "Live tool · ${ToolCatalog.titleFor(call.tool)}",
-            detail = AgentLoopRunner.formatArgsSummary(call.args),
+            title = "Live tool · ${ToolCatalog.titleFor(callToRun.tool)}",
+            detail = AgentLoopRunner.formatArgsSummary(callToRun.args),
         )
         val token = AgentActionCoordinator.currentToken()
         val result = withContext(Dispatchers.Main.immediate) {
             AgentActionCoordinator.runExclusiveUi(token) {
-                PhoneControlManager.execute(app, call, currentSettings)
+                PhoneControlManager.execute(app, callToRun, currentSettings)
             }
         }
         AgentActivityLog.record(
             phase = AgentPhase.VERIFYING,
-            title = "Live tool · ${ToolCatalog.titleFor(call.tool)}",
+            title = "Live tool · ${ToolCatalog.titleFor(callToRun.tool)}",
             detail = result.message,
             ok = result.ok,
         )
@@ -408,7 +480,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (agentChanged) {
                     // Instantly halt previous personality's voice so REET/JARVIS never bleed across a switch.
+                    val wasLive = geminiLiveSession?.isActive() == true
                     stopSpeaking()
+                    if (wasLive) {
+                        geminiLiveSession?.stop()
+                        if (effective.voiceEngine == VoiceEngineMode.GEMINI_LIVE && effective.geminiLiveDuplexEnabled) {
+                            startGeminiLive()
+                        }
+                    }
                     warmUpVoiceEngine()
                     if (!isRequestActive() && !_state.value.isStreaming) {
                         restoreAgentConversation(nextAgent, effective)
@@ -979,7 +1058,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (!configured) {
                     _state.update {
                         it.copy(
-                            banner = "Audio attached. Configure transcription in Settings → Voice to transcribe automatically.",
+                            banner = "Audio attached. Configure transcription in Settings → Voice & Gemini Live → Voice, Gemini Live & Speech to transcribe automatically.",
                         )
                     }
                 } else {
@@ -1048,7 +1127,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
             val banner = if (next && settings.searchProvider == SearchProviderType.NONE) {
-                "Web search is on, but no search provider is configured. Add a Tavily or Brave key in Settings → Web & Image."
+                "Web search is on, but no search provider is configured. Add a Tavily or Brave key in Settings → Hidden Advanced (long-press) → Web search & proxy."
             } else {
                 null
             }
@@ -2288,9 +2367,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         requestGuard.cancelActive()
         streamingJob?.cancel()
         streamingJob = null
-        VoiceSessionBus.publish(
-            if (VoiceSessionBus.active.value) VoiceSessionState.LISTENING_AGAIN else VoiceSessionState.STOPPED,
-        )
+        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
         AgentActivityLog.record(
             phase = AgentPhase.STOPPED,
             title = "Stopped by user",
@@ -2567,7 +2644,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         } else if (attachment.kind == AttachmentKind.AUDIO) {
                             append("\n\n[Audio file attached: ${attachment.name}. ")
                             append("Audio transcription is not configured; ")
-                            append("configure it in Settings → Voice or describe what matters from it.]")
+                            append("configure it in Settings → Voice & Gemini Live → Voice, Gemini Live & Speech or describe what matters from it.]")
                         } else if (attachment.kind == AttachmentKind.VIDEO) {
                             append("\n\n[Video file attached: ${attachment.name}. ")
                             append("Video understanding is not enabled in this build; ")

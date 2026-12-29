@@ -136,6 +136,7 @@ fun ProvidersScreen(
                             ReetuSelectionRow(
                                 label = "Active model",
                                 value = activeModel?.let { "${it.label} · ${it.providerLabel}" } ?: "Auto",
+                                selectedCode = activeModel?.key,
                                 options = usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
                                 onSelect = { key ->
                                     viewModel.updateSettings {

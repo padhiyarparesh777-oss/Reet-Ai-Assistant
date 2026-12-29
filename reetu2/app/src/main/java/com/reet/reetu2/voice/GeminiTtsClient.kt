@@ -2,8 +2,10 @@ package com.reet.reetu2.voice
 
 import com.reet.reetu2.core.AgentId
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -97,7 +99,14 @@ object GeminiTtsClient {
     }
 
     internal fun extractAudioFromInteractionJson(rawJson: String): Pair<ByteArray, String>? {
-        val root = JSONObject(rawJson)
+        if (rawJson.isBlank()) {
+            throw GeminiTtsException("Gemini TTS returned an empty response.")
+        }
+        val root = try {
+            JSONObject(rawJson)
+        } catch (e: JSONException) {
+            throw GeminiTtsException("Gemini TTS returned malformed JSON.", e)
+        }
         val steps = root.optJSONArray("steps") ?: return null
         for (i in 0 until steps.length()) {
             val step = steps.optJSONObject(i) ?: continue
@@ -107,7 +116,11 @@ object GeminiTtsClient {
                 if (part.optString("type") == "audio") {
                     val b64 = part.optString("data")
                     if (b64.isNotBlank()) {
-                        val bytes = Base64.getDecoder().decode(b64)
+                        val bytes = try {
+                            Base64.getDecoder().decode(b64)
+                        } catch (e: IllegalArgumentException) {
+                            throw GeminiTtsException("Gemini TTS returned invalid base64 audio.", e)
+                        }
                         val mime = part.optString("mime_type", "audio/wav")
                         return bytes to mime
                     }
@@ -131,7 +144,7 @@ object GeminiTtsClient {
     ): GeminiTtsStats {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
-            throw GeminiTtsException("Gemini API key is missing. Add it in Settings -> AI providers.")
+            throw GeminiTtsException("Gemini API key is missing. Add it in Settings -> AI Models & Memory -> AI providers & models.")
         }
         val cleanText = VoxCpmTextProcessor.prepareSpeechText(text)
         if (cleanText.isBlank()) {
@@ -162,9 +175,20 @@ object GeminiTtsClient {
         return try {
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
-            val rawBody = readStreamText(if (code in 200..299) conn.inputStream else conn.errorStream)
-            if (code !in 200..299) {
+            val success = code in 200..299
+            val stream = try {
+                if (success) conn.inputStream else conn.errorStream
+            } catch (e: IOException) {
+                if (success) throw GeminiTtsException("Gemini TTS response could not be read.", e)
+                null
+            }
+            val expectedBytes = if (success && conn.contentEncoding.isNullOrBlank()) conn.contentLength else -1
+            val rawBody = readStreamText(stream, expectedBytes, strict = success)
+            if (!success) {
                 throw GeminiTtsException(friendlyHttpError(code, rawBody))
+            }
+            if (rawBody.isBlank()) {
+                throw GeminiTtsException("Gemini TTS returned an empty response.")
             }
             if (shouldStop()) {
                 val ms = (System.nanoTime() - t0) / 1_000_000L
@@ -203,15 +227,42 @@ object GeminiTtsClient {
         }
     }
 
-    private fun readStreamText(stream: InputStream?): String {
-        if (stream == null) return ""
-        return try {
-            val out = ByteArrayOutputStream()
-            stream.copyTo(out)
-            out.toString(Charsets.UTF_8.name())
-        } catch (_: Throwable) {
-            ""
+    /**
+     * Reads a response body. Strict mode (2xx responses) surfaces read failures, truncated
+     * bodies (short Content-Length) and empty bodies instead of silently returning partial data.
+     */
+    internal fun readStreamText(
+        stream: InputStream?,
+        expectedBytes: Int = -1,
+        strict: Boolean = false,
+    ): String {
+        if (stream == null) {
+            if (strict) throw GeminiTtsException("Gemini TTS returned an empty response.")
+            return ""
         }
+        val out = ByteArrayOutputStream()
+        try {
+            stream.use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n > 0) out.write(buf, 0, n)
+                }
+            }
+        } catch (e: IOException) {
+            if (strict) {
+                throw GeminiTtsException("Gemini TTS response was interrupted or truncated.", e)
+            }
+            return ""
+        }
+        val bytes = out.toByteArray()
+        if (strict && expectedBytes >= 0 && bytes.size < expectedBytes) {
+            throw GeminiTtsException(
+                "Gemini TTS response was truncated (${bytes.size} of $expectedBytes bytes).",
+            )
+        }
+        return String(bytes, Charsets.UTF_8)
     }
 
     internal fun friendlyHttpError(code: Int, rawBody: String): String {
@@ -219,7 +270,7 @@ object GeminiTtsClient {
             JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
         }.getOrDefault("").ifBlank { rawBody.trim().take(180) }
         return when {
-            code == 401 || code == 403 -> "Gemini API key rejected (HTTP $code). Check your key in Settings -> AI providers."
+            code == 401 || code == 403 -> "Gemini API key rejected (HTTP $code). Check your key in Settings -> AI Models & Memory -> AI providers & models."
             code == 429 -> "Gemini TTS rate/quota limit hit (HTTP 429). Try Gemini 3.8 Flash-Lite TTS or check quota."
             code == 503 -> "Gemini TTS temporarily busy (503). Retry shortly."
             msg.isNotBlank() -> "Gemini TTS HTTP $code: $msg"

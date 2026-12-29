@@ -306,6 +306,7 @@ fun PersonaAgentScreen(
                             ReetuSelectionRow(
                                 label = "Primary model",
                                 value = activeModel?.let { "${it.label} · ${it.providerLabel}" } ?: "Auto",
+                                selectedCode = activeModel?.key,
                                 options = usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
                                 onSelect = { key ->
                                     onUpdate {
@@ -317,6 +318,7 @@ fun PersonaAgentScreen(
                             ReetuSelectionRow(
                                 label = "Fallback model",
                                 value = if (editedProfile.fallbackModelKey.isBlank()) "Auto failover" else fallbackModel?.label ?: "Auto",
+                                selectedCode = editedProfile.fallbackModelKey,
                                 options = listOf("" to "Auto failover") + usableModels.map { it.key to "${it.label} · ${it.providerLabel}" },
                                 onSelect = { key ->
                                     onUpdate {
@@ -343,6 +345,7 @@ fun PersonaAgentScreen(
                         ReetuSelectionRow(
                             label = "Reply language",
                             value = langLabel,
+                            selectedCode = editedProfile.language,
                             options = replyLanguageOptions,
                             onSelect = { code ->
                                 onUpdate {

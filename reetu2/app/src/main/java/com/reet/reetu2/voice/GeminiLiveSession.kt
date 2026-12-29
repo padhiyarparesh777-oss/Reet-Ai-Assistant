@@ -21,11 +21,13 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -36,10 +38,12 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
 enum class GeminiLivePhase {
@@ -129,8 +133,15 @@ class GeminiLiveSession(
         val samples: ShortArray,
     )
 
+    private val activeSessionSeq = AtomicLong(0L)
+
+    /** Serializes session start/stop/transport termination so stale callbacks cannot touch new sessions. */
+    private val sessionLock = Any()
+
     @Volatile
-    private var activeSessionSeq = 0L
+    private var micJob: Job? = null
+
+    private val cancelledToolIds = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var activeAgent: AgentId = AgentId.REET
@@ -140,6 +151,8 @@ class GeminiLiveSession(
 
     private val userTranscriptBuf = StringBuilder()
     private val assistantTranscriptBuf = StringBuilder()
+
+    private fun isCurrentSeq(seq: Long): Boolean = activeSessionSeq.get() == seq
 
     fun isActive(): Boolean {
         val p = _state.value.phase
@@ -158,8 +171,8 @@ class GeminiLiveSession(
     ) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
-            val msg = "Gemini API key needed for Live voice. Set it in Settings -> AI providers."
-            _state.value = _state.value.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg)
+            val msg = "Gemini API key needed for Live voice. Set it in Settings -> AI Models & Memory -> AI providers & models."
+            _state.update { it.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg) }
             onError?.invoke(msg)
             return
         }
@@ -167,30 +180,14 @@ class GeminiLiveSession(
             PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
             val msg = "Microphone permission chahiye Gemini Live ke liye."
-            _state.value = _state.value.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg)
+            _state.update { it.copy(phase = GeminiLivePhase.ERROR, statusDetail = msg) }
             onError?.invoke(msg)
             return
         }
 
-        stop()
-        val seq = ++activeSessionSeq
-        activeAgent = agentId
         val modelSpec = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
-        activeModelId = modelSpec.id
         val enforcedVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agentId, settings.geminiVoiceName)
         val instruction = GeminiVoiceCatalog.buildLiveSystemInstruction(agentId, settings)
-
-        userTranscriptBuf.setLength(0)
-        assistantTranscriptBuf.setLength(0)
-        _state.value = GeminiLiveState(
-            phase = GeminiLivePhase.CONNECTING,
-            modelId = modelSpec.id,
-            voiceName = enforcedVoice.name,
-            agentId = agentId,
-            statusDetail = "Connecting ${modelSpec.displayName} (${enforcedVoice.name})...",
-        )
-        OrbCaptionBus.publishStatus("Connecting Gemini Live (${enforcedVoice.name})...")
-
         val wsUrl = wsUrlOverride ?: buildWebSocketUrl(cleanKey)
         val setupPayload = buildSetupJson(
             modelId = modelSpec.id,
@@ -198,53 +195,71 @@ class GeminiLiveSession(
             systemInstruction = instruction,
             tools = tools,
         )
-
         val request = Request.Builder().url(wsUrl).build()
-        val ws = okHttp.newWebSocket(
-            request,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (activeSessionSeq != seq) {
-                        runCatching { webSocket.close(1000, "Stale session") }
-                        return
+
+        synchronized(sessionLock) {
+            // Invalidate any previous session before tearing down its transport.
+            val seq = activeSessionSeq.incrementAndGet()
+            closeActiveLocked()
+            activeAgent = agentId
+            activeModelId = modelSpec.id
+            userTranscriptBuf.setLength(0)
+            assistantTranscriptBuf.setLength(0)
+            _state.value = GeminiLiveState(
+                phase = GeminiLivePhase.CONNECTING,
+                modelId = modelSpec.id,
+                voiceName = enforcedVoice.name,
+                agentId = agentId,
+                statusDetail = "Connecting ${modelSpec.displayName} (${enforcedVoice.name})...",
+            )
+            OrbCaptionBus.publishStatus("Connecting Gemini Live (${enforcedVoice.name})...")
+
+            val ws = okHttp.newWebSocket(
+                request,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (!isCurrentSeq(seq)) {
+                            runCatching { webSocket.close(1000, "Stale session") }
+                            return
+                        }
+                        webSocket.send(setupPayload)
                     }
-                    webSocket.send(setupPayload)
-                }
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (activeSessionSeq != seq) return
-                    handleServerJson(webSocket, seq, text)
-                }
-
-                override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                    if (activeSessionSeq != seq) return
-                    handleServerJson(webSocket, seq, bytes.utf8())
-                }
-
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    if (activeSessionSeq != seq) return
-                    runCatching { webSocket.close(1000, null) }
-                    val error = if (code != 1000) {
-                        "Gemini Live closed ($code)${if (reason.isNotBlank()) ": $reason" else ""}"
-                    } else {
-                        null
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (!isCurrentSeq(seq)) return
+                        handleServerJson(webSocket, seq, text)
                     }
-                    terminateTransport(seq, error)
-                }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (activeSessionSeq != seq) return
-                    terminateTransport(seq, null)
-                }
+                    override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                        if (!isCurrentSeq(seq)) return
+                        handleServerJson(webSocket, seq, bytes.utf8())
+                    }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (activeSessionSeq != seq) return
-                    val msg = t.message?.takeIf { it.isNotBlank() } ?: "Gemini Live connection failed."
-                    terminateTransport(seq, msg)
-                }
-            },
-        )
-        webSocket = ws
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        if (!isCurrentSeq(seq)) return
+                        runCatching { webSocket.close(1000, null) }
+                        val error = if (code != 1000) {
+                            "Gemini Live closed ($code)${if (reason.isNotBlank()) ": $reason" else ""}"
+                        } else {
+                            null
+                        }
+                        terminateTransport(seq, error)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        if (!isCurrentSeq(seq)) return
+                        terminateTransport(seq, null)
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (!isCurrentSeq(seq)) return
+                        val msg = t.message?.takeIf { it.isNotBlank() } ?: "Gemini Live connection failed."
+                        terminateTransport(seq, msg)
+                    }
+                },
+            )
+            webSocket = ws
+        }
     }
 
     fun sendText(prompt: String) {
@@ -255,25 +270,9 @@ class GeminiLiveSession(
     }
 
     fun stop() {
-        val seq = ++activeSessionSeq
-        stopInternal(seq)
-    }
-
-    fun shutdown() {
-        stop()
-        scope.cancel()
-        audioExecutor.shutdownNow()
-        okHttp.dispatcher.executorService.shutdown()
-    }
-
-    private fun stopInternal(expectedSeq: Long) {
-        val ws = webSocket
-        webSocket = null
-        clearPlaybackQueue()
-        runCatching { ws?.send(buildAudioStreamEndJson()) }
-        runCatching { ws?.close(1000, "User stopped") }
-        stopCaptureAndPlayback()
-        if (activeSessionSeq == expectedSeq) {
+        synchronized(sessionLock) {
+            activeSessionSeq.incrementAndGet()
+            closeActiveLocked()
             OrbAudioBus.clearListening()
             OrbAudioBus.clearSpeaking()
             _state.value = GeminiLiveState(
@@ -285,46 +284,71 @@ class GeminiLiveSession(
         }
     }
 
-    /** Handles server-initiated close/failure exactly once and releases mic, playback and audio state. */
-    private fun terminateTransport(seq: Long, errorMessage: String?) {
-        if (activeSessionSeq != seq) return
-        // Invalidate the session seq first so the mic loop exits and stale playback skips.
-        activeSessionSeq = seq + 1
+    fun shutdown() {
+        stop()
+        scope.cancel()
+        audioExecutor.shutdownNow()
+        okHttp.dispatcher.executorService.shutdown()
+    }
+
+    /** Must be called while holding [sessionLock]. */
+    private fun closeActiveLocked() {
         val ws = webSocket
         webSocket = null
-        if (errorMessage == null) runCatching { ws?.close(1000, "Closed") }
         clearPlaybackQueue()
+        runCatching { ws?.send(buildAudioStreamEndJson()) }
+        runCatching { ws?.close(1000, "Session ended") }
+        cancelledToolIds.clear()
         stopCaptureAndPlayback()
-        OrbAudioBus.clearListening()
-        OrbAudioBus.clearSpeaking()
-        if (errorMessage != null) {
-            _state.value = _state.value.copy(
-                phase = GeminiLivePhase.ERROR,
-                statusDetail = errorMessage,
-                micRms = 0f,
-            )
-            OrbCaptionBus.publishStatus(errorMessage)
-            onError?.invoke(errorMessage)
-        } else {
-            _state.value = GeminiLiveState(
-                phase = GeminiLivePhase.DISCONNECTED,
-                modelId = activeModelId,
-                voiceName = _state.value.voiceName,
-                agentId = activeAgent,
-            )
-            OrbCaptionBus.publishStatus("Live call ended.")
+    }
+
+    /** Handles server-initiated close/failure exactly once and releases mic, playback and audio state. */
+    private fun terminateTransport(seq: Long, errorMessage: String?) {
+        synchronized(sessionLock) {
+            if (!isCurrentSeq(seq)) return
+            // Invalidate the session seq first so the mic loop exits and stale playback skips.
+            activeSessionSeq.incrementAndGet()
+            val ws = webSocket
+            webSocket = null
+            if (errorMessage == null) runCatching { ws?.close(1000, "Closed") }
+            clearPlaybackQueue()
+            cancelledToolIds.clear()
+            stopCaptureAndPlayback()
+            OrbAudioBus.clearListening()
+            OrbAudioBus.clearSpeaking()
+            if (errorMessage != null) {
+                _state.update {
+                    it.copy(
+                        phase = GeminiLivePhase.ERROR,
+                        statusDetail = errorMessage,
+                        micRms = 0f,
+                    )
+                }
+                OrbCaptionBus.publishStatus(errorMessage)
+            } else {
+                _state.value = GeminiLiveState(
+                    phase = GeminiLivePhase.DISCONNECTED,
+                    modelId = activeModelId,
+                    voiceName = _state.value.voiceName,
+                    agentId = activeAgent,
+                )
+                OrbCaptionBus.publishStatus("Live call ended.")
+            }
         }
+        if (errorMessage != null) onError?.invoke(errorMessage)
     }
 
     private fun handleServerJson(ws: WebSocket, seq: Long, raw: String) {
         val event = runCatching { parseServerEvent(raw) }.getOrNull() ?: return
-        if (activeSessionSeq != seq) return
+        if (!isCurrentSeq(seq)) return
 
         if (event.setupComplete) {
-            _state.value = _state.value.copy(
-                phase = GeminiLivePhase.LISTENING,
-                statusDetail = "${_state.value.modelId} · ${_state.value.voiceName} live",
-            )
+            _state.update {
+                it.copy(
+                    phase = GeminiLivePhase.LISTENING,
+                    statusDetail = "${it.modelId} · ${it.voiceName} live",
+                )
+            }
             OrbCaptionBus.publishStatus("Live · Speak anytime")
             startMicStreaming(ws, seq)
         }
@@ -335,29 +359,33 @@ class GeminiLiveSession(
             pendingTurnEnd = false
             flushAudioTrack()
             OrbAudioBus.clearSpeaking()
-            if (_state.value.phase == GeminiLivePhase.SPEAKING) {
-                _state.value = _state.value.copy(phase = GeminiLivePhase.LISTENING)
+            _state.update { state ->
+                if (state.phase == GeminiLivePhase.SPEAKING) state.copy(phase = GeminiLivePhase.LISTENING) else state
             }
+        }
+
+        if (event.toolCallCancellations.isNotEmpty()) {
+            cancelledToolIds.addAll(event.toolCallCancellations)
         }
 
         if (event.inputTranscript.isNotBlank()) {
             userTranscriptBuf.append(event.inputTranscript)
             val txt = userTranscriptBuf.toString().trim()
-            _state.value = _state.value.copy(userTranscript = txt)
+            _state.update { it.copy(userTranscript = txt) }
             OrbCaptionBus.publishUtterance(txt, final = false)
         }
 
         if (event.outputTranscript.isNotBlank()) {
             assistantTranscriptBuf.append(event.outputTranscript)
             val txt = assistantTranscriptBuf.toString().trim()
-            _state.value = _state.value.copy(assistantTranscript = txt)
+            _state.update { it.copy(assistantTranscript = txt) }
             OrbCaptionBus.publishReply(txt)
         }
 
         if (event.audioChunksBase64.isNotEmpty()) {
             OrbAudioBus.clearListening()
-            if (_state.value.phase != GeminiLivePhase.SPEAKING) {
-                _state.value = _state.value.copy(phase = GeminiLivePhase.SPEAKING)
+            _state.update { state ->
+                if (state.phase != GeminiLivePhase.SPEAKING) state.copy(phase = GeminiLivePhase.SPEAKING) else state
             }
             for (b64 in event.audioChunksBase64) {
                 val pcmBytes = runCatching { Base64.getDecoder().decode(b64) }.getOrNull() ?: continue
@@ -368,24 +396,27 @@ class GeminiLiveSession(
 
         if (event.toolCalls.isNotEmpty()) {
             OrbAudioBus.clearListening()
-            _state.value = _state.value.copy(phase = GeminiLivePhase.THINKING)
+            _state.update { it.copy(phase = GeminiLivePhase.THINKING) }
+            val calls = event.toolCalls
             scope.launch {
                 val responses = JSONArray()
-                for (tc in event.toolCalls) {
+                for (tc in calls) {
+                    if (tc.id.isNotBlank() && tc.id in cancelledToolIds) continue
                     val resultText = if (onExecuteTool != null) {
                         runCatching { onExecuteTool.invoke(PhoneActionCall(tc.name, tc.args, id = tc.id)) }
                             .getOrElse { "Error: ${it.message}" }
                     } else {
                         "Device tool runner unavailable."
                     }
-                    responses.put(
-                        JSONObject()
-                            .put("id", tc.id)
-                            .put("name", tc.name)
-                            .put("response", JSONObject().put("result", resultText)),
-                    )
+                    if (tc.id.isNotBlank() && tc.id in cancelledToolIds) continue
+                    if (!isCurrentSeq(seq)) return@launch
+                    val response = JSONObject()
+                        .put("name", tc.name)
+                        .put("response", JSONObject().put("result", resultText))
+                    if (tc.id.isNotBlank()) response.put("id", tc.id)
+                    responses.put(response)
                 }
-                if (activeSessionSeq == seq) {
+                if (isCurrentSeq(seq) && responses.length() > 0) {
                     ws.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
                 }
             }
@@ -394,11 +425,14 @@ class GeminiLiveSession(
         if (event.interactionStatus == "IN_PROGRESS") {
             if (_state.value.phase != GeminiLivePhase.SPEAKING) {
                 OrbAudioBus.clearListening()
-                _state.value = _state.value.copy(phase = GeminiLivePhase.THINKING)
+                _state.update { it.copy(phase = GeminiLivePhase.THINKING) }
             }
         }
 
-        val turnFinished = event.turnComplete || event.interactionStatus == "IDLE"
+        // Extended-thinking filler turns can send turnComplete while interactionStatus stays
+        // IN_PROGRESS; only finalize the transcript/phase when the interaction actually ends.
+        val turnFinished = (event.turnComplete && event.interactionStatus != "IN_PROGRESS") ||
+            event.interactionStatus == "IDLE"
         if (turnFinished) {
             val userText = userTranscriptBuf.toString().trim()
             val assistantText = assistantTranscriptBuf.toString().trim()
@@ -416,7 +450,7 @@ class GeminiLiveSession(
     }
 
     private fun enqueueAudioChunk(seq: Long, samples: ShortArray) {
-        if (seq != activeSessionSeq || samples.isEmpty()) return
+        if (!isCurrentSeq(seq) || samples.isEmpty()) return
         audioQueue.add(PlaybackChunk(seq = seq, epoch = playbackEpoch, samples = samples))
         scheduleAudioDrain()
     }
@@ -435,14 +469,14 @@ class GeminiLiveSession(
             while (true) {
                 val chunk = audioQueue.poll()
                 if (chunk != null) {
-                    if (chunk.seq == activeSessionSeq && chunk.epoch == playbackEpoch) {
+                    if (isCurrentSeq(chunk.seq) && chunk.epoch == playbackEpoch) {
                         playLivePcmChunk(chunk)
                     }
                     continue
                 }
                 audioDrainScheduled.set(false)
                 if (!audioQueue.isEmpty() && audioDrainScheduled.compareAndSet(false, true)) continue
-                finishLiveTurnIfPending(activeSessionSeq)
+                finishLiveTurnIfPending(activeSessionSeq.get())
                 if (pendingTurnEnd) {
                     if (audioDrainScheduled.compareAndSet(false, true)) continue
                     return
@@ -451,7 +485,7 @@ class GeminiLiveSession(
             }
         } catch (_: Throwable) {
             audioDrainScheduled.set(false)
-            finishLiveTurnIfPending(activeSessionSeq)
+            finishLiveTurnIfPending(activeSessionSeq.get())
             if (!audioQueue.isEmpty() || pendingTurnEnd) scheduleAudioDrain()
         }
     }
@@ -459,10 +493,14 @@ class GeminiLiveSession(
     private fun finishLiveTurnIfPending(seq: Long) {
         if (!pendingTurnEnd || pendingTurnEndSeq != seq) return
         pendingTurnEnd = false
-        if (seq != activeSessionSeq) return
+        if (!isCurrentSeq(seq)) return
         OrbAudioBus.clearSpeaking()
-        if (_state.value.phase != GeminiLivePhase.ERROR && _state.value.phase != GeminiLivePhase.LISTENING) {
-            _state.value = _state.value.copy(phase = GeminiLivePhase.LISTENING)
+        _state.update { state ->
+            if (state.phase != GeminiLivePhase.ERROR && state.phase != GeminiLivePhase.LISTENING) {
+                state.copy(phase = GeminiLivePhase.LISTENING)
+            } else {
+                state
+            }
         }
     }
 
@@ -473,7 +511,13 @@ class GeminiLiveSession(
     }
 
     private fun startMicStreaming(ws: WebSocket, seq: Long) {
-        scope.launch {
+        val previousJob = micJob
+        val job = scope.launch {
+            // Ensure any previous AudioRecord is fully stopped/released before opening a new one.
+            previousJob?.cancel()
+            previousJob?.join()
+            if (!isCurrentSeq(seq)) return@launch
+
             val minBuf = AudioRecord.getMinBufferSize(
                 GeminiVoiceCatalog.INPUT_SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -492,6 +536,10 @@ class GeminiLiveSession(
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
                 rec?.release()
                 terminateTransport(seq, "Unable to initialize microphone AudioRecord for Gemini Live.")
+                return@launch
+            }
+            if (!isCurrentSeq(seq)) {
+                rec.release()
                 return@launch
             }
 
@@ -529,7 +577,7 @@ class GeminiLiveSession(
             try {
                 val chunkShorts = 640 // 40 ms @ 16 kHz
                 val readBuf = ShortArray(chunkShorts)
-                while (isActive && activeSessionSeq == seq) {
+                while (isActive && isCurrentSeq(seq)) {
                     val n = rec.read(readBuf, 0, chunkShorts)
                     if (n < 0) break
                     if (n == 0) continue
@@ -540,7 +588,7 @@ class GeminiLiveSession(
                         count = n,
                         sampleRate = GeminiVoiceCatalog.INPUT_SAMPLE_RATE,
                     )
-                    _state.value = _state.value.copy(micRms = bands.amplitude)
+                    _state.update { it.copy(micRms = bands.amplitude) }
                     // Only drive LISTENING orb reactivity while the model is not speaking;
                     // mic stays open for barge-in but never fights TTS/Live playback bands.
                     if (_state.value.phase == GeminiLivePhase.LISTENING) {
@@ -566,6 +614,7 @@ class GeminiLiveSession(
                 }
             }
         }
+        micJob = job
     }
 
     /** Must be called while holding [audioLock]. */
@@ -577,7 +626,7 @@ class GeminiLiveSession(
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4800)
-        val attrs = VoiceSpeakerOutput.loudspeakerAttributes()
+        val attrs = VoiceSpeakerOutput.liveDuplexAttributes()
         val fmt = AudioFormat.Builder()
             .setSampleRate(GeminiVoiceCatalog.OUTPUT_SAMPLE_RATE)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -590,8 +639,8 @@ class GeminiLiveSession(
             AudioTrack.MODE_STREAM,
             AudioManager.AUDIO_SESSION_ID_GENERATE,
         )
-        // Route Live voice to the main bottom speaker (not the earpiece) before playback starts.
-        loudnessEnhancer = VoiceSpeakerOutput.routeToLoudspeaker(appContext, track)
+        // Route Live duplex voice to the main bottom speaker and keep AEC on the communication path.
+        loudnessEnhancer = VoiceSpeakerOutput.routeLiveDuplexToLoudspeaker(appContext, track)
         runCatching { track.play() }
         audioTrack = track
         return track
@@ -605,7 +654,7 @@ class GeminiLiveSession(
         val sliceSize = 960 // 40 ms @ 24 kHz for fluid LiveMicWaveform & Core orb sync
         var pos = 0
         while (pos < samples.size) {
-            if (chunk.seq != activeSessionSeq || chunk.epoch != playbackEpoch) return
+            if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return
             val n = min(sliceSize, samples.size - pos)
             val bands = CoreAudioAnalysis.bandsFromPcm16(
                 samples,
@@ -614,15 +663,39 @@ class GeminiLiveSession(
                 sampleRate = GeminiVoiceCatalog.OUTPUT_SAMPLE_RATE,
             )
             OrbAudioBus.publishSpeakingBands(bands)
-            val written = synchronized(audioLock) {
-                if (chunk.seq != activeSessionSeq || chunk.epoch != playbackEpoch) return
-                val track = ensureOutputTrackLocked()
-                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    runCatching { track.play() }
+
+            // Use non-blocking writes and never hold [audioLock] across a blocking write,
+            // so stop()/barge-in teardown can never stall the main thread or wait for buffer space.
+            var writtenTotal = 0
+            while (writtenTotal < n) {
+                if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return
+                val written = synchronized(audioLock) {
+                    if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return
+                    val track = ensureOutputTrackLocked()
+                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        runCatching { track.play() }
+                    }
+                    runCatching {
+                        track.write(
+                            samples,
+                            pos + writtenTotal,
+                            n - writtenTotal,
+                            AudioTrack.WRITE_NON_BLOCKING,
+                        )
+                    }.getOrDefault(-1)
                 }
-                runCatching { track.write(samples, pos, n) }.getOrDefault(-1)
+                if (written < 0) return
+                if (written == 0) {
+                    // Output buffer is full — yield briefly outside the lock and retry.
+                    try {
+                        Thread.sleep(4L)
+                    } catch (_: InterruptedException) {
+                        return
+                    }
+                    continue
+                }
+                writtenTotal += written
             }
-            if (written < 0) return
             pos += n
         }
     }
@@ -674,6 +747,7 @@ class GeminiLiveSession(
             val outputTranscript: String = "",
             val audioChunksBase64: List<String> = emptyList(),
             val toolCalls: List<ParsedToolCall> = emptyList(),
+            val toolCallCancellations: List<String> = emptyList(),
         )
 
         fun buildWebSocketUrl(apiKey: String): String =
@@ -725,13 +799,14 @@ class GeminiLiveSession(
                     }
                     val params = JSONObject().put("type", "OBJECT")
                     if (props.length() > 0) params.put("properties", props)
-                    decls.put(
-                        JSONObject()
-                            .put("name", tool.name)
-                            .put("description", tool.description)
-                            .put("parameters", params)
-                            .put("behavior", "NON_BLOCKING"),
-                    )
+                    val decl = JSONObject()
+                        .put("name", tool.name)
+                        .put("description", tool.description)
+                        .put("parameters", params)
+                    if (spec.supportsAsyncTools) {
+                        decl.put("behavior", "NON_BLOCKING")
+                    }
+                    decls.put(decl)
                 }
                 setup.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
             }
@@ -768,7 +843,8 @@ class GeminiLiveSession(
             val sc = root.optJSONObject("serverContent")
             val interrupted = sc?.optBoolean("interrupted", false) ?: false
             val turnComplete = sc?.optBoolean("turnComplete", false) ?: false
-            val status = root.optString("interactionStatus")
+            val status = sc?.optString("interactionStatus")?.takeIf { it.isNotBlank() }
+                ?: root.optString("interactionStatus")
             val inTr = sc?.optJSONObject("inputTranscription")?.optString("text").orEmpty()
             val outTr = sc?.optJSONObject("outputTranscription")?.optString("text").orEmpty()
 
@@ -807,6 +883,15 @@ class GeminiLiveSession(
                 }
             }
 
+            val cancelledIds = mutableListOf<String>()
+            val cancelIds = root.optJSONObject("toolCallCancellation")?.optJSONArray("ids")
+            if (cancelIds != null) {
+                for (i in 0 until cancelIds.length()) {
+                    val id = cancelIds.optString(i).trim()
+                    if (id.isNotEmpty()) cancelledIds.add(id)
+                }
+            }
+
             return ParsedServerEvent(
                 setupComplete = setupDone,
                 interrupted = interrupted,
@@ -816,6 +901,7 @@ class GeminiLiveSession(
                 outputTranscript = outTr,
                 audioChunksBase64 = audioList,
                 toolCalls = toolList,
+                toolCallCancellations = cancelledIds,
             )
         }
     }

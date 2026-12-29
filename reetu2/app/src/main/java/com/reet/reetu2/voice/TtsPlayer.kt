@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.util.ArrayDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 /**
@@ -74,16 +76,34 @@ class TtsPlayer(context: Context) {
     @Suppress("unused")
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val releaseExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "tts-release").apply { isDaemon = true }
+    }
     private val queueLock = Any()
     private val pendingQueue = ArrayDeque<QueuedSpeech>()
     private var drainJob: Job? = null
+    @Volatile
     private var synthesisToken = 0L
 
-    @Volatile
-    private var activeAudioTrack: AudioTrack? = null
+    /** Per-playback ownership of an AudioTrack and its LoudnessEnhancer; idempotently releasable. */
+    private class ActivePlayback(
+        val track: AudioTrack,
+        val enhancer: LoudnessEnhancer?,
+    ) {
+        private val released = AtomicBoolean(false)
+
+        fun release() {
+            if (!released.compareAndSet(false, true)) return
+            VoiceSpeakerOutput.release(enhancer)
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
 
     @Volatile
-    private var activeLoudnessEnhancer: LoudnessEnhancer? = null
+    private var activePlayback: ActivePlayback? = null
 
     @Volatile
     private var activeConnection: HttpURLConnection? = null
@@ -126,13 +146,13 @@ class TtsPlayer(context: Context) {
         val request = buildQueuedSpeech(clean, eff, voxcpmToken, geminiApiKey)
         if (request.engine == VoiceEngineMode.VOXCPM2 && request.serverUrl.isBlank()) {
             onError?.invoke(
-                "VoxCPM2 server URL not configured. Set it under Voice -> Long-press Advanced, or switch back to Gemini Live + 3.8 TTS.",
+                "VoxCPM2 server URL not configured. Set it under Settings -> Voice & Gemini Live -> Voice, Gemini Live & Speech -> long-press Advanced & custom server, or switch back to Gemini Live + 3.8 TTS.",
             )
             return false
         }
         if (request.engine == VoiceEngineMode.GEMINI_LIVE && request.geminiApiKey.isBlank()) {
             onError?.invoke(
-                "Gemini API key missing for Voice. Add it in Settings -> AI providers.",
+                "Gemini API key missing for Voice. Add it in Settings -> AI Models & Memory -> AI providers & models.",
             )
             return false
         }
@@ -233,7 +253,7 @@ class TtsPlayer(context: Context) {
     }
 
     private suspend fun drainQueueLoop(expectedToken: Long) {
-        var track: AudioTrack? = null
+        var playback: ActivePlayback? = null
         var trackSampleRate = 0
         var totalSamplesWritten = 0L
 
@@ -248,28 +268,42 @@ class TtsPlayer(context: Context) {
 
                 var itemStartedPlaying = false
 
+                fun releasePlayback(handle: ActivePlayback?) {
+                    if (handle == null) return
+                    if (activePlayback === handle) activePlayback = null
+                    handle.release()
+                }
+
                 fun handlePcmChunk(pcmChunk: ShortArray, sr: Int) {
                     if (released || synthesisToken != expectedToken) return
-                    if (track == null || trackSampleRate != sr) {
-                        if (track != null && totalSamplesWritten > 0L) {
-                            kotlinx.coroutines.runBlocking {
-                                waitForTrackDrain(track!!, totalSamplesWritten, trackSampleRate, expectedToken)
-                            }
-                            releaseTrackQuietly(track)
+                    if (playback == null || trackSampleRate != sr) {
+                        if (playback != null && totalSamplesWritten > 0L) {
+                            waitForTrackDrainBlocking(
+                                playback!!.track,
+                                totalSamplesWritten,
+                                trackSampleRate,
+                                expectedToken,
+                            )
+                            releasePlayback(playback)
                             totalSamplesWritten = 0L
                         }
-                        track = createStreamingTrack(sr, item.speed, item.pitch)
+                        val created = createStreamingTrack(sr, item.speed, item.pitch)
+                        if (released || synthesisToken != expectedToken) {
+                            created.release()
+                            return
+                        }
+                        playback = created
+                        activePlayback = created
                         trackSampleRate = sr
-                        activeAudioTrack = track
                     } else {
-                        applyPlaybackParams(track!!, item.speed, item.pitch)
+                        applyPlaybackParams(playback!!.track, item.speed, item.pitch)
                     }
 
                     if (!itemStartedPlaying) {
                         itemStartedPlaying = true
-                        withContextOrCallbackSpeaking(true)
+                        withContextOrCallbackSpeaking(true, expectedToken)
                     }
-                    val t = track!!
+                    val t = playback!!.track
                     if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
                         runCatching { t.play() }
                     }
@@ -290,7 +324,9 @@ class TtsPlayer(context: Context) {
                         normalizeText = item.normalizeText,
                         denoiseRef = item.denoiseRef,
                         shouldStop = { released || synthesisToken != expectedToken },
-                        onRegisterCancelable = { conn -> activeConnection = conn },
+                        onRegisterCancelable = { conn ->
+                            if (synthesisToken == expectedToken) activeConnection = conn
+                        },
                         onPcmChunk = ::handlePcmChunk,
                     )
                     lastMetrics = VoiceMetrics(
@@ -312,7 +348,9 @@ class TtsPlayer(context: Context) {
                         modelId = item.geminiTtsModel,
                         languageHint = item.languageHint,
                         shouldStop = { released || synthesisToken != expectedToken },
-                        onRegisterCancelable = { conn -> activeConnection = conn },
+                        onRegisterCancelable = { conn ->
+                            if (synthesisToken == expectedToken) activeConnection = conn
+                        },
                         onPcmChunk = ::handlePcmChunk,
                     )
                     lastMetrics = VoiceMetrics(
@@ -327,9 +365,9 @@ class TtsPlayer(context: Context) {
                 }
             }
 
-            val playingTrack = track
-            if (playingTrack != null && totalSamplesWritten > 0L && !released && synthesisToken == expectedToken) {
-                waitForTrackDrain(playingTrack, totalSamplesWritten, trackSampleRate, expectedToken)
+            val playing = playback
+            if (playing != null && totalSamplesWritten > 0L && !released && synthesisToken == expectedToken) {
+                waitForTrackDrain(playing.track, totalSamplesWritten, trackSampleRate, expectedToken)
             }
         } catch (_: CancellationException) {
             // Interrupted cleanly by user / barge-in / agent switch.
@@ -339,14 +377,22 @@ class TtsPlayer(context: Context) {
                 withContextMain { onError?.invoke(msg) }
             }
         } finally {
-            activeConnection = null
-            activePlaybackAgent = null
-            OrbAudioBus.clearSpeaking()
-            releaseTrackQuietly(track)
-            if (activeAudioTrack === track) {
-                activeAudioTrack = null
+            val isCurrentToken = synthesisToken == expectedToken
+            // A cancelled/older playback always releases its own track, but must never
+            // clobber the global state of a newer utterance that already started.
+            val finished = playback
+            if (activePlayback === finished) activePlayback = null
+            finished?.release()
+            if (isCurrentToken) {
+                activeConnection = null
+                activePlaybackAgent = null
+                OrbAudioBus.clearSpeaking()
+                runCatching {
+                    withContextMain {
+                        if (synthesisToken == expectedToken) onSpeakingChanged?.invoke(false)
+                    }
+                }
             }
-            withContextMain { onSpeakingChanged?.invoke(false) }
         }
     }
 
@@ -398,7 +444,31 @@ class TtsPlayer(context: Context) {
         }
     }
 
-    private fun createStreamingTrack(sampleRate: Int, speed: Float, pitch: Float): AudioTrack {
+    /** Blocking drain used only from PCM callback before replacing a sample-rate track. */
+    private fun waitForTrackDrainBlocking(
+        track: AudioTrack,
+        totalSamplesWritten: Long,
+        sampleRate: Int,
+        expectedToken: Long,
+    ) {
+        val sr = sampleRate.coerceAtLeast(8_000)
+        val startNs = System.nanoTime()
+        val maxWaitMs = ((totalSamplesWritten * 1000L) / sr).coerceIn(250L, 60_000L) + 500L
+        while (!released && synthesisToken == expectedToken) {
+            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
+                .getOrDefault(totalSamplesWritten)
+            if (head >= totalSamplesWritten) break
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            if (elapsedMs >= maxWaitMs) break
+            try {
+                Thread.sleep(25L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+    }
+
+    private fun createStreamingTrack(sampleRate: Int, speed: Float, pitch: Float): ActivePlayback {
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -418,9 +488,9 @@ class TtsPlayer(context: Context) {
             AudioManager.AUDIO_SESSION_ID_GENERATE,
         )
         applyPlaybackParams(track, speed, pitch)
-        activeLoudnessEnhancer = VoiceSpeakerOutput.routeToLoudspeaker(appContext, track)
+        val enhancer = VoiceSpeakerOutput.routeToLoudspeaker(appContext, track)
         runCatching { track.play() }
-        return track
+        return ActivePlayback(track = track, enhancer = enhancer)
     }
 
     private fun applyPlaybackParams(track: AudioTrack, speed: Float, pitch: Float) {
@@ -431,9 +501,9 @@ class TtsPlayer(context: Context) {
         }
     }
 
-    private fun withContextOrCallbackSpeaking(speaking: Boolean) {
+    private fun withContextOrCallbackSpeaking(speaking: Boolean, expectedToken: Long) {
         scope.launch(Dispatchers.Main) {
-            if (!released) onSpeakingChanged?.invoke(speaking)
+            if (!released && synthesisToken == expectedToken) onSpeakingChanged?.invoke(speaking)
         }
     }
 
@@ -450,36 +520,44 @@ class TtsPlayer(context: Context) {
         released = true
         stopPlaybackOnly()
         scope.cancel()
+        releaseExecutor.shutdown()
         onSpeakingChanged = null
         onError = null
     }
 
     private fun stopPlaybackOnly() {
+        var oldPlayback: ActivePlayback? = null
+        var conn: HttpURLConnection? = null
         synchronized(queueLock) {
             synthesisToken++
             activePlaybackAgent = null
             pendingQueue.clear()
             drainJob?.cancel()
             drainJob = null
+            oldPlayback = activePlayback
+            activePlayback = null
+            conn = activeConnection
+            activeConnection = null
         }
-        val conn = activeConnection
-        activeConnection = null
         if (conn != null) {
-            scope.launch { runCatching { conn.disconnect() } }
+            releaseAsync { runCatching { conn.disconnect() } }
+        }
+        if (oldPlayback != null) {
+            releaseAsync { oldPlayback.release() }
         }
         OrbAudioBus.clearSpeaking()
-        releaseTrackQuietly(activeAudioTrack)
-        activeAudioTrack = null
     }
 
-    private fun releaseTrackQuietly(track: AudioTrack?) {
-        val enhancer = activeLoudnessEnhancer
-        activeLoudnessEnhancer = null
-        VoiceSpeakerOutput.release(enhancer)
-        if (track == null) return
-        runCatching { track.pause() }
-        runCatching { track.flush() }
-        runCatching { track.stop() }
-        runCatching { track.release() }
+    /** Never rejects after [shutdown] or on executor shutdown; releases inline as a last resort. */
+    private fun releaseAsync(block: () -> Unit) {
+        if (released || releaseExecutor.isShutdown) {
+            runCatching(block)
+            return
+        }
+        try {
+            releaseExecutor.execute { runCatching(block) }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            runCatching(block)
+        }
     }
 }

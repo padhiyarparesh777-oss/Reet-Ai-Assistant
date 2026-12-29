@@ -389,9 +389,9 @@ class SpeechInput(private val context: Context) {
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
             "Koi awaaz nahi aayi — bolte raho."
         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
-            "Yeh speech language supported nahi hai — Settings → Voice me language badlein."
+            "Yeh speech language supported nahi hai — Settings → Voice & Gemini Live → Voice, Gemini Live & Speech me language badlein."
         SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-            "Is language ka speech pack unavailable hai — Settings → Voice me check karein."
+            "Is language ka speech pack unavailable hai — Settings → Voice & Gemini Live → Voice, Gemini Live & Speech me check karein."
         SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_SERVER ->
             "Speech service ruk gaya — phir se try karein ya Chat me type karein."
         else ->

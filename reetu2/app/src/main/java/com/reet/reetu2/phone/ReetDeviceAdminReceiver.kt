@@ -47,7 +47,7 @@ class ReetDeviceAdminReceiver : DeviceAdminReceiver() {
             if (ReetAccessibilityService.isEnabled()) {
                 return ReetAccessibilityService.performGlobal("lock_screen")
             }
-            return "Enable Device Admin or Accessibility Service in Settings → Special Features → Permissions to lock the screen."
+            return "Enable Device Admin or Accessibility Service in Settings → Permissions, System & Data → Permissions & System Access to lock the screen."
         }
     }
 }

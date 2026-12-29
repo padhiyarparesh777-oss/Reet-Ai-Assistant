@@ -15,7 +15,7 @@ class GeminiProvider(
         onDelta: suspend (String) -> Unit,
     ): ProviderReply {
         if (apiKey.isBlank()) {
-            return ProviderReply.Failure("Gemini API key is missing. Add it in Settings → AI Providers.")
+            return ProviderReply.Failure("Gemini API key is missing. Add it in Settings → AI Models & Memory → AI providers & models.")
         }
 
         val effectiveModel = normalizeModelId(request.model)

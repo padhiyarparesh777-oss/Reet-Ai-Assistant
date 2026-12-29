@@ -28,6 +28,8 @@ object GeminiVoiceCatalog {
         val displayName: String,
         val description: String,
         val requiresThinkingLevel: Boolean = false,
+        /** Gemini Live `v1beta` only supports NON_BLOCKING function declarations on some models. */
+        val supportsAsyncTools: Boolean = true,
     )
 
     data class TtsModelSpec(
@@ -66,6 +68,7 @@ object GeminiVoiceCatalog {
             id = "gemini-3.1-flash-live-preview",
             displayName = "Gemini 3.1 Flash Live",
             description = "Fast live voice & multimodal preview",
+            supportsAsyncTools = false,
         ),
         LiveModelSpec(
             id = "gemini-2.5-flash-native-audio-latest",

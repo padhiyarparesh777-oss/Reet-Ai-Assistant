@@ -47,7 +47,7 @@ private data class Faq(val question: String, val answer: String)
 private val faqs = listOf(
     Faq(
         "How do I connect an AI model?",
-        "Free AI (No Key) works out of the box, or open Settings → AI providers & models to configure Groq, OpenAI, Google Gemini, Anthropic, or a custom OpenAI-compatible endpoint.",
+        "Free AI (No Key) works out of the box, or open Settings → AI Models & Memory → AI providers & models to configure Groq, OpenAI, Google Gemini, Anthropic, or a custom OpenAI-compatible endpoint.",
     ),
     Faq(
         "How does Voice HUD work?",
@@ -71,7 +71,7 @@ private val faqs = listOf(
     ),
     Faq(
         "How do attachments work?",
-        "In Chat, tap + to attach photos (for vision models), PDFs/DOCX/CSV/TXT (text extracted locally), or audio files (transcribed when Whisper is configured in Settings → Voice).",
+        "In Chat, tap + to attach photos (for vision models), PDFs/DOCX/CSV/TXT (text extracted locally), or audio files (transcribed when Whisper is configured in Settings → Voice & Gemini Live → Voice, Gemini Live & Speech).",
     ),
 )
 

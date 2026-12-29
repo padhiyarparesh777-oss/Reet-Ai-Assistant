@@ -295,7 +295,7 @@ object PhoneControlManager {
             return PhoneExecutionResult(
                 tool = tool,
                 ok = false,
-                message = "Phone Control OFF hai — Settings me enable karo.",
+                message = "Phone Control OFF hai — Settings → REET & JARVIS Agents me enable karo.",
                 title = ToolCatalog.titleFor(tool),
             )
         }
