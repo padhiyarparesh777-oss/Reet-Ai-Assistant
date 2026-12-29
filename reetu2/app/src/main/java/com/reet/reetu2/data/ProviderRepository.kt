@@ -161,10 +161,6 @@ class ProviderRepository(
 
     fun setProxyToken(token: String) = secrets.put(SecretsStore.KEY_PROXY, token)
 
-    fun voxcpmToken(): String = secrets.get(SecretsStore.KEY_VOXCPM_TOKEN)
-
-    fun setVoxcpmToken(token: String) = secrets.put(SecretsStore.KEY_VOXCPM_TOKEN, token)
-
     fun isConfigured(provider: ProviderConfig): Boolean =
         provider.baseUrl.isNotBlank() && (!provider.type.requiresKey || apiKey(provider).isNotBlank())
 

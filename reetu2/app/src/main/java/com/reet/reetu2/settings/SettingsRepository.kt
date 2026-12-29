@@ -27,9 +27,7 @@ import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.core.ThemeMode
 import com.reet.reetu2.core.TranscriptionProviderType
-import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.voice.GeminiVoiceCatalog
-import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -78,10 +76,6 @@ class SettingsRepository(context: Context) {
                 next.responseStyle != prev.responseStyle ||
                 next.language != prev.language ||
                 next.geminiVoiceName != prev.geminiVoiceName ||
-                next.voxcpmVoiceId != prev.voxcpmVoiceId ||
-                next.voxcpmControlInstruction != prev.voxcpmControlInstruction ||
-                next.voxcpmCfgValue != prev.voxcpmCfgValue ||
-                next.voxcpmInferenceSteps != prev.voxcpmInferenceSteps ||
                 next.voiceSpeed != prev.voiceSpeed ||
                 next.voicePitch != prev.voicePitch ||
                 next.speechLanguage != prev.speechLanguage ||
@@ -102,10 +96,6 @@ class SettingsRepository(context: Context) {
                 responseStyle = next.responseStyle,
                 language = next.language,
                 geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(agent, next.geminiVoiceName).name,
-                voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, next.voxcpmVoiceId).id,
-                voxcpmControlInstruction = next.voxcpmControlInstruction,
-                voxcpmCfgValue = next.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
-                voxcpmInferenceSteps = next.voxcpmInferenceSteps.coerceIn(4, 30),
                 voiceSpeed = next.voiceSpeed,
                 voicePitch = next.voicePitch,
                 speechLanguage = next.speechLanguage,
@@ -275,7 +265,6 @@ class SettingsRepository(context: Context) {
         transcriptionProvider = this[Keys.TRANSCRIPTION_PROVIDER].toEnum(TranscriptionProviderType.NONE),
         transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
         transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
-        voiceEngine = this[Keys.VOICE_ENGINE].toEnum(VoiceEngineMode.GEMINI_LIVE),
         geminiLiveDuplexEnabled = this[Keys.GEMINI_LIVE_DUPLEX] ?: true,
         geminiLiveModel = GeminiVoiceCatalog.liveModelSpec(this[Keys.GEMINI_LIVE_MODEL]).id,
         geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(
@@ -286,20 +275,6 @@ class SettingsRepository(context: Context) {
             },
             this[Keys.GEMINI_VOICE_NAME],
         ).name,
-        voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(
-            if (this[Keys.ACTIVE_AGENT] == AgentId.JARVIS.name || (this[Keys.JARVIS_MODE_ENABLED] == true && this[Keys.ACTIVE_AGENT] == null)) {
-                AgentId.JARVIS
-            } else {
-                AgentId.REET
-            },
-            this[Keys.VOXCPM_VOICE_ID],
-        ).id,
-        voxcpmControlInstruction = this[Keys.VOXCPM_CONTROL_INSTRUCTION].orEmpty(),
-        voxcpmCfgValue = (this[Keys.VOXCPM_CFG_VALUE] ?: VoxCpmVoiceCatalog.DEFAULT_CFG_VALUE).coerceIn(1.0f, 5.0f),
-        voxcpmInferenceSteps = (this[Keys.VOXCPM_INFERENCE_STEPS] ?: VoxCpmVoiceCatalog.DEFAULT_INFERENCE_STEPS).coerceIn(4, 30),
-        voxcpmServerUrl = this[Keys.VOXCPM_SERVER_URL].orEmpty(),
-        voxcpmNormalizeText = this[Keys.VOXCPM_NORMALIZE_TEXT] ?: false,
-        voxcpmUseDenoiser = this[Keys.VOXCPM_USE_DENOISER] ?: false,
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
@@ -458,17 +433,9 @@ class SettingsRepository(context: Context) {
         this[Keys.TRANSCRIPTION_PROVIDER] = settings.transcriptionProvider.name
         this[Keys.TRANSCRIPTION_ENDPOINT] = settings.transcriptionEndpoint
         this[Keys.TRANSCRIPTION_MODEL] = settings.transcriptionModel
-        this[Keys.VOICE_ENGINE] = settings.voiceEngine.name
         this[Keys.GEMINI_LIVE_DUPLEX] = settings.geminiLiveDuplexEnabled
         this[Keys.GEMINI_LIVE_MODEL] = settings.geminiLiveModel
         this[Keys.GEMINI_VOICE_NAME] = settings.geminiVoiceName
-        this[Keys.VOXCPM_VOICE_ID] = settings.voxcpmVoiceId
-        this[Keys.VOXCPM_CONTROL_INSTRUCTION] = settings.voxcpmControlInstruction
-        this[Keys.VOXCPM_CFG_VALUE] = settings.voxcpmCfgValue.coerceIn(1.0f, 5.0f)
-        this[Keys.VOXCPM_INFERENCE_STEPS] = settings.voxcpmInferenceSteps.coerceIn(4, 30)
-        this[Keys.VOXCPM_SERVER_URL] = settings.voxcpmServerUrl.trim()
-        this[Keys.VOXCPM_NORMALIZE_TEXT] = settings.voxcpmNormalizeText
-        this[Keys.VOXCPM_USE_DENOISER] = settings.voxcpmUseDenoiser
         this[Keys.SPEAK_INLINE_VOICE] = settings.speakInlineVoiceReplies
         this[Keys.PROXY_ENABLED] = settings.proxyEnabled
         this[Keys.PROXY_URL] = settings.proxyUrl
@@ -590,17 +557,9 @@ class SettingsRepository(context: Context) {
         val TRANSCRIPTION_PROVIDER = stringPreferencesKey("transcription_provider")
         val TRANSCRIPTION_ENDPOINT = stringPreferencesKey("transcription_endpoint")
         val TRANSCRIPTION_MODEL = stringPreferencesKey("transcription_model")
-        val VOICE_ENGINE = stringPreferencesKey("voice_engine")
         val GEMINI_LIVE_DUPLEX = booleanPreferencesKey("gemini_live_duplex_enabled")
         val GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
         val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
-        val VOXCPM_VOICE_ID = stringPreferencesKey("voxcpm_voice_id")
-        val VOXCPM_CONTROL_INSTRUCTION = stringPreferencesKey("voxcpm_control_instruction")
-        val VOXCPM_CFG_VALUE = floatPreferencesKey("voxcpm_cfg_value")
-        val VOXCPM_INFERENCE_STEPS = intPreferencesKey("voxcpm_inference_steps")
-        val VOXCPM_SERVER_URL = stringPreferencesKey("voxcpm_server_url")
-        val VOXCPM_NORMALIZE_TEXT = booleanPreferencesKey("voxcpm_normalize_text")
-        val VOXCPM_USE_DENOISER = booleanPreferencesKey("voxcpm_use_denoiser")
         val SPEAK_INLINE_VOICE = booleanPreferencesKey("speak_inline_voice")
         val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
         val PROXY_URL = stringPreferencesKey("proxy_url")

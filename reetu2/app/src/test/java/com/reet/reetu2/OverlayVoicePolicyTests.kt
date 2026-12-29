@@ -11,7 +11,6 @@ import com.reet.reetu2.ui.hud.OrbCaptionPolicy
 import com.reet.reetu2.ui.hud.OrbCaptionState
 import com.reet.reetu2.ui.hud.OrbState
 import com.reet.reetu2.ui.hud.reduceOrbState
-import com.reet.reetu2.voice.SpeechRequestGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -400,23 +399,6 @@ class OverlayVoicePolicyTests {
                 keepsAlive = true,
             ),
         )
-    }
-
-    @Test
-    fun speechRequestGateCancelsPendingSynthesisAndNewSpeechWins() {
-        val gate = SpeechRequestGate()
-        val first = gate.begin()
-        assertTrue(gate.isCurrent(first))
-        // stopSpeaking() while VoxCPM synthesis is still pending.
-        gate.cancel()
-        assertFalse(gate.isCurrent(first))
-        val second = gate.begin()
-        assertTrue(gate.isCurrent(second))
-        val third = gate.begin()
-        assertFalse(gate.isCurrent(second))
-        assertTrue(gate.isCurrent(third))
-        gate.cancel()
-        assertFalse(gate.isCurrent(third))
     }
 
     @Test

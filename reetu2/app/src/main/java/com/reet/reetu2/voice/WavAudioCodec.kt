@@ -7,8 +7,8 @@ import kotlin.math.min
 import kotlin.math.tanh
 
 /**
- * Shared 16-bit / 32-bit float RIFF/WAVE & raw PCM16 LE decoding helpers reused by
- * [VoxCpmClient] and audio playback.
+ * Shared 16-bit / 32-bit float RIFF/WAVE & raw PCM16 LE audio helpers used by
+ * [GeminiLiveSession] and audio recording/playback.
  */
 object WavAudioCodec {
 

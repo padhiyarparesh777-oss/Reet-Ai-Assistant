@@ -105,7 +105,6 @@ import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.Message
 import com.reet.reetu2.core.Role as MessageRole
-import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.ReetFloatingPetService
 import com.reet.reetu2.phone.ReetForegroundBus
@@ -201,8 +200,7 @@ fun VoiceHudScreen(
             fallbackUsedTokensToday = chatState.usageSummary.tokensInToday + chatState.usageSummary.tokensOutToday,
         )
     }
-    val liveDuplexRequested = settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE &&
-        settings.geminiLiveDuplexEnabled
+    val liveDuplexRequested = settings.geminiLiveDuplexEnabled
     val liveKeyPending = liveDuplexRequested && hasGeminiKey == null
     val useGeminiLiveDuplex = liveDuplexRequested && hasGeminiKey == true
     val useGeminiLiveDuplexLatest by rememberUpdatedState(useGeminiLiveDuplex)

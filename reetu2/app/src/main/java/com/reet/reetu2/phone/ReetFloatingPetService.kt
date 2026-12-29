@@ -66,7 +66,6 @@ import com.reet.reetu2.ReetApp
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
-import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.ui.hud.OrbCaptionBus
 import com.reet.reetu2.ui.hud.OrbCaptionPolicy
 import com.reet.reetu2.ui.hud.OrbCaptionState
@@ -813,8 +812,7 @@ class ReetFloatingPetService : Service() {
             return
         }
 
-        val preferLive = lastSettings.voiceEngine == VoiceEngineMode.GEMINI_LIVE &&
-            lastSettings.geminiLiveDuplexEnabled
+        val preferLive = lastSettings.geminiLiveDuplexEnabled
         if (preferLive) {
             val vm = headlessViewModel()
             serviceScope.launch {

@@ -53,7 +53,6 @@ import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AgentProfileConfig
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.UsageSummary
-import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.telemetry.TelemetryAiContextBuilder
 import com.reet.reetu2.phone.ForegroundTurnState
 import com.reet.reetu2.phone.PermissionHub
@@ -67,7 +66,6 @@ import com.reet.reetu2.util.FileIngest
 import com.reet.reetu2.vision.ScreenVisionBus
 import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.vision.SensitiveScreenDetector
-import com.reet.reetu2.voice.SpeechRequestGate
 import com.reet.reetu2.voice.VoiceCommandDisposition
 import com.reet.reetu2.voice.VoiceCommandQueue
 import com.reet.reetu2.voice.VoiceInterruptPolicy
@@ -80,7 +78,6 @@ import com.reet.reetu2.voice.GeminiLivePhase
 import com.reet.reetu2.voice.GeminiLiveSession
 import com.reet.reetu2.voice.GeminiLiveState
 import com.reet.reetu2.voice.GeminiVoiceCatalog
-import com.reet.reetu2.voice.TtsPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -159,7 +156,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var chatSyncJob: Job? = null
     private var queuedVoiceDrainJob: Job? = null
     private val voiceQueue = VoiceCommandQueue(maxPending = 5)
-    private val speechGate = SpeechRequestGate()
     private var settings: AppSettings = AppSettings()
 
     /** Headless background VM turns these off while the foreground HUD owns voice/captions. */
@@ -195,13 +191,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var memoriesSeededOnce = false
 
     fun warmUpVoiceEngine() {
-        val eff = AgentConfigPolicy.effectiveSettings(settings)
-        if (eff.voiceEnabled && eff.voiceEngine == VoiceEngineMode.VOXCPM2 && eff.voxcpmServerUrl.isNotBlank()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                val token = app.providerRepository.voxcpmToken()
-                tts().warmUp(eff, token)
-            }
-        }
+        // Standalone TTS engines removed; Gemini Live connects on-demand via WebSocket.
     }
 
     private var geminiLiveSession: GeminiLiveSession? = null
@@ -470,25 +460,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private var ttsPlayer: TtsPlayer? = null
-
-    private fun tts(): TtsPlayer = ttsPlayer ?: TtsPlayer(app).apply {
-        onSpeakingChanged = { speaking ->
-            _state.update { current ->
-                current.copy(
-                    speaking = speaking,
-                    speechPending = if (speaking) false else current.speechPending,
-                )
-            }
-        }
-        onError = { message ->
-            _state.update { current ->
-                current.copy(banner = message, speechPending = false)
-            }
-            publishCaptionStatus(message)
-        }
-    }.also { ttsPlayer = it }
-
     init {
         ReetForegroundTurnBus.registerStop(this) {
             stop()
@@ -553,7 +524,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     stopSpeaking()
                     if (wasLive) {
                         geminiLiveSession?.stop()
-                        if (effective.voiceEngine == VoiceEngineMode.GEMINI_LIVE && effective.geminiLiveDuplexEnabled) {
+                        if (effective.geminiLiveDuplexEnabled) {
                             startGeminiLive()
                         }
                     }
@@ -755,7 +726,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 agentMode = profile.mode,
             )
             restoreAgentConversation(target, latest)
-            if (wasLive && latest.voiceEngine == VoiceEngineMode.GEMINI_LIVE && latest.geminiLiveDuplexEnabled) {
+            if (wasLive && latest.geminiLiveDuplexEnabled) {
                 startGeminiLive()
             }
         }
@@ -2761,11 +2732,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun speakMessage(message: Message) {
         if (!ttsPlaybackAllowed || message.content.isBlank()) return
-        speechJob?.cancel()
-        speechJob = viewModelScope.launch {
-            if (!ttsPlaybackAllowed) return@launch
-            val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
-            speakText(message.content, current)
+        _state.update {
+            it.copy(
+                banner = "Standalone TTS removed — tap the orb for live voice via Gemini Live AI Agents.",
+                speechPending = false,
+            )
         }
     }
 
@@ -2780,60 +2751,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
-        if (text.isBlank() || !ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
-        val token = withContext(Dispatchers.IO) {
-            app.providerRepository.voxcpmToken()
-        }
-        tts().enqueueNext(
-            text = text,
-            settings = current,
-            voxcpmToken = token,
-        )
+        // Standalone TTS engines (Gemini TTS & VoxCPM2) removed; Gemini Live handles live speech.
     }
 
     private suspend fun speakText(text: String, current: AppSettings) {
-        if (text.isBlank() || !ttsPlaybackAllowed) return
-        // A queued follow-up instruction already arrived mid-task: skip the old summary
-        // so the next turn can start immediately without overlapping speech.
-        if (hasQueuedVoiceCommands()) return
-        val requestToken = speechGate.begin()
-        _state.update { it.copy(speechPending = true) }
-        fun clearPendingIfCurrent() {
-            if (!speechGate.isCurrent(requestToken)) return
-            _state.update { latest ->
-                if (latest.speechPending) latest.copy(speechPending = false) else latest
-            }
-        }
-        try {
-            if (!speechGate.isCurrent(requestToken) || !ttsPlaybackAllowed) {
-                clearPendingIfCurrent()
-                return
-            }
-            val token = withContext(Dispatchers.IO) {
-                app.providerRepository.voxcpmToken()
-            }
-            val started = tts().speak(
-                text = text,
-                settings = current,
-                voxcpmToken = token,
-            )
-            if (!started) clearPendingIfCurrent()
-        } catch (t: Throwable) {
-            clearPendingIfCurrent()
-            throw t
-        }
+        // Standalone TTS engines (Gemini TTS & VoxCPM2) removed; Gemini Live handles live speech.
     }
 
     fun stopSpeaking() {
-        // Only stops TTS playback. Gemini Live owns its own audio session and is stopped explicitly
-        // via stopGeminiLive()/stop() so a TTS interrupt can never tear down an active Live call.
-        speechGate.cancel()
         speechJob?.cancel()
         speechJob = null
         _state.update { current ->
             if (current.speechPending) current.copy(speechPending = false) else current
         }
-        ttsPlayer?.pauseOrStop()
     }
 
     // -- export & share ---------------------------------------------------
@@ -2870,10 +2800,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         ReetForegroundTurnBus.unregisterStop(this)
         if (reportsForegroundTurnBus) ReetForegroundTurnBus.clear()
         reportsForegroundTurnBus = false
-        speechGate.cancel()
         speechJob?.cancel()
         geminiLiveSession?.shutdown()
-        ttsPlayer?.shutdown()
         requestGuard.cancelActive()
         streamingJob?.cancel()
         super.onCleared()

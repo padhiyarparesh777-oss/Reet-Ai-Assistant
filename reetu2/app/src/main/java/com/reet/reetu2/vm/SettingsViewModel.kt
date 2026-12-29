@@ -86,9 +86,6 @@ data class SettingsUiState(
     val firebaseAuthBusy: Boolean = false,
     val loaded: Boolean = false,
     val message: String? = null,
-    val voxcpmTesting: Boolean = false,
-    val voxcpmTestResult: String? = null,
-    val voxcpmTestOk: Boolean = false,
     val geminiLiveTesting: Boolean = false,
     val geminiLiveTestResult: String? = null,
     val geminiLiveTestOk: Boolean = false,
@@ -461,28 +458,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setVoxcpmToken(token: String) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.providerRepository.setVoxcpmToken(token.trim()) }
-            _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
-        }
-    }
-
-    fun clearVoxcpmToken() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { app.providerRepository.setVoxcpmToken("") }
-            _state.update {
-                it.copy(secretsVersion = it.secretsVersion + 1, message = "Saved VoxCPM access token cleared.")
-            }
-        }
-    }
-
     suspend fun searchKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.searchKey()) }
     suspend fun imageKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.imageKey()) }
     suspend fun transcriptionKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.transcriptionKey()) }
     suspend fun groqKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.groqKey()) }
     suspend fun proxyTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.proxyToken()) }
-    suspend fun voxcpmTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.voxcpmToken()) }
     suspend fun geminiKeyMasked(): String = withContext(Dispatchers.IO) {
         val raw = app.providerRepository.geminiKeysRaw()
         com.reet.reetu2.ai.GeminiKeyPool.maskPoolSummary(raw).ifBlank { mask(app.providerRepository.geminiKey()) }
@@ -535,67 +515,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _state.update { it.copy(secretsVersion = it.secretsVersion + 1) }
             load()
             notify("Groq API key encrypted in Android Keystore.")
-        }
-    }
-
-    fun testVoxcpmConnection() {
-        val url = _state.value.settings.voxcpmServerUrl.trim()
-        if (url.isEmpty()) {
-            _state.update {
-                it.copy(
-                    voxcpmTesting = false,
-                    voxcpmTestOk = false,
-                    voxcpmTestResult = "Enter your VoxCPM2 server or Space URL first.",
-                )
-            }
-            return
-        }
-        viewModelScope.launch {
-            _state.update { it.copy(voxcpmTesting = true, voxcpmTestResult = null) }
-            val health = withContext(Dispatchers.IO) {
-                val token = app.providerRepository.voxcpmToken()
-                com.reet.reetu2.voice.VoxCpmClient.checkHealth(url, token)
-            }
-            val summary = if (health.ok) {
-                val parts = buildList {
-                    add("${health.transportLabel} OK (${health.latencyMs} ms)")
-                    if (health.modelId.isNotBlank()) add(health.modelId)
-                    if (health.sampleRate > 0) add("${health.sampleRate / 1000} kHz")
-                    if (health.streaming) add("PCM stream")
-                }
-                parts.joinToString(" · ")
-            } else {
-                health.error?.takeIf { it.isNotBlank() } ?: "Unable to reach VoxCPM server."
-            }
-            _state.update {
-                it.copy(
-                    voxcpmTesting = false,
-                    voxcpmTestOk = health.ok,
-                    voxcpmTestResult = summary,
-                )
-            }
-        }
-    }
-
-    fun testVoice(tts: com.reet.reetu2.voice.TtsPlayer, sampleText: String, agentOverride: AgentId? = null) {
-        viewModelScope.launch {
-            val base = if (agentOverride != null) {
-                _state.value.settings.copy(
-                    activeAgent = agentOverride,
-                    jarvisModeEnabled = agentOverride == AgentId.JARVIS,
-                )
-            } else {
-                _state.value.settings
-            }
-            val effective = AgentConfigPolicy.effectiveSettings(base)
-            val token = withContext(Dispatchers.IO) {
-                app.providerRepository.voxcpmToken()
-            }
-            tts.speak(
-                text = sampleText,
-                settings = effective,
-                voxcpmToken = token,
-            )
         }
     }
 

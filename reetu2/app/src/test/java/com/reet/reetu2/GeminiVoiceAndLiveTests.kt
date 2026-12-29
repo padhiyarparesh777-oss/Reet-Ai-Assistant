@@ -12,13 +12,9 @@ import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
-import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.voice.GeminiLiveSession
 import com.reet.reetu2.voice.GeminiVoiceCatalog
-import com.reet.reetu2.voice.SpeechRequestGate
 import com.reet.reetu2.voice.VoiceSpeakerOutput
-import com.reet.reetu2.voice.VoxCpmTextProcessor
-import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import com.reet.reetu2.voice.WavAudioCodec
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -103,7 +99,6 @@ class GeminiVoiceAndLiveTests {
     @Test
     fun genderIsolationAndDefaultEngineForReetAndJarvis() {
         val defaults = AppSettings()
-        assertEquals(VoiceEngineMode.GEMINI_LIVE, defaults.voiceEngine)
         assertTrue(defaults.geminiLiveDuplexEnabled)
         assertEquals(GeminiVoiceCatalog.DEFAULT_LIVE_MODEL_ID, defaults.geminiLiveModel)
 
@@ -342,9 +337,6 @@ class GeminiVoiceAndLiveTests {
         // Main loudspeaker path applies meaningful loudness gain (10 dB).
         assertTrue(VoiceSpeakerOutput.LOUDNESS_BOOST_MB >= 800)
 
-        // Hindi/Hinglish text must reach TTS untouched (no transliteration/stripping of Devanagari).
-        assertEquals("नमस्ते, कैसे हो? Aaj mausam accha hai.", VoxCpmTextProcessor.prepareSpeechText("नमस्ते, कैसे हो? Aaj mausam accha hai."))
-
         // Hindi & Hinglish detection still supports Indian language hints for Live agents.
         assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("Haan bolo aaj kya karna hai"))
         assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("नमस्ते रीट"))
@@ -435,11 +427,6 @@ class GeminiVoiceAndLiveTests {
             val geminiOption = GeminiVoiceCatalog.voiceOptionsFor(agent).firstOrNull { it.first == enforcedGemini.name }
             assertNotNull("Gemini voice option code missing for $agent", geminiOption)
             assertEquals(enforcedGemini.dropdownLabel, geminiOption!!.second)
-
-            val enforcedVox = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, "wrong")
-            val voxOption = VoxCpmVoiceCatalog.voiceOptionsFor(agent).firstOrNull { it.first == enforcedVox.id }
-            assertNotNull("VoxCPM voice option code missing for $agent", voxOption)
-            assertEquals(enforcedVox.dropdownLabel, voxOption!!.second)
         }
         for (lang in GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES) {
             assertTrue(
@@ -447,18 +434,6 @@ class GeminiVoiceAndLiveTests {
                 GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES.any { it.speechTag == lang.speechTag },
             )
         }
-    }
-
-    @Test
-    fun speechRequestGateInvalidatesCancelledTokens() {
-        val gate = SpeechRequestGate()
-        val first = gate.begin()
-        assertTrue(gate.isCurrent(first))
-        gate.cancel()
-        assertFalse(gate.isCurrent(first))
-        val second = gate.begin()
-        assertTrue(gate.isCurrent(second))
-        assertFalse(gate.isCurrent(first))
     }
 
     private fun encodePcm16Wav(samples: ShortArray, sampleRate: Int): ByteArray {

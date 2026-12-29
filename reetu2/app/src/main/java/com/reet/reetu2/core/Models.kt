@@ -220,13 +220,7 @@ enum class TranscriptionProviderType(val label: String) {
     CUSTOM("Custom endpoint"),
 }
 
-enum class VoiceEngineMode(val label: String) {
-    GEMINI_LIVE("Gemini Live (AI Agents)"),
-    VOXCPM2("VoxCPM2 Custom Server"),
-}
-
-// Unified default voice engine: Gemini Live (gemini-4-live / 3.8-live) AI Agents,
-// with optional OpenBMB/VoxCPM2 server available under Long-Press Advanced settings.
+// Voice conversations run exclusively through Gemini Live AI Agents (`GeminiLiveSession`).
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -342,10 +336,6 @@ data class AgentProfileConfig(
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val language: String = "auto",
     val geminiVoiceName: String = "Aoede",
-    val voxcpmVoiceId: String = "reet_warm",
-    val voxcpmControlInstruction: String = "",
-    val voxcpmCfgValue: Float = 2.0f,
-    val voxcpmInferenceSteps: Int = 10,
     val voiceSpeed: Float = 1.0f,
     val voicePitch: Float = 1.03f,
     val speechLanguage: String = "en-IN",
@@ -414,17 +404,9 @@ data class AppSettings(
     val transcriptionProvider: TranscriptionProviderType = TranscriptionProviderType.NONE,
     val transcriptionEndpoint: String = "",
     val transcriptionModel: String = "whisper-1",
-    val voiceEngine: VoiceEngineMode = VoiceEngineMode.GEMINI_LIVE,
     val geminiLiveDuplexEnabled: Boolean = true,
     val geminiLiveModel: String = "gemini-4-live",
     val geminiVoiceName: String = "Aoede",
-    val voxcpmVoiceId: String = "reet_warm",
-    val voxcpmControlInstruction: String = "",
-    val voxcpmCfgValue: Float = 2.0f,
-    val voxcpmInferenceSteps: Int = 10,
-    val voxcpmServerUrl: String = "",
-    val voxcpmNormalizeText: Boolean = false,
-    val voxcpmUseDenoiser: Boolean = false,
     val speakInlineVoiceReplies: Boolean = true,
     val proxyEnabled: Boolean = false,
     val proxyUrl: String = "",
@@ -509,7 +491,6 @@ data class AppSettings(
         mode = AgentMode.SYSTEM_CONTROL,
         responseStyle = ResponseStyle.CONCISE,
         geminiVoiceName = "Charon",
-        voxcpmVoiceId = "jarvis_tactical",
         voiceSpeed = 1.04f,
         voicePitch = 0.97f,
     ),

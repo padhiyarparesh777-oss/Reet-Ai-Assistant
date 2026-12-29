@@ -5,7 +5,7 @@ import android.os.SystemClock
 /**
  * Thread-safe (lock-guarded) process-local bridge carrying live voice energy
  * from [com.reet.reetu2.voice.SpeechInput] (microphone RMS while listening) and
- * [com.reet.reetu2.voice.TtsPlayer] (real-time FFT + waveform while speaking)
+ * [com.reet.reetu2.voice.GeminiLiveSession] (real-time FFT + waveform while speaking)
  * to the OpenGL energy core renderer and floating overlay orb.
  */
 object OrbAudioBus {

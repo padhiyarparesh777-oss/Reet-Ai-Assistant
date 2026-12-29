@@ -115,7 +115,6 @@ import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.ReetAnimSpeed
 import com.reet.reetu2.core.ReetIdleAnim
 import com.reet.reetu2.core.SearchProviderType
-import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.notifications.NotificationFeedBus
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
@@ -142,7 +141,6 @@ import com.reet.reetu2.vm.ProviderUiState
 import com.reet.reetu2.vm.SettingsUiState
 import com.reet.reetu2.vm.SettingsViewModel
 import com.reet.reetu2.voice.GeminiVoiceCatalog
-import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -503,16 +501,11 @@ private fun SettingsRoot(
                 SectionHeader("Voice & Gemini Live")
                 SettingsGroup {
                     val liveSpec = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
-                    val voxSpec = VoxCpmVoiceCatalog.enforceVoiceForAgent(activeAgent, activeProfile.voxcpmVoiceId)
                     SettingRow(
                         title = "Voice, Gemini Live & Speech",
-                        subtitle = if (settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE) {
-                            "${liveSpec.displayName} · ${enforcedGeminiVoice.name} (${enforcedGeminiVoice.gender.name.lowercase()}) · ${
-                                if (settings.geminiLiveDuplexEnabled) "2-way Live" else "AI Agent Ready"
-                            }"
-                        } else {
-                            "VoxCPM2 Server · ${voxSpec.displayName}"
-                        },
+                        subtitle = "${liveSpec.displayName} · ${enforcedGeminiVoice.name} (${enforcedGeminiVoice.gender.name.lowercase()}) · ${
+                            if (settings.geminiLiveDuplexEnabled) "2-way Live" else "AI Agent Ready"
+                        }",
                         value = if (settings.voiceEnabled) "On" else "Off",
                         icon = Icons.Outlined.RecordVoiceOver,
                         showChevron = true,
@@ -1393,7 +1386,7 @@ private fun SecurityPage(
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
                 title = "Gemini Live & Neural Voice",
-                subtitle = "Default live voice uses Google Gemini Live AI Agents with dedicated female voices for REET AI and male voices for JARVIS AI. Optional self-hosted VoxCPM2 servers can be configured under Long-Press Advanced voice settings.",
+                subtitle = "Default live voice uses Google Gemini Live AI Agents with dedicated female voices for REET AI and male voices for JARVIS AI.",
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(

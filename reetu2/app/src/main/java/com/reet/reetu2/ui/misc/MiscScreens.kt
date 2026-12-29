@@ -63,7 +63,7 @@ private val faqs = listOf(
     ),
     Faq(
         "What data leaves my device?",
-        "Chats, memories, notes, reminders, and settings stay in local app storage. Your prompts (plus relevant memories or attachments) are sent to the AI provider you are using. With the default Free AI (no key), prompts go to a third-party public endpoint (currently text.pollinations.ai); adding your own Gemini, Groq, OpenAI, Anthropic, or custom key sends requests to that provider or your configured proxy instead. Voice conversations use Gemini Live AI Agents (or an optional custom VoxCPM2 server you configure); no standalone Gemini TTS or offline Android TTS fallback is used. There are no Reetu accounts, ads, or analytics by default.",
+        "Chats, memories, notes, reminders, and settings stay in local app storage. Your prompts (plus relevant memories or attachments) are sent to the AI provider you are using. With the default Free AI (no key), prompts go to a third-party public endpoint (currently text.pollinations.ai); adding your own Gemini, Groq, OpenAI, Anthropic, or custom key sends requests to that provider or your configured proxy instead. Voice conversations use Gemini Live AI Agents; no standalone TTS engine is used. There are no Reetu accounts, ads, or analytics by default.",
     ),
     Faq(
         "How do I use the floating orb or Quick Settings tile?",
@@ -99,7 +99,7 @@ fun HelpScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Device voice commands, controls, history, memory, notes, and reminders work on this device. AI replies go to your selected provider — default Free AI (no key) uses a public third-party endpoint. Live voice uses Gemini Live AI Agents (or optional self-hosted VoxCPM2 server); no standalone Gemini TTS or offline Android TTS fallback is used.",
+                    text = "Device voice commands, controls, history, memory, notes, and reminders work on this device. AI replies go to your selected provider — default Free AI (no key) uses a public third-party endpoint. Live voice uses Gemini Live AI Agents; no standalone TTS engine is used.",
                     style = type.bodySmall,
                     color = ReetuColors.textSecondary,
                     modifier = Modifier.padding(bottom = 4.dp),
