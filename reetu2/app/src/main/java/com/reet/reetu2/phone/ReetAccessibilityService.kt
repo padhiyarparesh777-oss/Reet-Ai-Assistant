@@ -167,6 +167,34 @@ class ReetAccessibilityService : AccessibilityService() {
             val launchIntent = Intent(intent).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val piStarted = runCatching {
+                    val creatorBundle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                        android.app.ActivityOptions.makeBasic()
+                            .setPendingIntentCreatorBackgroundActivityStartMode(
+                                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                            )
+                            .toBundle()
+                    } else {
+                        null
+                    }
+                    val pi = android.app.PendingIntent.getActivity(
+                        svc,
+                        (android.os.SystemClock.elapsedRealtime() and 0x7FFF).toInt(),
+                        launchIntent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                        creatorBundle,
+                    )
+                    val senderBundle = android.app.ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                        )
+                        .toBundle()
+                    pi.send(svc, 0, null, null, null, null, senderBundle)
+                    true
+                }.getOrDefault(false)
+                if (piStarted) return true
+            }
             return runCatching {
                 svc.startActivity(launchIntent)
                 true
@@ -807,17 +835,43 @@ class ReetAccessibilityService : AccessibilityService() {
         ): List<AccessibilityNodeInfo> {
             val seenIds = mutableSetOf<Int>()
             val out = mutableListOf<AccessibilityNodeInfo>()
-            svc.rootInActiveWindow?.let { root ->
-                seenIds.add(root.windowId)
-                out.add(root)
-            }
+            val ownPkg = svc.packageName
             val windows = runCatching { svc.windows }.getOrNull().orEmpty()
-                .filter { includeIme || it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val selfOverlayWindowIds = windows
+                .filter { win ->
+                    win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                        (win.type == AccessibilityWindowInfo.TYPE_APPLICATION_OVERLAY &&
+                            win.root?.packageName?.toString() == ownPkg)
+                }
+                .map { it.id }
+                .toSet()
+
+            svc.rootInActiveWindow?.let { root ->
+                if (root.windowId !in selfOverlayWindowIds && seenIds.add(root.windowId)) {
+                    out.add(root)
+                }
+            }
+            val candidateWindows = windows
+                .filter { win ->
+                    win.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                        win.id !in selfOverlayWindowIds &&
+                        (includeIme || win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+                }
                 .sortedByDescending { it.isActive }
-            for (win in windows) {
+            for (win in candidateWindows) {
                 val root = win.root ?: continue
+                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION_OVERLAY &&
+                    root.packageName?.toString() == ownPkg
+                ) {
+                    continue
+                }
                 if (seenIds.add(root.windowId)) {
                     out.add(root)
+                }
+            }
+            if (out.isEmpty()) {
+                svc.rootInActiveWindow?.let { root ->
+                    if (seenIds.add(root.windowId)) out.add(root)
                 }
             }
             return out

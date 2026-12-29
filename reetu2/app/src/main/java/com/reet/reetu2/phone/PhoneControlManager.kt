@@ -2671,30 +2671,33 @@ object PhoneControlManager {
         val launchIntent = Intent(intent).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
-        if (ReetAccessibilityService.launchActivity(launchIntent)) return
-        val hasOverlay = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
         val inForeground = isAppInForeground()
-        if (!inForeground && !hasOverlay) {
-            throw BackgroundLaunchBlockedException()
-        }
-        val directStarted = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !inForeground && hasOverlay) {
-                val opts = ActivityOptions.makeBasic()
-                context.startActivity(launchIntent, opts.toBundle())
-            } else {
+        if (inForeground) {
+            val started = runCatching {
                 context.startActivity(launchIntent)
-            }
-            true
-        }.getOrDefault(false)
-        if (directStarted) return
+                true
+            }.getOrDefault(false)
+            if (started) return
+        }
 
+        val hasOverlay = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
         if (hasOverlay) {
             val piStarted = runCatching {
+                val creatorBundle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    ActivityOptions.makeBasic()
+                        .setPendingIntentCreatorBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                        )
+                        .toBundle()
+                } else {
+                    null
+                }
                 val pi = PendingIntent.getActivity(
                     context,
                     (SystemClock.elapsedRealtime() and 0x7FFF).toInt(),
                     launchIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    creatorBundle,
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     val opts = ActivityOptions.makeBasic()
@@ -2709,6 +2712,8 @@ object PhoneControlManager {
             }.getOrDefault(false)
             if (piStarted) return
         }
+
+        if (ReetAccessibilityService.launchActivity(launchIntent)) return
 
         if (isFollowUpStep || !inForeground) {
             throw BackgroundLaunchBlockedException()

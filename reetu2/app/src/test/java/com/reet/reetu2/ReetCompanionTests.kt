@@ -197,6 +197,21 @@ class ReetCompanionTests {
     }
 
     @Test
+    fun wakeWordsForJarvisAndReetWorkEvenWithCustomWakeWord() {
+        val jarvisCmd = WakeWordMatcher.extractCommandAfterWakeWord("Hey Jarvis, WhatsApp open karo", "Honey")
+        assertTrue(jarvisCmd.matched)
+        assertEquals("WhatsApp open karo", jarvisCmd.strippedCommand)
+
+        val hindiJarvis = WakeWordMatcher.extractCommandAfterWakeWord("जार्विस, स्क्रीन पढ़ो", "Reet")
+        assertTrue(hindiJarvis.matched)
+        assertEquals("स्क्रीन पढ़ो", hindiJarvis.strippedCommand)
+
+        val reetCmd = WakeWordMatcher.extractCommandAfterWakeWord("Reetu, YouTube kholo", "Jarvis")
+        assertTrue(reetCmd.matched)
+        assertEquals("YouTube kholo", reetCmd.strippedCommand)
+    }
+
+    @Test
     fun animSpeedMultipliersAndBootReceiverActionsMatchExpectedContracts() {
         assertTrue(ReetAnimSpeed.SLOW.durationMultiplier > ReetAnimSpeed.NORMAL.durationMultiplier)
         assertTrue(ReetAnimSpeed.NORMAL.durationMultiplier > ReetAnimSpeed.FAST.durationMultiplier)

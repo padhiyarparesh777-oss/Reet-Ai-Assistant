@@ -62,6 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.HudDashboardMode
+import com.reet.reetu2.phone.FloatingOverlayVisualPolicy
 import com.reet.reetu2.phone.ReetFloatingPetService
 import com.reet.reetu2.phone.ReetForegroundBus
 import com.reet.reetu2.phone.ReetQuickTileService
@@ -384,8 +385,16 @@ private fun ReetuAppShell(
                     lockError = null
                     OrbCaptionBus.clear()
                 }
-                // The overlay service is already started on ON_RESUME / settings enable; do not
-                // call startForegroundService from ON_STOP where Android 12+ may block it.
+                // SYSTEM_ALERT_WINDOW grants FGS start exemption from background too, so
+                // ensure the floating 3D neural core auto-starts/appears immediately on leave/close.
+                if (!changingConfigurations &&
+                    FloatingOverlayVisualPolicy.shouldAutoStartOverlayOnBackground(
+                        settings = settings,
+                        canDrawOverlays = Settings.canDrawOverlays(context),
+                    )
+                ) {
+                    ReetFloatingPetService.start(context)
+                }
             }
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (settings.biometricLock && locked && lockError != null) {

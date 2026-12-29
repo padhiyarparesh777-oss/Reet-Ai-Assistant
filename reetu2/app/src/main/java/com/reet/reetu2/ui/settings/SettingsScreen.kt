@@ -1051,12 +1051,23 @@ private fun DisplaySettingsPage(
                 ) {
                     QuickChip(
                         label = "Kitten Reet",
-                        selected = settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER,
-                        onClick = { onUpdate { it.copy(companionVisualMode = CompanionVisualMode.KITTEN_STICKER) } },
+                        selected = settings.hudDashboardMode == HudDashboardMode.CLASSIC_COMPANION &&
+                            !settings.jarvisModeEnabled &&
+                            settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER,
+                        onClick = {
+                            onUpdate {
+                                it.copy(
+                                    hudDashboardMode = HudDashboardMode.CLASSIC_COMPANION,
+                                    companionVisualMode = CompanionVisualMode.KITTEN_STICKER,
+                                )
+                            }
+                        },
                     )
                     QuickChip(
                         label = "3D Neural Core",
-                        selected = settings.companionVisualMode == CompanionVisualMode.OBSIDIAN_ORB,
+                        selected = settings.companionVisualMode == CompanionVisualMode.OBSIDIAN_ORB ||
+                            settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD ||
+                            settings.jarvisModeEnabled,
                         onClick = { onUpdate { it.copy(companionVisualMode = CompanionVisualMode.OBSIDIAN_ORB) } },
                     )
                 }

@@ -6,193 +6,100 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.provider.Settings
+import android.os.PowerManager
 import android.view.Choreographer
 import android.view.View
 import com.reet.reetu2.audio.OrbAudioBus
+import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.ui.hud.CoreReactionModel
-import com.reet.reetu2.ui.hud.CoreParticleGeometry
+import com.reet.reetu2.ui.hud.JarvisCoreGeometry
+import com.reet.reetu2.ui.hud.JarvisCoreGeometryFactory
 import com.reet.reetu2.ui.hud.OrbState
-import com.reet.reetu2.ui.hud.ParticleCoreGeometryFactory
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-private const val OVERLAY_STATIC_TIME = 4.2f
-private const val OVERLAY_STATIC_ROT_X = 26f
-private const val OVERLAY_STATIC_ROT_Y = 18f
-private const val OVERLAY_STATIC_ROT_Z = 9f
-private const val OVERLAY_CAMERA = 4.1f
-private const val OVERLAY_DEG_TO_RAD = 0.017453292f
-
 /**
- * Floating 72dp organic particle core: a compact 3D-projected subset of the
- * same living-galaxy geometry used by the Home HUD's OpenGL renderer.
+ * Floating 3D Particle Neural Orbit overlay backed by [JarvisCoreGeometryFactory.shared].
  *
- * Golden-orange nano particles, glowing neighbor links and soft radial depth
- * glow rotate continuously through 360° on all three axes and react to live
- * microphone/TTS energy from [OrbAudioBus]. There are no rings, arcs, ticks,
- * orbits or fixed circular HUD frames; only a soft translucent dark halo keeps
- * the particles legible over other apps.
+ * Designed for a 100% transparent WindowManager surface with no square or opaque card backing:
+ * - Organic 3D plasma core + drifting RF micro-particle cloud + luminous synaptic nodes
+ * - Irregular non-coplanar elliptical orbital strands + fine radial micro-ticks
+ * - Delicate neural energy filaments spanning between core and orbital nodes
+ * - Smooth color morphing between active agent identities:
+ *   - [AgentId.REET]: Neon Pink -> Magenta -> Soft Rose volumetric core
+ *   - [AgentId.JARVIS]: Electric Cyan -> Emerald Green -> Luminous Mint volumetric core
+ * - Driven in real time by [CoreReactionModel] & [OrbAudioBus] across IDLE, LISTENING, THINKING, SPEAKING.
  */
 class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.FrameCallback {
 
-    private var state: OrbState = OrbState.IDLE
-    private var clock = OVERLAY_STATIC_TIME
-    private var rotXDeg = OVERLAY_STATIC_ROT_X
-    private var rotYDeg = OVERLAY_STATIC_ROT_Y
-    private var rotZDeg = OVERLAY_STATIC_ROT_Z
-    private var lastFrameNanos = 0L
-    private var animating = false
-    private var animationsEnabled = true
-    private var screenVisionActive = false
+    private var orbState: OrbState = OrbState.IDLE
+    private var targetAgentId: AgentId = AgentId.REET
+    private var agentBlend: Float = 0f // 0f = REET (Pink/Magenta), 1f = JARVIS (Cyan/Emerald)
+    private var animationsEnabled: Boolean = true
+    private var screenVisionActive: Boolean = false
 
-    private val density = resources.displayMetrics.density
-    private val visionDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.rgb(255, 200, 61)
-    }
-    private val visionRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = max(1.2f, 1.3f * density)
-        color = Color.argb(170, 255, 200, 61)
-    }
+    private var lastFrameNanos: Long = 0L
+    private var clockSec: Float = 4.2f
+    private var yawDeg: Float = 18f
+    private var frameScheduled: Boolean = false
+
     private val reaction = CoreReactionModel()
-    private val geometry = ParticleCoreGeometryFactory.shared
-    private val drawParticles = minOf(300, geometry.particleCount)
-    private val maxLinkEdges = geometry.linkVertexCountFor(drawParticles, 1f) / 2
-    private val linkCoords = FloatArray(maxLinkEdges * 4)
-    private val bucketOf = IntArray(drawParticles)
+    private val geometry = JarvisCoreGeometryFactory.shared
 
-    private var cx = 0f
-    private var cy = 0f
-    private var minDim = 0f
-    private val tmpA = FloatArray(3)
-    private val tmpB = FloatArray(3)
-
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val linkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeWidth = max(1f, 0.72f * density)
-        color = Color.rgb(255, 150, 38)
     }
-    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    private class PointBatch(
-        red: Int,
-        green: Int,
-        blue: Int,
-        val baseAlpha: Int,
-        widthPx: Float,
-        capacity: Int,
-    ) {
-        val coords = FloatArray(capacity * 2)
-        var count = 0
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeWidth = widthPx
-            color = Color.rgb(red, green, blue)
-        }
-        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeWidth = widthPx * 2.8f
-            color = Color.rgb(red, green, blue)
-        }
+    private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val visionDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(235, 16, 217, 138)
     }
 
-    private val buckets: Array<PointBatch>
+    private var cachedHaloRadius: Float = -1f
+    private var cachedHaloBlendBucket: Int = -1
+    private var cachedHaloShader: RadialGradient? = null
+
+    private val outA = FloatArray(3)
+    private val outB = FloatArray(3)
 
     init {
-        contentDescription = "Reetu orb idle. Tap to talk."
-        val heatColors = intArrayOf(
-            194, 87, 10,
-            255, 138, 30,
-            255, 200, 61,
-            255, 246, 216,
-        )
-        val heatAlpha = intArrayOf(172, 204, 228, 244)
-        val smallWidth = max(1f, 0.98f * density)
-        val largeWidth = max(1.4f, 1.72f * density)
-        buckets = Array(8) { index ->
-            val heatBucket = index / 2
-            val large = index % 2 == 1
-            PointBatch(
-                red = heatColors[heatBucket * 3],
-                green = heatColors[heatBucket * 3 + 1],
-                blue = heatColors[heatBucket * 3 + 2],
-                baseAlpha = (heatAlpha[heatBucket] + if (large) 10 else 0).coerceAtMost(255),
-                widthPx = if (large) largeWidth else smallWidth,
-                capacity = drawParticles,
-            )
-        }
-
-        val pv = geometry.particleVertices
-        val strideP = CoreParticleGeometry.STRIDE_PARTICLE
-        for (i in 0 until drawParticles) {
-            val base = i * strideP
-            val heat = pv[base + 5]
-            val size = pv[base + 3]
-            val kind = pv[base + 6]
-            val heatBucket = when {
-                heat >= 0.80f -> 3
-                heat >= 0.58f -> 2
-                heat >= 0.34f -> 1
-                else -> 0
-            }
-            val large = size >= 2.8f || kind > 1.5f
-            bucketOf[i] = heatBucket * 2 + if (large) 1 else 0
-        }
+        setBackgroundColor(Color.TRANSPARENT)
+        setWillNotDraw(false)
+        setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
-    private fun systemAnimationScaleEnabled(): Boolean = runCatching {
-        Settings.Global.getFloat(
-            context.contentResolver,
-            Settings.Global.ANIMATOR_DURATION_SCALE,
-            1f,
-        ) > 0f
-    }.getOrDefault(true)
+    fun setOrbState(state: OrbState) {
+        if (orbState == state) return
+        orbState = state
+        if (!shouldAnimate()) reaction.settleStatic(state)
+        refreshAnimationGate()
+        invalidate()
+    }
 
-    /**
-     * Combined animation gate: app Settings animation preference, system animator
-     * scale, battery saver/screen state from the service, and actual view visibility.
-     */
-    private fun canAnimate(): Boolean =
-        animationsEnabled &&
-            systemAnimationScaleEnabled() &&
-            isAttachedAndVisible()
+    fun setAgentId(agentId: AgentId) {
+        if (targetAgentId == agentId) return
+        targetAgentId = agentId
+        if (!shouldAnimate()) {
+            agentBlend = if (agentId == AgentId.JARVIS) 1f else 0f
+            cachedHaloBlendBucket = -1
+        }
+        invalidate()
+    }
 
-    /** Called by the overlay service with app animation prefs, power-save and screen state. */
     fun setAnimationsEnabled(enabled: Boolean) {
         if (animationsEnabled == enabled) return
         animationsEnabled = enabled
-        syncAnimator()
-    }
-
-    /** Re-checks the system animator scale and view visibility without allocating a new gate. */
-    fun refreshAnimationGate() = syncAnimator()
-
-    private fun isAttachedAndVisible(): Boolean =
-        isAttachedToWindow &&
-            isShown &&
-            visibility == View.VISIBLE &&
-            windowVisibility == View.VISIBLE
-
-    fun setOrbState(next: OrbState) {
-        if (state == next) return
-        state = next
-        contentDescription = when (next) {
-            OrbState.IDLE -> "Reetu orb idle. Tap to talk."
-            OrbState.LISTENING -> "Reetu listening"
-            OrbState.THINKING -> "Reetu thinking"
-            OrbState.ANALYZING_SCREEN -> "Reetu analyzing screen"
-            OrbState.ACTING -> "Reetu acting"
-            OrbState.SPEAKING -> "Reetu speaking"
-            OrbState.SUCCESS -> "Reetu task succeeded"
-            OrbState.ERROR -> "Reetu attention needed"
-        }
+        if (!shouldAnimate()) reaction.settleStatic(orbState)
+        refreshAnimationGate()
         invalidate()
     }
 
@@ -202,244 +109,292 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
         invalidate()
     }
 
-    private fun syncAnimator() {
-        if (canAnimate()) {
-            startAnimator()
+    fun refreshAnimationGate() {
+        if (isAttachedToWindow && visibility == VISIBLE && shouldAnimate()) {
+            ensureFrameCallback()
         } else {
-            stopAnimations()
-        }
-    }
-
-    private fun startAnimator() {
-        if (animating) return
-        if (!canAnimate()) {
-            stopAnimations()
-            return
-        }
-        lastFrameNanos = 0L
-        animating = true
-        Choreographer.getInstance().postFrameCallback(this)
-    }
-
-    override fun doFrame(frameTimeNanos: Long) {
-        if (!animating) return
-        if (!animationsEnabled || !isAttachedAndVisible()) {
-            stopAnimations()
-            return
-        }
-        if (lastFrameNanos != 0L) {
-            // VSYNC-locked frame delta; clamped so a dropped frame never jumps.
-            val dt = ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-            val snapshot = OrbAudioBus.snapshot()
-            val live = when (state) {
-                OrbState.LISTENING ->
-                    snapshot.source == OrbAudioBus.Source.LISTENING && snapshot.ageMs <= 400L
-                OrbState.SPEAKING ->
-                    snapshot.source == OrbAudioBus.Source.SPEAKING && snapshot.ageMs <= 400L
-                else -> false
-            }
-            val micRms = if (live && state == OrbState.LISTENING) snapshot.amplitude else 0f
-            val frame = reaction.step(
-                dtRaw = dt,
-                state = state,
-                micRms = micRms,
-                liveAudio = live,
-                liveAmplitude = snapshot.amplitude,
-                liveBass = snapshot.bass,
-                liveMid = snapshot.mid,
-                liveTreble = snapshot.treble,
-                timeSec = clock,
-            )
-            clock += dt
-            rotXDeg = (rotXDeg + dt * frame.rotationSpeed * 27f) % 360f
-            rotYDeg = (rotYDeg + dt * frame.rotationSpeed * 44f) % 360f
-            rotZDeg = (rotZDeg + dt * frame.rotationSpeed * 19f) % 360f
-        }
-        lastFrameNanos = frameTimeNanos
-        invalidate()
-        if (animating) Choreographer.getInstance().postFrameCallback(this)
-    }
-
-    fun stopAnimations() {
-        val wasAnimating = animating
-        animating = false
-        lastFrameNanos = 0L
-        Choreographer.getInstance().removeFrameCallback(this)
-        if (wasAnimating) {
-            reaction.settleStatic(state)
+            cancelFrameCallback()
+            lastFrameNanos = 0L
             invalidate()
         }
     }
 
+    fun stopAnimations() {
+        cancelFrameCallback()
+        lastFrameNanos = 0L
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        syncAnimator()
+        refreshAnimationGate()
     }
 
     override fun onDetachedFromWindow() {
-        stopAnimations()
+        cancelFrameCallback()
         super.onDetachedFromWindow()
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        syncAnimator()
+        refreshAnimationGate()
     }
 
-    override fun onWindowVisibilityChanged(visibility: Int) {
-        super.onWindowVisibilityChanged(visibility)
-        syncAnimator()
+    private fun shouldAnimate(): Boolean = animationsEnabled && !isPowerSaveActive()
+
+    private fun isPowerSaveActive(): Boolean = runCatching {
+        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+    }.getOrDefault(false)
+
+    private fun ensureFrameCallback() {
+        if (!frameScheduled) {
+            frameScheduled = true
+            Choreographer.getInstance().postFrameCallback(this)
+        }
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        cx = w / 2f
-        cy = h / 2f
-        minDim = min(w, h).toFloat()
-        if (minDim <= 0f) return
-        val haloRadius = minDim * 0.52f
-        haloPaint.shader = RadialGradient(
-            cx,
-            cy,
-            haloRadius,
-            intArrayOf(
-                Color.argb(230, 0, 0, 0),
-                Color.argb(196, 0, 0, 0),
-                Color.argb(86, 0, 0, 0),
-                Color.TRANSPARENT,
-            ),
-            floatArrayOf(0f, 0.54f, 0.82f, 1f),
-            Shader.TileMode.CLAMP,
+    private fun cancelFrameCallback() {
+        if (frameScheduled) {
+            frameScheduled = false
+            Choreographer.getInstance().removeFrameCallback(this)
+        }
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        frameScheduled = false
+        if (!isAttachedToWindow || visibility != VISIBLE || !shouldAnimate()) return
+        val dt = if (lastFrameNanos == 0L) {
+            0.016f
+        } else {
+            ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+        }
+        lastFrameNanos = frameTimeNanos
+
+        val snapshot = OrbAudioBus.snapshot()
+        val liveMic = when {
+            orbState == OrbState.LISTENING &&
+                snapshot.source == OrbAudioBus.Source.LISTENING &&
+                snapshot.ageMs <= 400L -> snapshot.amplitude
+            orbState == OrbState.SPEAKING &&
+                snapshot.source == OrbAudioBus.Source.SPEAKING &&
+                snapshot.ageMs <= 400L -> snapshot.amplitude
+            else -> 0f
+        }
+        val frame = reaction.step(
+            dtRaw = dt,
+            state = orbState,
+            micRms = liveMic,
+            timeSec = clockSec,
         )
+        clockSec += dt
+        val rotMul = when (orbState) {
+            OrbState.IDLE -> 34f
+            OrbState.LISTENING -> 52f
+            OrbState.THINKING -> 68f
+            OrbState.SPEAKING -> 58f
+        }
+        yawDeg = (yawDeg + dt * frame.rotationSpeed * rotMul) % 360f
+
+        val targetBlend = if (targetAgentId == AgentId.JARVIS) 1f else 0f
+        agentBlend += (targetBlend - agentBlend) * min(1f, dt * 6.5f)
+
+        invalidate()
+        ensureFrameCallback()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val minDim = min(w, h)
         if (minDim <= 0f) return
-        val frame = if (animating) reaction.current() else reaction.settleStatic(state)
-        val t = if (animating) clock else OVERLAY_STATIC_TIME
 
-        val haloRadius = minDim * 0.52f
-        canvas.drawCircle(cx, cy, haloRadius, haloPaint)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val animActive = shouldAnimate()
+        val frame = if (animActive) reaction.current() else reaction.settleStatic(orbState)
+        val t = clockSec
+        val b = agentBlend.coerceIn(0f, 1f)
 
-        val scalePx = minDim * 0.27f
-        val breathe = 1f +
-            0.044f * sin(t * 0.82f) +
-            0.125f * frame.bass +
-            0.060f * frame.amplitude -
-            0.040f * frame.amplitude * sin(t * 8.3f)
-        val turb = 0.014f +
-            0.026f * frame.energy +
-            0.060f * frame.amplitude +
-            0.040f * frame.bass +
-            0.015f * frame.mid
-        val drift = 0.030f * sin(t * 0.63f) + 0.050f * frame.mid
+        // Blend palette: REET (0 = Neon Pink / Magenta / Rose) <-> JARVIS (1 = Electric Cyan / Emerald / Mint)
+        val primaryR = lerpInt(255, 0, b)
+        val primaryG = lerpInt(59, 240, b)
+        val primaryB = lerpInt(154, 255, b)
 
-        val yaw = (if (animating) rotYDeg else OVERLAY_STATIC_ROT_Y) * OVERLAY_DEG_TO_RAD
-        val pitch = (if (animating) rotXDeg else OVERLAY_STATIC_ROT_X) * OVERLAY_DEG_TO_RAD
-        val roll = (if (animating) rotZDeg else OVERLAY_STATIC_ROT_Z) * OVERLAY_DEG_TO_RAD
-        val cy0 = cos(yaw)
-        val sy0 = sin(yaw)
-        val cx0 = cos(pitch)
-        val sx0 = sin(pitch)
-        val cz0 = cos(roll)
-        val sz0 = sin(roll)
+        val secondaryR = lerpInt(224, 0, b)
+        val secondaryG = lerpInt(32, 230, b)
+        val secondaryB = lerpInt(184, 118, b)
+
+        val coreR = lerpInt(255, 198, b)
+        val coreG = lerpInt(212, 255, b)
+        val coreB = lerpInt(238, 234, b)
+
+        // Subtle feathered radial volumetric glow (transparent edges, zero box/card)
+        val haloRadius = (minDim * 0.44f * (0.94f + 0.08f * frame.energy + 0.08f * frame.amplitude))
+            .coerceIn(minDim * 0.28f, minDim * 0.50f)
+        val blendBucket = (b * 24f).toInt()
+        if (cachedHaloShader == null ||
+            kotlin.math.abs(haloRadius - cachedHaloRadius) > 3f ||
+            blendBucket != cachedHaloBlendBucket
+        ) {
+            cachedHaloRadius = haloRadius
+            cachedHaloBlendBucket = blendBucket
+            cachedHaloShader = RadialGradient(
+                cx,
+                cy,
+                haloRadius,
+                intArrayOf(
+                    Color.argb(120, coreR, coreG, coreB),
+                    Color.argb(72, primaryR, primaryG, primaryB),
+                    Color.argb(26, secondaryR, secondaryG, secondaryB),
+                    Color.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.28f, 0.64f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        glowPaint.shader = cachedHaloShader
+        glowPaint.alpha = (165 + (80f * frame.energy).toInt()).coerceIn(130, 245)
+        canvas.drawCircle(cx, cy, haloRadius, glowPaint)
+
+        // 3D perspective projection matching JarvisCoreView / JarvisCompactCore
+        val unit = minDim / 180f
+        val scalePx = minDim * 0.285f
+        val deg2Rad = (PI / 180.0).toFloat()
+        val yaw = yawDeg * deg2Rad
+        val pitch = (yawDeg * 0.55f + 22f) * deg2Rad
+        val roll = (yawDeg * 0.31f + 12f) * deg2Rad
+        val cy0 = cos(yaw); val sy0 = sin(yaw)
+        val cp = cos(pitch); val sp = sin(pitch)
+        val cr = cos(roll); val sr = sin(roll)
+
+        val breathe = 1f + 0.045f * sin(t * 1.15f) + 0.14f * frame.bass + 0.08f * frame.amplitude
+        val turb = 0.012f + 0.026f * frame.energy + 0.055f * frame.amplitude + 0.050f * frame.patternFactor
 
         fun project(x: Float, y: Float, z: Float, out: FloatArray) {
-            var qx = x * breathe + turb * (
-                sin(y * 4.3f + t * 1.25f) +
-                    0.45f * sin(z * 7.1f - t * 0.9f)
-                )
-            var qy = y * breathe + turb * (
-                sin(z * 4.8f + t * 1.05f + 1.7f) +
-                    0.45f * sin(x * 6.4f + t * 1.4f)
-                )
-            var qz = z * breathe + turb * (
-                sin(x * 4.1f + t * 0.95f + 3.1f) +
-                    0.45f * sin(y * 6.8f - t * 1.1f)
-                )
-            qx += drift * sin(z * 2.1f + 0.4f)
-            qy += drift * sin(x * 2.3f + 1.3f)
-            qz += drift * sin(y * 2.0f + 2.1f)
-
-            // Full 360° combined rotation: roll (Z), yaw (Y), pitch (X).
-            val x1 = qx * cz0 - qy * sz0
-            val y1 = qx * sz0 + qy * cz0
-            val x2 = x1 * cy0 + qz * sy0
-            val z2 = -x1 * sy0 + qz * cy0
-            val y3 = y1 * cx0 - z2 * sx0
-            val z3 = y1 * sx0 + z2 * cx0
-            val factor = OVERLAY_CAMERA / max(0.7f, OVERLAY_CAMERA - z3)
-            out[0] = cx + x2 * factor * scalePx
+            val dx = x * breathe + turb * sin(y * 4.6f + t * 1.4f)
+            val dy = y * breathe + turb * sin(z * 4.9f + t * 1.2f + 1.5f)
+            val dz = z * breathe + turb * cos(x * 4.4f - t * 1.1f + 2.7f)
+            val x1 = dx * cy0 + dz * sy0
+            val z1 = -dx * sy0 + dz * cy0
+            val y2 = dy * cp - z1 * sp
+            val z2 = dy * sp + z1 * cp
+            val x3 = x1 * cr - y2 * sr
+            val y3 = x1 * sr + y2 * cr
+            val factor = 4.25f / max(0.7f, 4.25f - z2)
+            out[0] = cx + x3 * factor * scalePx
             out[1] = cy - y3 * factor * scalePx
-            out[2] = z3
+            out[2] = z2
         }
 
-        // Glowing neighbor connections (organic links, not orbital rings).
-        val linkVerts = geometry.linkVertexCountFor(drawParticles, 0.78f)
-        val edgeCount = linkVerts / 2
-        if (edgeCount > 0) {
-            val lv = geometry.linkVertices
-            val strideL = CoreParticleGeometry.STRIDE_LINE
-            var coordIndex = 0
-            for (edge in 0 until edgeCount) {
-                val aBase = edge * 2 * strideL
-                val bBase = aBase + strideL
-                project(lv[aBase], lv[aBase + 1], lv[aBase + 2], tmpA)
-                project(lv[bBase], lv[bBase + 1], lv[bBase + 2], tmpB)
-                linkCoords[coordIndex++] = tmpA[0]
-                linkCoords[coordIndex++] = tmpA[1]
-                linkCoords[coordIndex++] = tmpB[0]
-                linkCoords[coordIndex++] = tmpB[1]
+        // 1) Irregular 3D elliptical orbital strands + radial frequency micro-ticks
+        val orbitStep = if (isPowerSaveActive()) 2 else 1
+        val orbitVerts = geometry.orbitVertexCount
+        val strideL = JarvisCoreGeometry.STRIDE_LINE
+        val ov = geometry.orbitVertices
+        orbitPaint.strokeWidth = max(0.7f, 1.05f * unit)
+        val orbitAlphaBase = (0.34f + 0.34f * frame.energy + 0.24f * frame.amplitude).coerceIn(0.24f, 0.90f)
+        var v = 0
+        while (v + 1 < orbitVerts) {
+            if ((v / 2) % orbitStep == 0) {
+                val aBase = v * strideL
+                val bBase = (v + 1) * strideL
+                project(ov[aBase], ov[aBase + 1], ov[aBase + 2], outA)
+                project(ov[bBase], ov[bBase + 1], ov[bBase + 2], outB)
+                val depth = ((outA[2] + outB[2]) * 0.5f + 1.35f) / 2.70f
+                val phase = ov[aBase + 3]
+                val pulse = 0.65f + 0.35f * sin(t * (2.0f + 1.8f * frame.energy) - phase * 6.2831853f)
+                val alpha = (orbitAlphaBase * (0.28f + 0.72f * depth.coerceIn(0f, 1f)) * pulse * 255f)
+                    .toInt().coerceIn(0, 240)
+                if (alpha > 10) {
+                    val heat = ov[aBase + 4].coerceIn(0f, 1f)
+                    orbitPaint.color = Color.argb(
+                        alpha,
+                        lerpInt(primaryR, secondaryR, heat),
+                        lerpInt(primaryG, secondaryG, heat),
+                        lerpInt(primaryB, secondaryB, heat),
+                    )
+                    canvas.drawLine(outA[0], outA[1], outB[0], outB[1], orbitPaint)
+                }
             }
-            linkPaint.alpha = (
-                (0.14f + 0.22f * frame.energy + 0.16f * frame.amplitude) * 255f
-                ).toInt().coerceIn(0, 255)
-            canvas.drawLines(linkCoords, 0, coordIndex, linkPaint)
+            v += 2
         }
 
-        // Batch particles into heat/size buckets for fast drawPoints rendering.
-        for (batch in buckets) batch.count = 0
+        // 2) Neural energy filaments connecting core & orbital nodes
+        val drawParticles = if (isPowerSaveActive()) min(geometry.particleCount, 420) else min(geometry.particleCount, 720)
+        val linkVerts = geometry.linkVertexCountFor(drawParticles, if (isPowerSaveActive()) 0.45f else 0.75f)
+        val lv = geometry.linkVertices
+        linkPaint.strokeWidth = max(0.55f, 0.80f * unit)
+        val linkBase = (0.16f + 0.25f * frame.energy + 0.20f * frame.amplitude).coerceIn(0.10f, 0.56f)
+        var e = 0
+        while (e + 1 < linkVerts) {
+            val aBase = e * strideL
+            val bBase = (e + 1) * strideL
+            project(lv[aBase], lv[aBase + 1], lv[aBase + 2], outA)
+            project(lv[bBase], lv[bBase + 1], lv[bBase + 2], outB)
+            val depth = ((outA[2] + outB[2]) * 0.5f + 1.25f) / 2.50f
+            val alpha = (linkBase * (0.30f + 0.70f * depth.coerceIn(0f, 1f)) * 255f).toInt().coerceIn(0, 180)
+            if (alpha > 8) {
+                linkPaint.color = Color.argb(alpha, primaryR, primaryG, primaryB)
+                canvas.drawLine(outA[0], outA[1], outB[0], outB[1], linkPaint)
+            }
+            e += 2
+        }
+
+        // 3) 3D RF particle cloud + plasma core lobes + luminous orbital nodes
         val pv = geometry.particleVertices
-        val strideP = CoreParticleGeometry.STRIDE_PARTICLE
+        val strideP = JarvisCoreGeometry.STRIDE_PARTICLE
+        val sizeBoost = 0.88f + 0.34f * frame.energy + 0.30f * frame.amplitude
         for (i in 0 until drawParticles) {
             val base = i * strideP
-            project(pv[base], pv[base + 1], pv[base + 2], tmpA)
-            val batch = buckets[bucketOf[i]]
-            val idx = batch.count * 2
-            if (idx + 1 < batch.coords.size) {
-                batch.coords[idx] = tmpA[0]
-                batch.coords[idx + 1] = tmpA[1]
-                batch.count++
+            project(pv[base], pv[base + 1], pv[base + 2], outA)
+            val depth = ((outA[2] + 1.28f) / 2.56f).coerceIn(0f, 1f)
+            val heat = pv[base + 5].coerceIn(0f, 1f)
+            val phase = pv[base + 4]
+            val twinkle = 0.72f + 0.28f * sin(t * (1.5f + phase) + phase * 6.2831853f)
+            val radius = ((0.65f + pv[base + 3] * 0.44f) * unit * sizeBoost *
+                (0.55f + 0.65f * depth) * twinkle).coerceIn(0.60f, minDim * 0.042f)
+            val alpha = ((0.30f + 0.70f * depth) * (0.62f + 0.38f * heat) *
+                (0.82f + 0.28f * frame.energy) * (0.76f + 0.24f * twinkle) * 255f)
+                .toInt().coerceIn(18, 252)
+
+            val (cr, cg, cb) = when {
+                heat < 0.48f -> {
+                    val u = heat / 0.48f
+                    Triple(
+                        lerpInt(primaryR, secondaryR, u),
+                        lerpInt(primaryG, secondaryG, u),
+                        lerpInt(primaryB, secondaryB, u),
+                    )
+                }
+                else -> {
+                    val u = ((heat - 0.48f) / 0.52f).coerceIn(0f, 1f)
+                    Triple(
+                        lerpInt(secondaryR, coreR, u),
+                        lerpInt(secondaryG, coreG, u),
+                        lerpInt(secondaryB, coreB, u),
+                    )
+                }
             }
+            if (heat > 0.78f && i % 3 == 0) {
+                dotPaint.color = Color.argb((alpha * 0.22f).toInt().coerceIn(0, 80), cr, cg, cb)
+                canvas.drawCircle(outA[0], outA[1], radius * 2.5f, dotPaint)
+            }
+            dotPaint.color = Color.argb(alpha, cr, cg, cb)
+            canvas.drawCircle(outA[0], outA[1], radius, dotPaint)
         }
 
-        val alphaBoost = (
-            0.78f + 0.28f * frame.energy + 0.22f * frame.amplitude + 0.14f * frame.scanPulse
-            ).coerceIn(0.40f, 1.35f)
-        for (batch in buckets) {
-            if (batch.count == 0) continue
-            batch.glowPaint.alpha = (batch.baseAlpha * alphaBoost * 0.14f).toInt().coerceIn(0, 255)
-            canvas.drawPoints(batch.coords, 0, batch.count * 2, batch.glowPaint)
-        }
-        for (batch in buckets) {
-            if (batch.count == 0) continue
-            batch.paint.alpha = (batch.baseAlpha * alphaBoost).toInt().coerceIn(0, 255)
-            canvas.drawPoints(batch.coords, 0, batch.count * 2, batch.paint)
-        }
+        // 4) Central luminous energy spark reacting smoothly to speech/thinking
+        val centerR = (minDim * (0.042f + 0.018f * frame.energy + 0.020f * frame.amplitude))
+            .coerceIn(minDim * 0.03f, minDim * 0.085f)
+        dotPaint.color = Color.argb((210 + (45f * frame.energy).toInt()).coerceIn(180, 255), coreR, coreG, coreB)
+        canvas.drawCircle(cx, cy, centerR, dotPaint)
+
+        // Subtle RF vision indicator dot in top-right when continuous Screen Vision is active
         if (screenVisionActive) {
-            val dotX = cx + minDim * 0.30f
-            val dotY = cy - minDim * 0.30f
-            val pulse = 0.72f + 0.28f * sin(t * 4.2f)
-            visionDotPaint.color = if (frame.alertTint > 0.4f) {
-                Color.rgb(255, 90, 82)
-            } else {
-                Color.rgb(255, 200, 61)
-            }
-            visionDotPaint.alpha = (220f * pulse).toInt().coerceIn(90, 255)
-            visionRingPaint.alpha = (150f * pulse).toInt().coerceIn(50, 200)
-            canvas.drawCircle(dotX, dotY, 4.4f * density, visionRingPaint)
-            canvas.drawCircle(dotX, dotY, 2.8f * density, visionDotPaint)
+            canvas.drawCircle(cx + minDim * 0.34f, cy - minDim * 0.34f, max(3f, minDim * 0.032f), visionDotPaint)
         }
     }
+
+    private fun lerpInt(a: Int, b: Int, t: Float): Int =
+        (a + (b - a) * t).toInt().coerceIn(0, 255)
 }
