@@ -189,8 +189,10 @@ class ReetuOrbOverlayView(context: Context) : View(context), Choreographer.Frame
         val rotMul = when (orbState) {
             OrbState.IDLE -> 34f
             OrbState.LISTENING -> 52f
-            OrbState.THINKING -> 68f
+            OrbState.THINKING, OrbState.ANALYZING_SCREEN, OrbState.ACTING -> 68f
             OrbState.SPEAKING -> 58f
+            OrbState.SUCCESS -> 42f
+            OrbState.ERROR -> 26f
         }
         yawDeg = (yawDeg + dt * frame.rotationSpeed * rotMul) % 360f
 

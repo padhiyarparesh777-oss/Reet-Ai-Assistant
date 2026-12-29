@@ -840,8 +840,8 @@ class ReetAccessibilityService : AccessibilityService() {
             val selfOverlayWindowIds = windows
                 .filter { win ->
                     win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
-                        (win.type == AccessibilityWindowInfo.TYPE_APPLICATION_OVERLAY &&
-                            win.root?.packageName?.toString() == ownPkg)
+                        (win.root?.packageName?.toString() == ownPkg &&
+                            (win.type != AccessibilityWindowInfo.TYPE_APPLICATION || (!win.isActive && !win.isFocused)))
                 }
                 .map { it.id }
                 .toSet()
@@ -860,7 +860,7 @@ class ReetAccessibilityService : AccessibilityService() {
                 .sortedByDescending { it.isActive }
             for (win in candidateWindows) {
                 val root = win.root ?: continue
-                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION_OVERLAY &&
+                if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
                     root.packageName?.toString() == ownPkg
                 ) {
                     continue
