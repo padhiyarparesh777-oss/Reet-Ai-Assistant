@@ -65,6 +65,7 @@ class TtsPlayer(context: Context) {
         val denoiseRef: Boolean,
         val speed: Float,
         val pitch: Float,
+        val languageHint: String,
         val serverUrl: String,
         val apiToken: String,
         val text: String,
@@ -215,6 +216,7 @@ class TtsPlayer(context: Context) {
             denoiseRef = eff.voxcpmUseDenoiser,
             speed = eff.voiceSpeed.coerceIn(0.6f, 1.6f),
             pitch = eff.voicePitch.coerceIn(0.6f, 1.6f),
+            languageHint = eff.speechLanguage,
             serverUrl = VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl),
             apiToken = apiToken.trim(),
             text = clean,
@@ -308,6 +310,7 @@ class TtsPlayer(context: Context) {
                         agentId = item.agentId,
                         voiceName = safeGeminiVoice.name,
                         modelId = item.geminiTtsModel,
+                        languageHint = item.languageHint,
                         shouldStop = { released || synthesisToken != expectedToken },
                         onRegisterCancelable = { conn -> activeConnection = conn },
                         onPcmChunk = ::handlePcmChunk,
@@ -353,17 +356,18 @@ class TtsPlayer(context: Context) {
         sampleRate: Int,
         expectedToken: Long,
     ): Int {
+        val boosted = WavAudioCodec.boostSpeechPcm16(samples, gain = VoiceSpeakerOutput.pcmBoostGain(appContext))
         val sliceSize = (sampleRate / 25).coerceAtLeast(640) // ~40 ms frames for live visualizer updates
         var offset = 0
         var writtenSamples = 0
-        while (offset < samples.size && !released && synthesisToken == expectedToken) {
-            val n = min(sliceSize, samples.size - offset)
-            val bands = CoreAudioAnalysis.bandsFromPcm16(samples, offset, n, sampleRate)
+        while (offset < boosted.size && !released && synthesisToken == expectedToken) {
+            val n = min(sliceSize, boosted.size - offset)
+            val bands = CoreAudioAnalysis.bandsFromPcm16(boosted, offset, n, sampleRate)
             OrbAudioBus.publishSpeakingBands(bands)
 
             var writtenTotal = 0
             while (writtenTotal < n && !released && synthesisToken == expectedToken) {
-                val w = runCatching { track.write(samples, offset + writtenTotal, n - writtenTotal) }
+                val w = runCatching { track.write(boosted, offset + writtenTotal, n - writtenTotal) }
                     .getOrDefault(-1)
                 if (w <= 0) break
                 writtenTotal += w

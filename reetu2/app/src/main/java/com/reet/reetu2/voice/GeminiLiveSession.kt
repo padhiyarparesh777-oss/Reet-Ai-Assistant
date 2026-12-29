@@ -10,6 +10,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
 import com.reet.reetu2.ai.PhoneActionCall
 import com.reet.reetu2.ai.ToolSpec
@@ -97,6 +98,9 @@ class GeminiLiveSession(
 
     @Volatile
     private var echoCanceler: AcousticEchoCanceler? = null
+
+    @Volatile
+    private var noiseSuppressor: NoiseSuppressor? = null
 
     @Volatile
     private var audioTrack: AudioTrack? = null
@@ -500,10 +504,20 @@ class GeminiLiveSession(
                 null
             }
             if (ec != null) echoCanceler = ec
+            val ns = if (NoiseSuppressor.isAvailable()) {
+                runCatching {
+                    NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (ns != null) noiseSuppressor = ns
 
             val started = runCatching { rec.startRecording(); rec.recordingState == AudioRecord.RECORDSTATE_RECORDING }
                 .getOrDefault(false)
             if (!started) {
+                runCatching { ns?.release() }
+                if (noiseSuppressor === ns) noiseSuppressor = null
                 runCatching { ec?.release() }
                 if (echoCanceler === ec) echoCanceler = null
                 runCatching { rec.release() }
@@ -542,6 +556,10 @@ class GeminiLiveSession(
                 runCatching { rec.stop() }
                 runCatching { rec.release() }
                 if (audioRecord === rec) audioRecord = null
+                if (noiseSuppressor === ns) {
+                    noiseSuppressor = null
+                    runCatching { ns?.release() }
+                }
                 if (echoCanceler === ec) {
                     echoCanceler = null
                     runCatching { ec?.release() }
@@ -580,7 +598,10 @@ class GeminiLiveSession(
     }
 
     private fun playLivePcmChunk(chunk: PlaybackChunk) {
-        val samples = chunk.samples
+        val samples = WavAudioCodec.boostSpeechPcm16(
+            chunk.samples,
+            gain = VoiceSpeakerOutput.pcmBoostGain(appContext),
+        )
         val sliceSize = 960 // 40 ms @ 24 kHz for fluid LiveMicWaveform & Core orb sync
         var pos = 0
         while (pos < samples.size) {
@@ -622,6 +643,9 @@ class GeminiLiveSession(
         val ec = echoCanceler
         echoCanceler = null
         runCatching { ec?.release() }
+        val ns = noiseSuppressor
+        noiseSuppressor = null
+        runCatching { ns?.release() }
         synchronized(audioLock) {
             val t = audioTrack
             audioTrack = null
@@ -635,6 +659,7 @@ class GeminiLiveSession(
                 runCatching { t.release() }
             }
         }
+        VoiceSpeakerOutput.clearCommunicationRouting(appContext)
     }
 
     companion object {

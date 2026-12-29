@@ -148,6 +148,52 @@ object GeminiVoiceCatalog {
         return ttsById[clean] ?: TTS_MODELS.first()
     }
 
+    data class SpeechLanguageSpec(
+        val speechTag: String,
+        val displayName: String,
+    )
+
+    val SUPPORTED_SPEECH_LANGUAGES: List<SpeechLanguageSpec> = listOf(
+        SpeechLanguageSpec("en-IN", "Hinglish & English (India)"),
+        SpeechLanguageSpec("hi-IN", "हिन्दी / Hinglish · Hindi (India)"),
+        SpeechLanguageSpec("gu-IN", "ગુજરાતી · Gujarati (India)"),
+        SpeechLanguageSpec("mr-IN", "मराठी · Marathi (India)"),
+        SpeechLanguageSpec("ta-IN", "தமிழ் · Tamil (India)"),
+        SpeechLanguageSpec("bn-IN", "বাংলা · Bengali (India)"),
+        SpeechLanguageSpec("en-US", "English (US)"),
+        SpeechLanguageSpec("en-GB", "English (UK)"),
+    )
+
+    private val HINGLISH_HINT_WORDS = setOf(
+        "haan", "han", "nahi", "kya", "kaise", "kaisa", "kaisi", "karo", "kardo",
+        "karna", "bolo", "bol", "acha", "achha", "theek", "thik", "hoon", "hun",
+        "main", "mein", "aap", "aapki", "tum", "mera", "meri", "tera", "bhai", "yaar",
+        "abhi", "baad", "chalo", "batao", "sun", "suno", "samajh", "madad", "kaam",
+        "aavaj", "awaz", "chalu", "band", "uppar", "niche", "sirf", "bahot", "bahut",
+        "namaste", "shukriya", "dhanyawad", "arre", "arey",
+    )
+
+    fun isHindiOrHinglish(text: String, languageHint: String = "auto"): Boolean {
+        val lang = languageHint.trim().lowercase()
+        if (lang.startsWith("hi") || lang.startsWith("gu") || lang.startsWith("mr") || lang.contains("hinglish")) {
+            return true
+        }
+        for (ch in text) {
+            if (ch in '\u0900'..'\u097F' || ch in '\u0A80'..'\u0AFF') return true
+        }
+        val words = text.lowercase()
+            .split(Regex("[^a-z]+"))
+            .filter { it.isNotBlank() }
+        var hits = 0
+        for (w in words) {
+            if (w in HINGLISH_HINT_WORDS) {
+                hits++
+                if (hits >= 2) return true
+            }
+        }
+        return false
+    }
+
     fun ttsModelOptions(): List<Pair<String, String>> =
         TTS_MODELS.map { it.id to "${it.displayName} · ${it.description}" }
 
@@ -166,10 +212,15 @@ object GeminiVoiceCatalog {
             "Always reply in the same language and style the user just used — if they speak Hindi or Hinglish, " +
             "answer in natural conversational Hindi/Hinglish with clear Indian pronunciation; never force English-only."
         val preferred = settings.language.trim()
-        val preferredRule = if (preferred.isNotBlank() && !preferred.equals("auto", ignoreCase = true)) {
-            "\nPreferred language setting: $preferred. Use it unless the user clearly speaks another language."
-        } else {
-            ""
+        val speechPref = settings.speechLanguage.trim()
+        val preferredRule = when {
+            preferred.isNotBlank() && !preferred.equals("auto", ignoreCase = true) ->
+                "\nPreferred language setting: $preferred. Use it unless the user clearly speaks another language."
+            speechPref.equals("hi-IN", ignoreCase = true) ->
+                "\nPreferred speech language: Hindi / Hinglish (hi-IN). Reply naturally in conversational Hindi/Hinglish matching the user."
+            speechPref.equals("gu-IN", ignoreCase = true) ->
+                "\nPreferred speech language: Gujarati / Hindi / Hinglish (gu-IN). Match the user's spoken language naturally."
+            else -> ""
         }
         val extra = settings.customInstructions.trim()
         val tail = if (extra.isNotBlank()) "\n\nCustom user instructions:\n$extra" else ""

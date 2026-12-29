@@ -2,7 +2,9 @@ package com.reet.reetu2.voice
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.tanh
 
 /**
  * Shared 16-bit / 32-bit float RIFF/WAVE & raw PCM16 LE decoding helpers reused by
@@ -87,6 +89,37 @@ object WavAudioCodec {
             bb.putShort(samples[i])
         }
         return bb.array()
+    }
+
+    /**
+     * Amplifies conversational PCM16 speech cleanly with a smooth soft-knee limiter above
+     * 68% full scale so quiet voice outputs sound loud and full without digital clipping.
+     */
+    fun boostSpeechPcm16(samples: ShortArray, gain: Float = 2.0f): ShortArray {
+        if (samples.isEmpty() || gain <= 1.01f) return samples
+        val g = gain.coerceIn(1.0f, 3.5f)
+        val knee = 0.68f
+        val headroom = 1.0f - knee
+        val maxPeak = 32000f
+        val out = ShortArray(samples.size)
+        for (i in samples.indices) {
+            val s = samples[i].toInt()
+            if (s == 0) {
+                out[i] = 0
+                continue
+            }
+            val norm = (s / 32768f) * g
+            val mag = abs(norm)
+            val shaped = if (mag <= knee) {
+                norm
+            } else {
+                val compressed = knee + headroom * tanh((mag - knee) / headroom).toFloat()
+                if (norm < 0f) -compressed else compressed
+            }
+            val scaled = (shaped * maxPeak).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            out[i] = scaled.toShort()
+        }
+        return out
     }
 
     fun emitInSlices(

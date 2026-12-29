@@ -150,10 +150,25 @@ class SpeechInput(private val context: Context) {
 
         usingOnDevice = useOnDevice
 
+        val resolvedLang = when {
+            activeLanguageTag.equals("hinglish", ignoreCase = true) -> "hi-IN"
+            activeLanguageTag.isBlank() -> "en-IN"
+            else -> activeLanguageTag
+        }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguageTag)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguageTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, resolvedLang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, resolvedLang)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                (resolvedLang.endsWith("-IN", ignoreCase = true) || activeLanguageTag.equals("hinglish", ignoreCase = true))
+            ) {
+                // Enable seamless bilingual Hindi + Hinglish + English recognition on Android 14+.
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
+                    arrayListOf("hi-IN", "en-IN", "gu-IN"),
+                )
+            }
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)

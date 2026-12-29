@@ -71,7 +71,7 @@ import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val speechLanguages = VoxCpmVoiceCatalog.SUPPORTED_LANGUAGES.map { it.speechTag to it.displayName }
+private val speechLanguages = GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES.map { it.speechTag to it.displayName }
 
 @Composable
 fun VoiceSettingsScreen(
@@ -315,7 +315,11 @@ fun VoiceSettingsScreen(
                                         viewModel.notify("Turn Voice replies ON above to test voice.")
                                     } else {
                                         val sample = if (editingAgent == AgentId.JARVIS) {
-                                            "Jarvis online. Tactical subsystems nominal and awaiting instructions."
+                                            if (editedProfile.speechLanguage.startsWith("hi", ignoreCase = true)) {
+                                                "Namaste Sir, Jarvis online hai. Sab systems active aur ready hain."
+                                            } else {
+                                                "Jarvis online. Tactical subsystems nominal and awaiting instructions."
+                                            }
                                         } else {
                                             "Namaste, main Reet hoon. Aaj main aapki kya madad kar sakti hoon?"
                                         }

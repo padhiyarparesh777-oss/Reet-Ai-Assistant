@@ -34,15 +34,56 @@ object GeminiTtsClient {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 45_000
 
+    internal fun resolveStylePrompt(
+        agentId: AgentId,
+        text: String,
+        languageHint: String = "auto",
+    ): String {
+        val indicOrHinglish = GeminiVoiceCatalog.isHindiOrHinglish(text, languageHint) ||
+            languageHint.trim().lowercase().endsWith("-in")
+        return when {
+            agentId == AgentId.JARVIS && indicOrHinglish ->
+                "calm, deep, composed Indian male AI assistant tone with natural Hindi, Hinglish, and English pronunciation"
+            agentId == AgentId.JARVIS ->
+                "calm, deep, composed, authoritative male AI assistant tone"
+            indicOrHinglish ->
+                "warm, friendly, expressive Indian female tone with natural conversational Hindi and Hinglish pronunciation"
+            else ->
+                "warm, friendly, bright, natural female conversational tone"
+        }
+    }
+
     internal fun buildTtsPayload(
         modelId: String,
         text: String,
         voiceName: String,
         stream: Boolean = false,
+        stylePrompt: String? = null,
     ): String {
+        val cleanStyle = stylePrompt?.trim().orEmpty()
+        val inputValue: Any = if (modelId.startsWith("gemini-3.8", ignoreCase = true) && cleanStyle.isNotEmpty()) {
+            val contentItem = JSONObject()
+                .put("type", "text")
+                .put("text", text)
+                .put(
+                    "annotations",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("type", "speech_metadata")
+                            .put("style", cleanStyle),
+                    ),
+                )
+            JSONArray().put(
+                JSONObject()
+                    .put("type", "user_input")
+                    .put("content", JSONArray().put(contentItem)),
+            )
+        } else {
+            text
+        }
         return JSONObject()
             .put("model", modelId)
-            .put("input", text)
+            .put("input", inputValue)
             .put("response_format", JSONObject().put("type", "audio"))
             .put(
                 "generation_config",
@@ -82,6 +123,7 @@ object GeminiTtsClient {
         agentId: AgentId,
         voiceName: String?,
         modelId: String? = null,
+        languageHint: String = "auto",
         interactionsUrl: String = INTERACTIONS_URL,
         shouldStop: () -> Boolean = { false },
         onRegisterCancelable: (HttpURLConnection?) -> Unit = {},
@@ -97,11 +139,13 @@ object GeminiTtsClient {
         }
         val enforcedVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agentId, voiceName)
         val safeModel = GeminiVoiceCatalog.ttsModelSpec(modelId).id
+        val stylePrompt = resolveStylePrompt(agentId, cleanText, languageHint)
         val payload = buildTtsPayload(
             modelId = safeModel,
             text = cleanText,
             voiceName = enforcedVoice.name,
             stream = false,
+            stylePrompt = stylePrompt,
         )
 
         val t0 = System.nanoTime()

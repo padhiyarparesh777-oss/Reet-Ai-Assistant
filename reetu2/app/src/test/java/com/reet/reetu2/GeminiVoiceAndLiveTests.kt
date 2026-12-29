@@ -19,6 +19,7 @@ import com.reet.reetu2.voice.GeminiTtsException
 import com.reet.reetu2.voice.GeminiVoiceCatalog
 import com.reet.reetu2.voice.VoiceSpeakerOutput
 import com.reet.reetu2.voice.VoxCpmTextProcessor
+import com.reet.reetu2.voice.WavAudioCodec
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -382,7 +383,14 @@ class GeminiVoiceAndLiveTests {
             assertEquals(samples[17], pcmReceived[17])
 
             val reqJson = capturedBody.get()!!
-            assertEquals("Hello Reet smiling!", reqJson.getString("input"))
+            val inputArr = reqJson.getJSONArray("input")
+            assertEquals("user_input", inputArr.getJSONObject(0).getString("type"))
+            val textBlock = inputArr.getJSONObject(0).getJSONArray("content").getJSONObject(0)
+            assertEquals("Hello Reet smiling!", textBlock.getString("text"))
+            assertEquals(
+                "speech_metadata",
+                textBlock.getJSONArray("annotations").getJSONObject(0).getString("type"),
+            )
             assertEquals(
                 "Aoede",
                 reqJson.getJSONObject("generation_config").getJSONArray("speech_config").getJSONObject(0).getString("voice"),
@@ -425,6 +433,40 @@ class GeminiVoiceAndLiveTests {
 
         // Hindi/Hinglish text must reach TTS untouched (no transliteration/stripping of Devanagari).
         assertEquals("नमस्ते, कैसे हो? Aaj mausam accha hai.", VoxCpmTextProcessor.prepareSpeechText("नमस्ते, कैसे हो? Aaj mausam accha hai."))
+
+        // Hindi & Hinglish detection triggers Indian natural pronunciation style on Gemini 3.8 TTS.
+        assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("Haan bolo aaj kya karna hai"))
+        assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("नमस्ते रीट"))
+        assertTrue(GeminiVoiceCatalog.isHindiOrHinglish("Hello", languageHint = "hi-IN"))
+        assertFalse(GeminiVoiceCatalog.isHindiOrHinglish("Open calculator please", languageHint = "en-US"))
+        assertTrue(
+            GeminiTtsClient.resolveStylePrompt(AgentId.REET, "Haan bolo, main sun rahi hoon", "en-IN")
+                .contains("Hindi", ignoreCase = true),
+        )
+        assertTrue(
+            GeminiTtsClient.resolveStylePrompt(AgentId.JARVIS, "System ready hai sir", "hi-IN")
+                .contains("Hindi", ignoreCase = true),
+        )
+        val previewJson = JSONObject(
+            GeminiTtsClient.buildTtsPayload(
+                modelId = "gemini-3.1-flash-tts-preview",
+                text = "Testing 3.1",
+                voiceName = "Aoede",
+                stylePrompt = "ignored",
+            ),
+        )
+        assertEquals("Testing 3.1", previewJson.getString("input"))
+        assertTrue(GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES.any { it.speechTag == "hi-IN" })
+        assertTrue(GeminiVoiceCatalog.SUPPORTED_SPEECH_LANGUAGES.any { it.speechTag == "en-IN" })
+
+        // Soft-knee PCM boost lifts quiet speech clearly without clipping full-scale peaks.
+        val raw = shortArrayOf(0, 2500, -2500, 32000, -32000)
+        val boosted = WavAudioCodec.boostSpeechPcm16(raw, gain = 2.0f)
+        assertEquals(0.toShort(), boosted[0])
+        assertTrue("Quiet speech must become noticeably louder", boosted[1] >= 4800)
+        assertTrue("Negative speech must keep polarity", boosted[2] <= -4800)
+        assertTrue("Peak must compress cleanly without wrap-around", boosted[3] in 25000..32500)
+        assertTrue("Negative peak must compress cleanly without wrap-around", boosted[4] in -32500..-25000)
     }
 
     private fun encodePcm16Wav(samples: ShortArray, sampleRate: Int): ByteArray {
