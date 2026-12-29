@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.reet.reetu2.core.ActionStep
 import com.reet.reetu2.core.ActionStepStatus
 import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AgentUsage
 import com.reet.reetu2.core.Assistant
 import com.reet.reetu2.core.Attachment
 import com.reet.reetu2.core.AttachmentKind
@@ -133,7 +134,8 @@ class ReetDatabase(context: Context) :
                 model_key TEXT NOT NULL,
                 tokens_in INTEGER NOT NULL DEFAULT 0,
                 tokens_out INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                agent_id TEXT NOT NULL DEFAULT 'REET'
             )
             """.trimIndent(),
         )
@@ -203,6 +205,7 @@ class ReetDatabase(context: Context) :
         db.execSQL("CREATE INDEX idx_messages_conversation ON messages(conversation_id)")
         db.execSQL("CREATE INDEX idx_attachments_message ON attachments(message_id)")
         db.execSQL("CREATE INDEX idx_usage_day ON usage_events(day)")
+        db.execSQL("CREATE INDEX idx_usage_day_agent ON usage_events(day, agent_id)")
         db.execSQL("CREATE INDEX idx_project_files_project ON project_files(project_id)")
         db.execSQL("CREATE INDEX idx_memories_category ON memories(category)")
         db.execSQL("CREATE INDEX idx_reminders_trigger ON reminders(trigger_at)")
@@ -289,6 +292,12 @@ class ReetDatabase(context: Context) :
             runCatching {
                 db.execSQL("ALTER TABLE conversations ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'REET'")
             }
+        }
+        if (oldVersion < 6) {
+            runCatching {
+                db.execSQL("ALTER TABLE usage_events ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'REET'")
+            }
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_usage_day_agent ON usage_events(day, agent_id)")
         }
     }
 
@@ -681,13 +690,19 @@ class ReetDatabase(context: Context) :
 
     // -- usage ------------------------------------------------------------
 
-    fun recordUsage(modelKey: String, tokensIn: Long, tokensOut: Long) {
+    fun recordUsage(
+        modelKey: String,
+        tokensIn: Long,
+        tokensOut: Long,
+        agentId: AgentId = AgentId.REET,
+    ) {
         val values = ContentValues().apply {
             put("day", LocalDate.now().toString())
             put("model_key", modelKey)
             put("tokens_in", tokensIn)
             put("tokens_out", tokensOut)
             put("created_at", System.currentTimeMillis())
+            put("agent_id", agentId.id)
         }
         writableDatabase.insert("usage_events", null, values)
     }
@@ -703,6 +718,27 @@ class ReetDatabase(context: Context) :
             "SELECT COUNT(*), IFNULL(SUM(tokens_in),0), IFNULL(SUM(tokens_out),0) FROM usage_events",
             null,
         ).use { cursor -> if (cursor.moveToFirst()) Triple(cursor.getInt(0), cursor.getLong(1), cursor.getLong(2)) else Triple(0, 0L, 0L) }
+        val byAgent = mutableMapOf<AgentId, AgentUsage>()
+        db.rawQuery(
+            "SELECT agent_id, COUNT(*), IFNULL(SUM(tokens_in),0), IFNULL(SUM(tokens_out),0) " +
+                "FROM usage_events WHERE day = ? GROUP BY agent_id",
+            arrayOf(today),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val agent = AgentId.fromStored(cursor.getString(0))
+                val add = AgentUsage(
+                    requestsToday = cursor.getInt(1),
+                    tokensInToday = cursor.getLong(2),
+                    tokensOutToday = cursor.getLong(3),
+                )
+                val existing = byAgent[agent] ?: AgentUsage()
+                byAgent[agent] = AgentUsage(
+                    requestsToday = existing.requestsToday + add.requestsToday,
+                    tokensInToday = existing.tokensInToday + add.tokensInToday,
+                    tokensOutToday = existing.tokensOutToday + add.tokensOutToday,
+                )
+            }
+        }
         return UsageSummary(
             requestsToday = todayRow.first,
             tokensInToday = todayRow.second,
@@ -710,6 +746,7 @@ class ReetDatabase(context: Context) :
             requestsTotal = totalRow.first,
             tokensInTotal = totalRow.second,
             tokensOutTotal = totalRow.third,
+            byAgentToday = byAgent,
         )
     }
 
@@ -863,7 +900,7 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_ai.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
     }
 }
 

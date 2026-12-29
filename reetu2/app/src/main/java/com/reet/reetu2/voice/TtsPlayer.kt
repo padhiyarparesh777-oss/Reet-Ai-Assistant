@@ -358,7 +358,7 @@ class TtsPlayer(context: Context) {
                     if (candidateKeys.isEmpty()) {
                         throw IllegalStateException("Gemini API key missing for voice synthesis.")
                     }
-                    var stats: GeminiTtsClient.SynthesisStats? = null
+                    var stats: GeminiTtsStats? = null
                     var lastErr: Throwable? = null
                     for ((idx, candidateKey) in candidateKeys.withIndex()) {
                         if (released || synthesisToken != expectedToken) break

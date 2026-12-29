@@ -33,8 +33,8 @@ fun ReetuMark(
         val px = this.size.minDimension
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
         val stroke = (px * 0.075f).coerceAtLeast(1.2.dp.toPx())
-        val secondary = ReetuColors.hudSecondary
-        val hot = ReetuColors.hudPrimary
+        val secondary = ReetuColors.hudGreen
+        val hot = ReetuColors.hudCyan
 
         // Soft orbital glow behind the core.
         drawCircle(
@@ -138,7 +138,7 @@ fun ReetuMark(
             brush = Brush.radialGradient(
                 colors = listOf(
                     Color.White,
-                    ReetuColors.hudSecondary,
+                    ReetuColors.hudGreen,
                     hot.copy(alpha = 0.55f),
                     Color.Transparent,
                 ),

@@ -1,15 +1,16 @@
 package com.reet.reetu2
 
-import android.graphics.Color
 import com.reet.reetu2.agent.AutoAgentRouter
 import com.reet.reetu2.ai.GeminiKeyPool
 import com.reet.reetu2.ai.ProviderChain
 import com.reet.reetu2.ai.ProxyConfig
 import com.reet.reetu2.cloud.FirebaseConfigParser
 import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AgentUsage
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
+import com.reet.reetu2.core.UsageSummary
 import com.reet.reetu2.phone.FloatingOverlayVisualPolicy
 import com.reet.reetu2.phone.ReetForegroundTurnBus
 import com.reet.reetu2.telemetry.TelemetryAiContextBuilder
@@ -48,8 +49,6 @@ class FeaturePackTests {
         val overlay = FloatingOverlayVisualPolicy.OverlayThemeVariant.JARVIS_CYBER
         assertEquals("#FF38BDF8", overlay.primaryHex)
         assertEquals("#FF7DD3FC", overlay.accentHex)
-        val parsed = Color.parseColor(overlay.primaryHex)
-        assertTrue(Color.blue(parsed) > Color.green(parsed))
     }
 
     @Test
@@ -209,6 +208,23 @@ class FeaturePackTests {
         assertTrue(summary.contains("GPU: N/A"))
         assertTrue(summary.contains("com.instagram.android"))
         assertTrue(summary.contains("Gmail unread=3"))
+    }
+
+    @Test
+    fun usageSummaryExposesPerAgentTodayUsage() {
+        val summary = UsageSummary(
+            requestsToday = 3,
+            tokensInToday = 900,
+            tokensOutToday = 300,
+            byAgentToday = mapOf(
+                AgentId.REET to AgentUsage(requestsToday = 1, tokensInToday = 200, tokensOutToday = 100),
+                AgentId.JARVIS to AgentUsage(requestsToday = 2, tokensInToday = 700, tokensOutToday = 200),
+            ),
+        )
+        assertEquals(300L, summary.agentToday(AgentId.REET).tokensToday)
+        assertEquals(900L, summary.agentToday(AgentId.JARVIS).tokensToday)
+        assertEquals(1, summary.agentToday(AgentId.REET).requestsToday)
+        assertEquals(700L, summary.agentToday(AgentId.JARVIS).tokensInToday)
     }
 
     @Test

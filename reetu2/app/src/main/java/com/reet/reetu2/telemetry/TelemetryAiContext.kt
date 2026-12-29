@@ -1,13 +1,16 @@
 package com.reet.reetu2.telemetry
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import com.reet.reetu2.email.GmailRepository
 import com.reet.reetu2.notifications.NotificationFeedBus
 import com.reet.reetu2.phone.ReetAccessibilityService
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Builds a truthful, compact real-time Android device telemetry summary to inject into
@@ -115,16 +118,63 @@ object TelemetryAiContextBuilder {
         }
         val activeApp = sensitivity?.packageName?.takeIf { it.isNotBlank() }.orEmpty()
         val gmail = GmailRepository.state.value
-        val latestMail = gmail.emails.firstOrNull()?.let { "${it.senderName.ifBlank { it.senderEmail }}: ${it.subject}" }.orEmpty()
+        val latestMail = gmail.oauthEmails.firstOrNull()?.let { "${it.sender}: ${it.subject}" }.orEmpty()
         val notifState = NotificationFeedBus.state.value
         val latestNotif = notifState.items.firstOrNull()?.let { "${it.appName}: ${it.title}" }.orEmpty()
-        formatSummary(
+        val base = formatSummary(
             t = snapshot,
             foregroundAppLabel = activeApp,
-            unreadEmails = gmail.unreadCount,
+            unreadEmails = gmail.unreadCount ?: 0,
             latestEmailSummary = latestMail.take(80),
             liveNotificationsCount = notifState.items.size,
             latestNotificationSummary = latestNotif.take(80),
         )
+        val deviceExtras = collectDeviceExtras(context.applicationContext)
+        if (deviceExtras.isBlank()) base else "$base\n$deviceExtras"
+    }.getOrDefault("")
+
+    /**
+     * Extra real device profile details (locale/timezone, display, service states,
+     * keyboard IME, launchable apps) so the agent can operate the actual phone.
+     */
+    internal fun collectDeviceExtras(context: Context): String = runCatching {
+        val res = context.resources
+        val dm = res.displayMetrics
+        val cfg = res.configuration
+        val orientation = if (cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) "Landscape" else "Portrait"
+        val locale = Locale.getDefault()
+        val tz = TimeZone.getDefault().id
+        val ime = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            .orEmpty()
+            .substringBefore('/')
+            .substringAfterLast('.')
+            .ifBlank { "N/A" }
+        val accessibility = if (ReetAccessibilityService.isEnabled()) "ON" else "OFF"
+        val overlay = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+        val listener = if (NotificationFeedBus.state.value.listenerConnected) "ON" else "OFF"
+        val apps = runCatching {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
+            pm.queryIntentActivities(intent, 0)
+                .mapNotNull { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                    val label = runCatching { info.loadLabel(pm)?.toString()?.trim() }.getOrNull().orEmpty()
+                    val shown = label.ifBlank { pkg }
+                    "$shown($pkg)"
+                }
+                .distinct()
+                .sortedBy { it.lowercase(Locale.ROOT) }
+        }.getOrDefault(emptyList())
+        buildString {
+            appendLine("Device & Services Profile (real live state):")
+            appendLine("- Build: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}) · Locale: ${locale.toLanguageTag()} · Time zone: $tz")
+            appendLine("- Display: ${dm.widthPixels}x${dm.heightPixels} px @ ${dm.densityDpi} dpi · ${orientation} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("- Services: Accessibility=$accessibility · Overlay=${if (overlay) "ON" else "OFF"} · NotificationListener=$listener · Keyboard IME=$ime")
+            if (apps.isNotEmpty()) {
+                appendLine("- Installed launchable apps (${apps.size}; use exact label or package with open_app): ${apps.take(80).joinToString(", ")}")
+            } else {
+                appendLine("- Installed launchable apps: N/A (package visibility unavailable)")
+            }
+        }.trimEnd()
     }.getOrDefault("")
 }

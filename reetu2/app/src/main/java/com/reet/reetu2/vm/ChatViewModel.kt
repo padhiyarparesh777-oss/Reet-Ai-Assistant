@@ -206,6 +206,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private var geminiLiveSession: GeminiLiveSession? = null
     private var liveStartJob: Job? = null
+    private var liveQuotaRetryCount = 0
+
+    private companion object {
+        const val MAX_LIVE_QUOTA_RETRIES = 2
+    }
 
     private fun liveSession(): GeminiLiveSession = geminiLiveSession ?: GeminiLiveSession(
         context = app,
@@ -217,12 +222,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(banner = message) }
             publishCaptionStatus(message)
             VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+            if (com.reet.reetu2.ai.GeminiKeyPool.isQuotaFailure(message) &&
+                liveQuotaRetryCount < MAX_LIVE_QUOTA_RETRIES
+            ) {
+                liveQuotaRetryCount += 1
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(450L)
+                    if (_state.value.isStreaming) return@launch
+                    startGeminiLive()
+                }
+            }
         },
     ).also { session ->
         geminiLiveSession = session
         viewModelScope.launch {
             session.state.collect { live ->
                 _geminiLiveState.value = live
+                if (live.phase == GeminiLivePhase.LISTENING) liveQuotaRetryCount = 0
             }
         }
     }
@@ -234,6 +250,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (geminiLiveSession?.isActive() == true) {
             stopGeminiLive()
         } else {
+            liveQuotaRetryCount = 0
             startGeminiLive()
         }
     }

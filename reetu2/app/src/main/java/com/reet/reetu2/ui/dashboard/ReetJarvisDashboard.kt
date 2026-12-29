@@ -763,6 +763,30 @@ private fun AgentTokenUsageBar(
                     fontFamily = FontFamily.Monospace,
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val reetUsed = usageSummary.agentToday(AgentId.REET).tokensToday
+                val jarvisUsed = usageSummary.agentToday(AgentId.JARVIS).tokensToday
+                Text(
+                    text = "REET ${formatHudTokens(reetUsed)} USED",
+                    color = Color(0xFFFF5CA8),
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "JARVIS ${formatHudTokens(jarvisUsed)} USED",
+                    color = Color(0xFF7DD3FC),
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (hasBudget) {
                 Box(
                     modifier = Modifier

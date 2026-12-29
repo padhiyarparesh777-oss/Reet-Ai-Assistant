@@ -168,7 +168,12 @@ class ChatEngine(
 
         return if (chainResult.ok) {
             if (chainResult.modelKey.isNotBlank()) {
-                usageRepository.record(chainResult.modelKey, chainResult.usage.input, chainResult.usage.output)
+                usageRepository.record(
+                    modelKey = chainResult.modelKey,
+                    tokensIn = chainResult.usage.input,
+                    tokensOut = chainResult.usage.output,
+                    agentId = routedSettings.activeAgent,
+                )
             }
             val failoverNote = if (chainResult.switchedAfterZeroChars) {
                 "Auto-switched provider to ${chainResult.modelLabel}."

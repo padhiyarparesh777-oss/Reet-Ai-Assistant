@@ -317,8 +317,12 @@ class AssistantRepository(private val db: ReetDatabase) {
 /** Token and request counters used by the usage screen. */
 class UsageRepository(private val db: ReetDatabase) {
 
-    fun record(modelKey: String, tokensIn: Long, tokensOut: Long) =
-        db.recordUsage(modelKey, tokensIn, tokensOut)
+    fun record(
+        modelKey: String,
+        tokensIn: Long,
+        tokensOut: Long,
+        agentId: AgentId = AgentId.REET,
+    ) = db.recordUsage(modelKey, tokensIn, tokensOut, agentId)
 
     fun summary(): UsageSummary = db.usageSummary()
 }

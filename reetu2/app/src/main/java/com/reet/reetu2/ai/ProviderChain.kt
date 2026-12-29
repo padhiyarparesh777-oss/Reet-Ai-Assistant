@@ -382,7 +382,10 @@ object ProviderChain {
                 is ProviderReply.Success -> {
                     cooldownTracker.recordSuccess(healthKey)
                     if (candidate.config.type == ProviderType.GEMINI && candidate.apiKey.isNotBlank()) {
-                        GeminiKeyPool.recordUsage(candidate.apiKey, finalReply.usage.total)
+                        GeminiKeyPool.recordUsage(
+                            candidate.apiKey,
+                            finalReply.usage.input + finalReply.usage.output,
+                        )
                     }
                     return ExecutionResult(
                         ok = true,

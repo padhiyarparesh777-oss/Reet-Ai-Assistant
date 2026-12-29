@@ -544,6 +544,14 @@ data class MemorySyncSummary(
 // Usage
 // ---------------------------------------------------------------------------
 
+data class AgentUsage(
+    val requestsToday: Int = 0,
+    val tokensInToday: Long = 0L,
+    val tokensOutToday: Long = 0L,
+) {
+    val tokensToday: Long get() = tokensInToday + tokensOutToday
+}
+
 data class UsageSummary(
     val requestsToday: Int = 0,
     val tokensInToday: Long = 0L,
@@ -551,7 +559,10 @@ data class UsageSummary(
     val requestsTotal: Int = 0,
     val tokensInTotal: Long = 0L,
     val tokensOutTotal: Long = 0L,
-)
+    val byAgentToday: Map<AgentId, AgentUsage> = emptyMap(),
+) {
+    fun agentToday(agentId: AgentId): AgentUsage = byAgentToday[agentId] ?: AgentUsage()
+}
 
 /** Search grouping used by the sidebar. */
 enum class DateBucket(val label: String) {
