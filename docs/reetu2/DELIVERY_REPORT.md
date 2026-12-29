@@ -1,6 +1,25 @@
 # Reetu2.0 — Delivery Report (2026-12-29)
 
-## Release (latest) — v2.0.75 (verified Gemini chat + Gemini Live voice, gendered REET/JARVIS voices, section-wise Settings)
+## Release (latest) — v2.0.76 (main bottom loudspeaker routing + louder voice + Hindi/Hinglish support for REET & JARVIS)
+- Package: `com.reet.reetu2` · App label: `Reetu2.0`
+- Version: `2.0.76` (`versionCode 276`) — version follows the CI workflow run number; run #76 built this release as `2.0.76`
+- Branch: `reetu2-build` · code commit `bce86c6` (route voice output to built-in main loudspeaker, add LoudnessEnhancer boost, and strengthen Hindi/Hinglish Live instructions for both agents); docs follow-up commit.
+- CI run: [52452774872 — Build Reetu2.0 APK](https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant/actions/runs/52452774872) — **success** (workflow run #76, build job 3m29s; PR validation run `52452779939` also success)
+- Build result: `gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace` passed (all JVM unit tests incl. new assertions for Hindi/Hinglish Live instructions for both agents, 10 dB loudness boost constant, and Devanagari/Hinglish TTS text preservation); `:app:assembleDebug` **BUILD SUCCESSFUL**; `apksigner verify --print-certs` passed (same persistent keystore)
+- Build env verified: `REET_VERSION_CODE=276`, `REET_VERSION_NAME=2.0.76`
+- Artifact: `Reetu2-APK` (private workflow artifact; public GitHub Release upload skipped automatically because private preset keys are baked into the APK)
+- APK: `app-debug.apk` — **91,002,169 bytes** · SHA-256 `5928e1675e60ac75869a66b0ad564aadc0d5008247d2092a9f175ae2dccd0f1d`
+- Delivered APK copies on phone (SHA-256 `5928e1675e60ac75869a66b0ad564aadc0d5008247d2092a9f175ae2dccd0f1d`, 91,002,169 bytes):
+  - `/storage/emulated/0/Download/Reetu2.0-2.0.76.apk`
+  - `/storage/emulated/0/Reetu2.0-2.0.76.apk`
+
+### What changed in 2.0.76 (user-reported earpiece-only quiet voice + Hindi/Hinglish)
+- **Main bottom speaker + louder output (`VoiceSpeakerOutput.kt`, `GeminiLiveSession.kt`, `TtsPlayer.kt`):** Gemini Live previously used `USAGE_VOICE_COMMUNICATION`, which Android routes to the top earpiece on many phones; TTS used `USAGE_ASSISTANT`. Both now use `USAGE_MEDIA` + `CONTENT_TYPE_SPEECH`, explicitly prefer the built-in bottom loudspeaker via `AudioTrack.setPreferredDevice`, set full track volume, and attach a best-effort `LoudnessEnhancer` at **1000 mB (10 dB)** released with each track. This fixes the "only top speaker works / bottom main speaker silent / voice very low" issue.
+- **Hindi/Hinglish voice support:** Live system instructions for both REET AI (female) and JARVIS AI (male) now explicitly understand and reply in Hindi, Hinglish (Latin-script Hindi mixed with English), or English matching the user's last message; preferred `settings.language` (e.g. Hinglish/Hindi) is also honored when not `auto`. TTS text is passed through unchanged for Devanagari/Hinglish.
+- **Tests:** Added unit coverage in `GeminiVoiceAndLiveTests` for both agents' Hindi/Hinglish live instruction, preferred language inclusion, loudness boost constant, and Devanagari/Hinglish TTS text preservation.
+- **On-device verification:** User reported 2.0.75 earpiece-only quiet audio; install 2.0.76 from Downloads and confirm bottom main speaker playback, loudness, and Hindi/Hinglish replies.
+
+## Release (2.0.75 — 2026-12-29) — verified Gemini chat + Gemini Live voice, gendered REET/JARVIS voices, section-wise Settings
 - Package: `com.reet.reetu2` · App label: `Reetu2.0`
 - Version: `2.0.75` (`versionCode 275`) — version follows the CI workflow run number; run #75 built this release as `2.0.75`
 - Branch: `reetu2-build` · code commits `46ede88` (verified Gemini chat + Gemini Live/TTS voice engine, gender-isolated REET/JARVIS voices, section-wise Settings with long-press hidden advanced options) + `feb50d9` (Gemini Live lifecycle/audio queue/permission/mic fixes, `Check` icon and `allReady`/retired-model compile fixes) + `d13b471` (verified-only Live/TTS model & voice catalog, verified model test, Live mic teardown hardening); this report is the follow-up docs commit.
