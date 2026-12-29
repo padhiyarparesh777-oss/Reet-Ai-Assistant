@@ -6,11 +6,14 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import com.reet.reetu2.BuildConfig
 import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.audio.CoreAudioAnalysis
 import com.reet.reetu2.audio.OrbAudioBus
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.VoiceEngineMode
+import com.reet.reetu2.security.SecretsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,11 +28,9 @@ import java.util.ArrayDeque
 import kotlin.math.min
 
 /**
- * Centralized exclusive voice synthesis service powered by OpenBMB/VoxCPM:
- * AI Response -> Text Processing (VoxCpmTextProcessor) -> VoxCPM Server/Space (VoxCpmClient) -> AudioTrack + OrbAudioBus.
- *
- * Strictly enforces active agent personality gender (REET AI -> Female, JARVIS AI -> Male)
- * and supports instant interruption, streaming PCM playback, and speed/pitch controls.
+ * Centralized voice synthesis player supporting:
+ * 1) **Gemini 3.8 TTS** (default — zero GPU server needed, uses female voices for REET & male voices for JARVIS), and
+ * 2) **OpenBMB/VoxCPM2** (optional custom GPU/Space server under Long-Press Advanced settings).
  */
 class TtsPlayer(context: Context) {
 
@@ -38,7 +39,7 @@ class TtsPlayer(context: Context) {
 
     data class VoiceMetrics(
         val voiceId: String,
-        val gender: VoxCpmVoiceCatalog.VoiceGender,
+        val isFemale: Boolean,
         val sampleRate: Int,
         val firstAudioMs: Long,
         val totalMs: Long,
@@ -52,6 +53,10 @@ class TtsPlayer(context: Context) {
 
     private data class QueuedSpeech(
         val agentId: AgentId,
+        val engine: VoiceEngineMode,
+        val geminiApiKey: String,
+        val geminiTtsModel: String,
+        val geminiVoice: GeminiVoiceCatalog.GeminiVoiceSpec,
         val voice: VoxCpmVoiceCatalog.VoxCpmVoiceSpec,
         val controlInstruction: String,
         val cfgValue: Float,
@@ -87,7 +92,8 @@ class TtsPlayer(context: Context) {
 
     fun warmUp(settings: AppSettings? = null, apiToken: String = "") {
         if (released) return
-        val url = settings?.voxcpmServerUrl.orEmpty().trim()
+        if (settings?.voiceEngine != VoiceEngineMode.VOXCPM2) return
+        val url = settings.voxcpmServerUrl.trim()
         if (url.isBlank()) return
         scope.launch {
             runCatching { VoxCpmClient.checkHealth(url, apiToken) }
@@ -99,6 +105,7 @@ class TtsPlayer(context: Context) {
         text: String,
         settings: AppSettings,
         voxcpmToken: String = "",
+        geminiApiKey: String = "",
     ): Boolean {
         if (released) return false
         val eff = AgentConfigPolicy.effectiveSettings(settings)
@@ -112,10 +119,16 @@ class TtsPlayer(context: Context) {
         stopPlaybackOnly()
         onSpeakingChanged?.invoke(false)
 
-        val request = buildQueuedSpeech(clean, eff, voxcpmToken)
-        if (request.serverUrl.isBlank()) {
+        val request = buildQueuedSpeech(clean, eff, voxcpmToken, geminiApiKey)
+        if (request.engine == VoiceEngineMode.VOXCPM2 && request.serverUrl.isBlank()) {
             onError?.invoke(
-                "VoxCPM server URL not configured. Set your VoxCPM2 server or Colab/HF Space URL in Settings -> Voice & speech.",
+                "VoxCPM2 server URL not configured. Set it under Voice -> Long-press Advanced, or switch back to Gemini Live + 3.8 TTS.",
+            )
+            return false
+        }
+        if (request.engine == VoiceEngineMode.GEMINI_LIVE && request.geminiApiKey.isBlank()) {
+            onError?.invoke(
+                "Gemini API key missing for Voice. Add it in Settings -> AI providers.",
             )
             return false
         }
@@ -136,6 +149,7 @@ class TtsPlayer(context: Context) {
         text: String,
         settings: AppSettings,
         voxcpmToken: String = "",
+        geminiApiKey: String = "",
     ): Boolean {
         if (released) return false
         val eff = AgentConfigPolicy.effectiveSettings(settings)
@@ -144,8 +158,11 @@ class TtsPlayer(context: Context) {
         if (clean.isBlank()) return false
 
         val agent = AgentConfigPolicy.activeAgent(eff)
-        val url = VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl)
-        if (url.isBlank()) return false
+        if (eff.voiceEngine == VoiceEngineMode.VOXCPM2) {
+            if (VoxCpmClient.normalizeServerUrl(eff.voxcpmServerUrl).isBlank()) return false
+        } else {
+            if (resolveGeminiKey(geminiApiKey).isBlank()) return false
+        }
 
         val shouldReplacePlayback: Boolean
         synchronized(queueLock) {
@@ -153,15 +170,28 @@ class TtsPlayer(context: Context) {
             shouldReplacePlayback = (drainJob?.isActive != true && pendingQueue.isEmpty()) ||
                 (playingAgent != null && playingAgent != agent)
             if (!shouldReplacePlayback) {
-                pendingQueue.addLast(buildQueuedSpeech(clean, eff, voxcpmToken))
+                pendingQueue.addLast(buildQueuedSpeech(clean, eff, voxcpmToken, geminiApiKey))
                 return true
             }
         }
-        return speak(clean, eff, voxcpmToken)
+        return speak(clean, eff, voxcpmToken, geminiApiKey)
     }
 
-    private fun buildQueuedSpeech(clean: String, eff: AppSettings, apiToken: String): QueuedSpeech {
+    private fun resolveGeminiKey(supplied: String): String {
+        val clean = supplied.trim()
+        if (clean.isNotEmpty()) return clean
+        val stored = runCatching { SecretsStore(appContext).get(SecretsStore.KEY_GEMINI) }.getOrDefault("").trim()
+        return stored.ifBlank { BuildConfig.PRESET_GEMINI_KEY.trim() }
+    }
+
+    private fun buildQueuedSpeech(
+        clean: String,
+        eff: AppSettings,
+        apiToken: String,
+        geminiApiKey: String,
+    ): QueuedSpeech {
         val agent = AgentConfigPolicy.activeAgent(eff)
+        val enforcedGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agent, eff.geminiVoiceName)
         val enforcedVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, eff.voxcpmVoiceId)
         val control = VoxCpmVoiceCatalog.resolveControlInstruction(
             agentId = agent,
@@ -170,6 +200,10 @@ class TtsPlayer(context: Context) {
         )
         return QueuedSpeech(
             agentId = agent,
+            engine = eff.voiceEngine,
+            geminiApiKey = resolveGeminiKey(geminiApiKey),
+            geminiTtsModel = GeminiVoiceCatalog.ttsModelSpec(eff.geminiTtsModel).id,
+            geminiVoice = enforcedGeminiVoice,
             voice = enforcedVoice,
             controlInstruction = control,
             cfgValue = eff.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
@@ -207,60 +241,84 @@ class TtsPlayer(context: Context) {
                 }
                 if (item == null) break
 
-                val safeVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(item.agentId, item.voice.id)
                 var itemStartedPlaying = false
 
-                val stats = VoxCpmClient.streamSpeech(
-                    rawServerUrl = item.serverUrl,
-                    apiToken = item.apiToken,
-                    text = item.text,
-                    agentId = item.agentId,
-                    voiceId = safeVoice.id,
-                    controlInstruction = item.controlInstruction,
-                    cfgValue = item.cfgValue,
-                    inferenceSteps = item.inferenceSteps,
-                    normalizeText = item.normalizeText,
-                    denoiseRef = item.denoiseRef,
-                    shouldStop = { released || synthesisToken != expectedToken },
-                    onRegisterCancelable = { conn -> activeConnection = conn },
-                    onPcmChunk = { pcmChunk, sr ->
-                        if (released || synthesisToken != expectedToken) return@streamSpeech
-                        if (track == null || trackSampleRate != sr) {
-                            if (track != null && totalSamplesWritten > 0L) {
-                                // Drain previous sample rate buffer before recreating AudioTrack
-                                kotlinx.coroutines.runBlocking {
-                                    waitForTrackDrain(track!!, totalSamplesWritten, trackSampleRate, expectedToken)
-                                }
-                                releaseTrackQuietly(track)
-                                totalSamplesWritten = 0L
+                fun handlePcmChunk(pcmChunk: ShortArray, sr: Int) {
+                    if (released || synthesisToken != expectedToken) return
+                    if (track == null || trackSampleRate != sr) {
+                        if (track != null && totalSamplesWritten > 0L) {
+                            kotlinx.coroutines.runBlocking {
+                                waitForTrackDrain(track!!, totalSamplesWritten, trackSampleRate, expectedToken)
                             }
-                            track = createStreamingTrack(sr, item.speed, item.pitch)
-                            trackSampleRate = sr
-                            activeAudioTrack = track
-                        } else {
-                            applyPlaybackParams(track!!, item.speed, item.pitch)
+                            releaseTrackQuietly(track)
+                            totalSamplesWritten = 0L
                         }
+                        track = createStreamingTrack(sr, item.speed, item.pitch)
+                        trackSampleRate = sr
+                        activeAudioTrack = track
+                    } else {
+                        applyPlaybackParams(track!!, item.speed, item.pitch)
+                    }
 
-                        if (!itemStartedPlaying) {
-                            itemStartedPlaying = true
-                            withContextOrCallbackSpeaking(true)
-                        }
-                        val t = track!!
-                        if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                            runCatching { t.play() }
-                        }
-                        totalSamplesWritten += writePcmSlicesToTrack(t, pcmChunk, sr, expectedToken)
-                    },
-                )
-                lastMetrics = VoiceMetrics(
-                    voiceId = safeVoice.id,
-                    gender = safeVoice.gender,
-                    sampleRate = stats.sampleRate,
-                    firstAudioMs = stats.firstAudioMs,
-                    totalMs = stats.totalMs,
-                    audioDurationMs = stats.audioDurationMs,
-                    transport = stats.transport,
-                )
+                    if (!itemStartedPlaying) {
+                        itemStartedPlaying = true
+                        withContextOrCallbackSpeaking(true)
+                    }
+                    val t = track!!
+                    if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        runCatching { t.play() }
+                    }
+                    totalSamplesWritten += writePcmSlicesToTrack(t, pcmChunk, sr, expectedToken)
+                }
+
+                if (item.engine == VoiceEngineMode.VOXCPM2) {
+                    val safeVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(item.agentId, item.voice.id)
+                    val stats = VoxCpmClient.streamSpeech(
+                        rawServerUrl = item.serverUrl,
+                        apiToken = item.apiToken,
+                        text = item.text,
+                        agentId = item.agentId,
+                        voiceId = safeVoice.id,
+                        controlInstruction = item.controlInstruction,
+                        cfgValue = item.cfgValue,
+                        inferenceSteps = item.inferenceSteps,
+                        normalizeText = item.normalizeText,
+                        denoiseRef = item.denoiseRef,
+                        shouldStop = { released || synthesisToken != expectedToken },
+                        onRegisterCancelable = { conn -> activeConnection = conn },
+                        onPcmChunk = ::handlePcmChunk,
+                    )
+                    lastMetrics = VoiceMetrics(
+                        voiceId = safeVoice.id,
+                        isFemale = safeVoice.gender == VoxCpmVoiceCatalog.VoiceGender.FEMALE,
+                        sampleRate = stats.sampleRate,
+                        firstAudioMs = stats.firstAudioMs,
+                        totalMs = stats.totalMs,
+                        audioDurationMs = stats.audioDurationMs,
+                        transport = "voxcpm-${stats.transport}",
+                    )
+                } else {
+                    val safeGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(item.agentId, item.geminiVoice.name)
+                    val stats = GeminiTtsClient.synthesise(
+                        apiKey = item.geminiApiKey,
+                        text = item.text,
+                        agentId = item.agentId,
+                        voiceName = safeGeminiVoice.name,
+                        modelId = item.geminiTtsModel,
+                        shouldStop = { released || synthesisToken != expectedToken },
+                        onRegisterCancelable = { conn -> activeConnection = conn },
+                        onPcmChunk = ::handlePcmChunk,
+                    )
+                    lastMetrics = VoiceMetrics(
+                        voiceId = safeGeminiVoice.name,
+                        isFemale = safeGeminiVoice.gender == GeminiVoiceCatalog.VoiceGender.FEMALE,
+                        sampleRate = stats.sampleRate,
+                        firstAudioMs = stats.firstAudioMs,
+                        totalMs = stats.totalMs,
+                        audioDurationMs = stats.audioDurationMs,
+                        transport = "gemini-${stats.modelId}",
+                    )
+                }
             }
 
             val playingTrack = track

@@ -452,9 +452,9 @@ class OverlayVoicePolicyTests {
             ),
         )
         assertEquals(
-            "gemini::gemini-2.5-pro",
+            "gemini::gemini-3.5-flash-lite",
             SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
-                stored = "gemini::gemini-2.5-pro",
+                stored = "gemini::gemini-3.5-flash-lite",
                 migrated = null,
                 legacyDefaultKey = "groq::openai/gpt-oss-20b",
                 defaultKey = "free::openai-fast",

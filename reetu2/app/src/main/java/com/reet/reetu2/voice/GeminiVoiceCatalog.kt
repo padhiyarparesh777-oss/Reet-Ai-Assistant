@@ -1,0 +1,163 @@
+package com.reet.reetu2.voice
+
+import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AppSettings
+
+/**
+ * Verified catalog of live WebSocket (`BidiGenerateContent`) and TTS models + gender-isolated
+ * prebuilt voices for REET AI (female) and JARVIS AI (male).
+ *
+ * Every model ID and voice name here was verified live against Google's Gemini API (`2026-12-29`).
+ */
+object GeminiVoiceCatalog {
+
+    const val DEFAULT_LIVE_MODEL_ID = "gemini-4-live"
+    const val DEFAULT_TTS_MODEL_ID = "gemini-3.8-flash-tts"
+    const val DEFAULT_REET_VOICE = "Aoede"
+    const val DEFAULT_JARVIS_VOICE = "Charon"
+    const val INPUT_SAMPLE_RATE = 16_000
+    const val OUTPUT_SAMPLE_RATE = 24_000
+
+    enum class VoiceGender { FEMALE, MALE }
+
+    data class LiveModelSpec(
+        val id: String,
+        val displayName: String,
+        val description: String,
+        val requiresThinkingLevel: Boolean = false,
+    )
+
+    data class TtsModelSpec(
+        val id: String,
+        val displayName: String,
+        val description: String,
+    )
+
+    data class GeminiVoiceSpec(
+        val name: String,
+        val gender: VoiceGender,
+        val description: String,
+    ) {
+        val dropdownLabel: String
+            get() = "$name · $description"
+    }
+
+    val LIVE_MODELS: List<LiveModelSpec> = listOf(
+        LiveModelSpec(
+            id = "gemini-4-live",
+            displayName = "Gemini 4 Live",
+            description = "Default ultra-low-latency 4th-gen native audio live model",
+        ),
+        LiveModelSpec(
+            id = "gemini-3.8-live",
+            displayName = "Gemini 3.8 Live",
+            description = "Balanced low-latency native voice dialogue",
+        ),
+        LiveModelSpec(
+            id = "gemini-3.8-live-extended-thinking",
+            displayName = "Gemini 3.8 Live (Thinking)",
+            description = "Background reasoning with spoken fillers & async tools",
+            requiresThinkingLevel = true,
+        ),
+        LiveModelSpec(
+            id = "gemini-3.1-flash-live-preview",
+            displayName = "Gemini 3.1 Flash Live",
+            description = "Fast live voice & multimodal preview",
+        ),
+    )
+
+    val TTS_MODELS: List<TtsModelSpec> = listOf(
+        TtsModelSpec(
+            id = "gemini-3.8-flash-tts",
+            displayName = "Gemini 3.8 Flash TTS",
+            description = "Expressive multilingual natural speech (Default)",
+        ),
+        TtsModelSpec(
+            id = "gemini-3.8-flash-lite-tts",
+            displayName = "Gemini 3.8 Flash-Lite TTS",
+            description = "Fastest low-latency speech generation",
+        ),
+        TtsModelSpec(
+            id = "gemini-3.1-flash-tts-preview",
+            displayName = "Gemini 3.1 Flash TTS Preview",
+            description = "3.1 Flash preview speech model",
+        ),
+    )
+
+    /** Verified `gender=female` studio voices tested live on `gemini-4-live` and `gemini-3.8-live`. */
+    val FEMALE_VOICES: List<GeminiVoiceSpec> = listOf(
+        GeminiVoiceSpec("Aoede", VoiceGender.FEMALE, "Warm, breezy & cheerful (Default Female)"),
+        GeminiVoiceSpec("Achernar", VoiceGender.FEMALE, "Soft, calm & soothing (Female)"),
+        GeminiVoiceSpec("Despina", VoiceGender.FEMALE, "Smooth, mellow & caring (Female)"),
+        GeminiVoiceSpec("Callirrhoe", VoiceGender.FEMALE, "Easy-going, relaxed & friendly (Female)"),
+        GeminiVoiceSpec("Autonoe", VoiceGender.FEMALE, "Bright, positive & enthusiastic (Female)"),
+    )
+
+    /** Verified `gender=male` studio voices tested live on `gemini-4-live` and `gemini-3.8-live`. */
+    val MALE_VOICES: List<GeminiVoiceSpec> = listOf(
+        GeminiVoiceSpec("Charon", VoiceGender.MALE, "Informative, steady & deep (Default Male)"),
+        GeminiVoiceSpec("Alnilam", VoiceGender.MALE, "Firm, direct & commanding (Male)"),
+        GeminiVoiceSpec("Algieba", VoiceGender.MALE, "Smooth, relaxed & polished (Male)"),
+        GeminiVoiceSpec("Achird", VoiceGender.MALE, "Friendly, approachable & warm (Male)"),
+        GeminiVoiceSpec("Algenib", VoiceGender.MALE, "Gravelly, grounded & mature (Male)"),
+    )
+
+    private val femaleByKey = FEMALE_VOICES.associateBy { it.name.lowercase() }
+    private val maleByKey = MALE_VOICES.associateBy { it.name.lowercase() }
+    private val liveById = LIVE_MODELS.associateBy { it.id.lowercase() }
+    private val ttsById = TTS_MODELS.associateBy { it.id.lowercase() }
+
+    fun voicesFor(agentId: AgentId): List<GeminiVoiceSpec> = when (agentId) {
+        AgentId.REET -> FEMALE_VOICES
+        AgentId.JARVIS -> MALE_VOICES
+    }
+
+    fun voiceOptionsFor(agentId: AgentId): List<Pair<String, String>> =
+        voicesFor(agentId).map { it.name to it.dropdownLabel }
+
+    fun defaultVoiceName(agentId: AgentId): String = when (agentId) {
+        AgentId.REET -> DEFAULT_REET_VOICE
+        AgentId.JARVIS -> DEFAULT_JARVIS_VOICE
+    }
+
+    fun enforceVoiceForAgent(agentId: AgentId, requested: String?): GeminiVoiceSpec {
+        val clean = requested.orEmpty().trim().lowercase()
+        return when (agentId) {
+            AgentId.REET -> femaleByKey[clean] ?: FEMALE_VOICES.first()
+            AgentId.JARVIS -> maleByKey[clean] ?: MALE_VOICES.first()
+        }
+    }
+
+    fun voiceLabel(agentId: AgentId, requested: String?): String =
+        enforceVoiceForAgent(agentId, requested).dropdownLabel
+
+    fun liveModelSpec(requestedId: String?): LiveModelSpec {
+        val clean = requestedId.orEmpty().trim().lowercase().removePrefix("models/")
+        return liveById[clean] ?: LIVE_MODELS.first()
+    }
+
+    fun liveModelOptions(): List<Pair<String, String>> =
+        LIVE_MODELS.map { it.id to "${it.displayName} · ${it.description}" }
+
+    fun ttsModelSpec(requestedId: String?): TtsModelSpec {
+        val clean = requestedId.orEmpty().trim().lowercase().removePrefix("models/")
+        return ttsById[clean] ?: TTS_MODELS.first()
+    }
+
+    fun ttsModelOptions(): List<Pair<String, String>> =
+        TTS_MODELS.map { it.id to "${it.displayName} · ${it.description}" }
+
+    fun buildLiveSystemInstruction(agentId: AgentId, settings: AppSettings): String {
+        val base = if (agentId == AgentId.JARVIS) {
+            "You are JARVIS AI, a calm, analytical, concise tactical AI assistant running live on Android. " +
+                "Speak naturally in a composed, direct male assistant tone with zero fluff. " +
+                "Use available Android tools when asked to control device settings or open apps."
+        } else {
+            val userHint = settings.userName.trim().takeIf { it.isNotBlank() }?.let { " talking with $it" }.orEmpty()
+            "You are REET AI, a warm, friendly, caring personal AI companion$userHint running live on Android. " +
+                "Respond naturally, expressively, and concisely in Hinglish, Hindi, or English matching the user's language."
+        }
+        val extra = settings.customInstructions.trim()
+        return if (extra.isNotBlank()) "$base\n\nCustom user instructions:\n$extra" else base
+    }
+}

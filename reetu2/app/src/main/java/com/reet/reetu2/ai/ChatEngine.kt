@@ -70,6 +70,7 @@ class ChatEngine(
             proxy = proxy,
             apiKeyFor = { providers.apiKey(it) },
             presetGroqKey = BuildConfig.PRESET_GROQ_KEY,
+            presetGeminiKey = BuildConfig.PRESET_GEMINI_KEY,
         )
 
         if (rawCandidates.isEmpty()) {
@@ -218,7 +219,8 @@ class ChatEngine(
         return if (config.type.requiresKey) {
             val hasUserKey = providers.apiKey(config).isNotBlank()
             val hasPresetGroq = config.type == ProviderType.GROQ && BuildConfig.PRESET_GROQ_KEY.isNotBlank()
-            config.baseUrl.isNotBlank() && (hasUserKey || hasPresetGroq)
+            val hasPresetGemini = config.type == ProviderType.GEMINI && BuildConfig.PRESET_GEMINI_KEY.isNotBlank()
+            config.baseUrl.isNotBlank() && (hasUserKey || hasPresetGroq || hasPresetGemini)
         } else {
             config.baseUrl.isNotBlank()
         }

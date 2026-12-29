@@ -142,9 +142,9 @@ class HostedFreeLlmApiTests {
         )
         // Explicit non-legacy selection survives migration.
         assertEquals(
-            "gemini::gemini-2.5-flash",
+            "gemini::gemini-3.5-flash-lite",
             SettingsMigrationPolicy.activeModelKeyWithHostedDefault(
-                stored = "gemini::gemini-2.5-flash",
+                stored = "gemini::gemini-3.5-flash-lite",
                 migrated = false,
                 legacyDefaultKeys = legacy,
                 hostedDefaultKey = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY,

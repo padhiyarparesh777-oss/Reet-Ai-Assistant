@@ -131,7 +131,7 @@ class ReetUnitTests {
         val blankCustom = ProviderConfig("c1", ProviderType.CUSTOM, "Custom", "", "m")
         assertNull(ProviderFactory.create(blankCustom, "", ProxyConfig()))
 
-        val gemini = ProviderConfig("gemini", ProviderType.GEMINI, "Gemini", "https://example.com", "gemini-2.5-flash")
+        val gemini = ProviderConfig("gemini", ProviderType.GEMINI, "Gemini", "https://example.com", "gemini-3.5-flash-lite")
         assertTrue(ProviderFactory.create(gemini, "key", ProxyConfig()) is GeminiProvider)
 
         val anthropic = ProviderConfig("anthropic", ProviderType.ANTHROPIC, "Anthropic", "https://example.com", "claude-sonnet-4-5")

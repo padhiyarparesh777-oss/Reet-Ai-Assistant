@@ -1,0 +1,185 @@
+package com.reet.reetu2.voice
+
+import com.reet.reetu2.core.AgentId
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Base64
+
+data class GeminiTtsStats(
+    val firstAudioMs: Long,
+    val totalMs: Long,
+    val audioDurationMs: Long,
+    val sampleRate: Int,
+    val chunks: Int,
+    val voiceName: String,
+    val modelId: String,
+)
+
+class GeminiTtsException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/**
+ * Pure JVM + Android REST client for Gemini 3.8 / 3.1 TTS via `/v1beta/interactions`.
+ *
+ * Uses `gemini-3.8-flash-tts` (default), `gemini-3.8-flash-lite-tts`, or
+ * `gemini-3.1-flash-tts-preview` with strictly enforced female voices for REET AI and
+ * male voices for JARVIS AI.
+ */
+object GeminiTtsClient {
+
+    private const val INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 45_000
+
+    internal fun buildTtsPayload(
+        modelId: String,
+        text: String,
+        voiceName: String,
+        stream: Boolean = false,
+    ): String {
+        return JSONObject()
+            .put("model", modelId)
+            .put("input", text)
+            .put("response_format", JSONObject().put("type", "audio"))
+            .put(
+                "generation_config",
+                JSONObject().put(
+                    "speech_config",
+                    JSONArray().put(JSONObject().put("voice", voiceName)),
+                ),
+            )
+            .apply { if (stream) put("stream", true) }
+            .toString()
+    }
+
+    internal fun extractAudioFromInteractionJson(rawJson: String): Pair<ByteArray, String>? {
+        val root = JSONObject(rawJson)
+        val steps = root.optJSONArray("steps") ?: return null
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i) ?: continue
+            val content = step.optJSONArray("content") ?: continue
+            for (j in 0 until content.length()) {
+                val part = content.optJSONObject(j) ?: continue
+                if (part.optString("type") == "audio") {
+                    val b64 = part.optString("data")
+                    if (b64.isNotBlank()) {
+                        val bytes = Base64.getDecoder().decode(b64)
+                        val mime = part.optString("mime_type", "audio/wav")
+                        return bytes to mime
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    fun synthesise(
+        apiKey: String,
+        text: String,
+        agentId: AgentId,
+        voiceName: String?,
+        modelId: String? = null,
+        interactionsUrl: String = INTERACTIONS_URL,
+        shouldStop: () -> Boolean = { false },
+        onRegisterCancelable: (HttpURLConnection?) -> Unit = {},
+        onPcmChunk: (ShortArray, Int) -> Unit,
+    ): GeminiTtsStats {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw GeminiTtsException("Gemini API key is missing. Add it in Settings -> AI providers.")
+        }
+        val cleanText = VoxCpmTextProcessor.prepareSpeechText(text)
+        if (cleanText.isBlank()) {
+            throw GeminiTtsException("Nothing to speak.")
+        }
+        val enforcedVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agentId, voiceName)
+        val safeModel = GeminiVoiceCatalog.ttsModelSpec(modelId).id
+        val payload = buildTtsPayload(
+            modelId = safeModel,
+            text = cleanText,
+            voiceName = enforcedVoice.name,
+            stream = false,
+        )
+
+        val t0 = System.nanoTime()
+        val conn = (URL(interactionsUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("x-goog-api-key", cleanKey)
+            doOutput = true
+        }
+        onRegisterCancelable(conn)
+        return try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val rawBody = readStreamText(if (code in 200..299) conn.inputStream else conn.errorStream)
+            if (code !in 200..299) {
+                throw GeminiTtsException(friendlyHttpError(code, rawBody))
+            }
+            if (shouldStop()) {
+                val ms = (System.nanoTime() - t0) / 1_000_000L
+                return GeminiTtsStats(ms, ms, 0L, GeminiVoiceCatalog.OUTPUT_SAMPLE_RATE, 0, enforcedVoice.name, safeModel)
+            }
+            val (audioBytes, mime) = extractAudioFromInteractionJson(rawBody)
+                ?: throw GeminiTtsException("Gemini TTS response contained no audio.")
+
+            val (pcm, sampleRate) = if (mime.contains("wav", ignoreCase = true) ||
+                (audioBytes.size >= 4 && String(audioBytes, 0, 4, Charsets.US_ASCII) == "RIFF")
+            ) {
+                val decoded = runCatching {
+                    WavAudioCodec.decodeWavPcm16(audioBytes, GeminiVoiceCatalog.OUTPUT_SAMPLE_RATE)
+                }.getOrElse { err ->
+                    throw GeminiTtsException(err.message ?: "Failed to decode Gemini WAV audio.", err)
+                }
+                decoded.pcm to decoded.sampleRate
+            } else {
+                WavAudioCodec.pcm16LeBytesToShorts(audioBytes) to GeminiVoiceCatalog.OUTPUT_SAMPLE_RATE
+            }
+
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+            val chunks = WavAudioCodec.emitInSlices(pcm, sampleRate, shouldStop, onPcmChunk)
+            GeminiTtsStats(
+                firstAudioMs = elapsedMs,
+                totalMs = elapsedMs,
+                audioDurationMs = (pcm.size * 1000L) / sampleRate.toLong().coerceAtLeast(1L),
+                sampleRate = sampleRate,
+                chunks = chunks,
+                voiceName = enforcedVoice.name,
+                modelId = safeModel,
+            )
+        } finally {
+            onRegisterCancelable(null)
+            conn.disconnect()
+        }
+    }
+
+    private fun readStreamText(stream: InputStream?): String {
+        if (stream == null) return ""
+        return try {
+            val out = ByteArrayOutputStream()
+            stream.copyTo(out)
+            out.toString(Charsets.UTF_8.name())
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    internal fun friendlyHttpError(code: Int, rawBody: String): String {
+        val msg = runCatching {
+            JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
+        }.getOrDefault("").ifBlank { rawBody.trim().take(180) }
+        return when {
+            code == 401 || code == 403 -> "Gemini API key rejected (HTTP $code). Check your key in Settings -> AI providers."
+            code == 429 -> "Gemini TTS rate/quota limit hit (HTTP 429). Try Gemini 3.8 Flash-Lite TTS or check quota."
+            code == 503 -> "Gemini TTS temporarily busy (503). Retry shortly."
+            msg.isNotBlank() -> "Gemini TTS HTTP $code: $msg"
+            else -> "Gemini TTS returned HTTP $code."
+        }
+    }
+}

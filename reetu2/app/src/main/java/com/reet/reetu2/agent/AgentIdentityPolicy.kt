@@ -1,5 +1,6 @@
 package com.reet.reetu2.agent
 
+import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.ai.ToolCatalog
 import com.reet.reetu2.ai.ToolPermission
 import com.reet.reetu2.ai.ToolSpec
@@ -11,6 +12,7 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
+import com.reet.reetu2.voice.GeminiVoiceCatalog
 import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import org.json.JSONObject
 import java.util.Locale
@@ -21,6 +23,8 @@ import java.util.Locale
  */
 object AgentConfigPolicy {
 
+    const val DEFAULT_REET_GEMINI_VOICE = GeminiVoiceCatalog.DEFAULT_REET_VOICE
+    const val DEFAULT_JARVIS_GEMINI_VOICE = GeminiVoiceCatalog.DEFAULT_JARVIS_VOICE
     const val DEFAULT_REET_VOXCPM_VOICE = VoxCpmVoiceCatalog.DEFAULT_REET_VOICE_ID
     const val DEFAULT_JARVIS_VOXCPM_VOICE = VoxCpmVoiceCatalog.DEFAULT_JARVIS_VOICE_ID
 
@@ -76,6 +80,7 @@ object AgentConfigPolicy {
         customInstructions = "",
         responseStyle = ResponseStyle.BALANCED,
         language = "auto",
+        geminiVoiceName = DEFAULT_REET_GEMINI_VOICE,
         voxcpmVoiceId = DEFAULT_REET_VOXCPM_VOICE,
         voxcpmControlInstruction = "",
         voxcpmCfgValue = VoxCpmVoiceCatalog.DEFAULT_CFG_VALUE,
@@ -102,6 +107,7 @@ object AgentConfigPolicy {
         customInstructions = "",
         responseStyle = ResponseStyle.CONCISE,
         language = "auto",
+        geminiVoiceName = DEFAULT_JARVIS_GEMINI_VOICE,
         voxcpmVoiceId = DEFAULT_JARVIS_VOXCPM_VOICE,
         voxcpmControlInstruction = "",
         voxcpmCfgValue = VoxCpmVoiceCatalog.DEFAULT_CFG_VALUE,
@@ -146,6 +152,7 @@ object AgentConfigPolicy {
                     customInstructions = settings.customInstructions,
                     responseStyle = settings.responseStyle,
                     language = settings.language,
+                    geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.geminiVoiceName).name,
                     voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.voxcpmVoiceId).id,
                     voxcpmControlInstruction = settings.voxcpmControlInstruction,
                     voxcpmCfgValue = settings.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
@@ -153,19 +160,20 @@ object AgentConfigPolicy {
                     voiceSpeed = settings.voiceSpeed,
                     voicePitch = settings.voicePitch,
                     speechLanguage = settings.speechLanguage,
-                    modelKey = settings.activeModelKey,
-                    fallbackModelKey = settings.fallbackModelKey,
+                    modelKey = ModelCatalog.migrateModelKeyIfRetired(settings.activeModelKey),
+                    fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(settings.fallbackModelKey),
                     permissions = flatPermissions,
                 )
             } else {
                 // Legacy migration keeps the user's existing flat permissions/model/instructions,
-                // while JARVIS enforces its tactical mode, concise style, and male VoxCPM voice.
+                // while JARVIS enforces its tactical mode, concise style, and male voice.
                 base.copy(
                     customInstructions = settings.customInstructions,
                     language = settings.language,
+                    geminiVoiceName = DEFAULT_JARVIS_GEMINI_VOICE,
                     voxcpmVoiceId = DEFAULT_JARVIS_VOXCPM_VOICE,
-                    modelKey = settings.activeModelKey,
-                    fallbackModelKey = settings.fallbackModelKey,
+                    modelKey = ModelCatalog.migrateModelKeyIfRetired(settings.activeModelKey),
+                    fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(settings.fallbackModelKey),
                     permissions = flatPermissions,
                 )
             }
@@ -175,9 +183,12 @@ object AgentConfigPolicy {
             AgentId.JARVIS -> settings.jarvisProfile.copy(agentId = AgentId.JARVIS)
         }
         return stored.copy(
+            geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(agentId, stored.geminiVoiceName).name,
             voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(agentId, stored.voxcpmVoiceId).id,
             voxcpmCfgValue = stored.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
             voxcpmInferenceSteps = stored.voxcpmInferenceSteps.coerceIn(4, 30),
+            modelKey = ModelCatalog.migrateModelKeyIfRetired(stored.modelKey),
+            fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(stored.fallbackModelKey),
         )
     }
 
@@ -188,8 +199,18 @@ object AgentConfigPolicy {
     fun effectiveSettings(settings: AppSettings): AppSettings {
         val agent = activeAgent(settings)
         if (!settings.agentProfilesConfigured && agent == AgentId.REET) {
-            val safeVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.voxcpmVoiceId).id
-            return if (safeVoice == settings.voxcpmVoiceId) settings else settings.copy(voxcpmVoiceId = safeVoice)
+            val safeVoxVoice = VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.voxcpmVoiceId).id
+            val safeGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.geminiVoiceName).name
+            val safeModel = ModelCatalog.migrateModelKeyIfRetired(settings.activeModelKey)
+            return if (safeVoxVoice == settings.voxcpmVoiceId && safeGeminiVoice == settings.geminiVoiceName && safeModel == settings.activeModelKey) {
+                settings
+            } else {
+                settings.copy(
+                    voxcpmVoiceId = safeVoxVoice,
+                    geminiVoiceName = safeGeminiVoice,
+                    activeModelKey = safeModel,
+                )
+            }
         }
         val profile = profileFor(settings, agent)
         return settings.copy(
@@ -199,6 +220,7 @@ object AgentConfigPolicy {
             customInstructions = profile.customInstructions,
             responseStyle = profile.responseStyle,
             language = profile.language,
+            geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(agent, profile.geminiVoiceName).name,
             voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, profile.voxcpmVoiceId).id,
             voxcpmControlInstruction = profile.voxcpmControlInstruction,
             voxcpmCfgValue = profile.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
@@ -206,8 +228,10 @@ object AgentConfigPolicy {
             voiceSpeed = profile.voiceSpeed,
             voicePitch = profile.voicePitch,
             speechLanguage = profile.speechLanguage,
-            activeModelKey = profile.modelKey.ifBlank { settings.activeModelKey },
-            fallbackModelKey = profile.fallbackModelKey,
+            activeModelKey = ModelCatalog.migrateModelKeyIfRetired(profile.modelKey).ifBlank {
+                ModelCatalog.migrateModelKeyIfRetired(settings.activeModelKey)
+            },
+            fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(profile.fallbackModelKey),
             webSearchEnabled = profile.permissions.webSearchEnabled,
             phoneControlEnabled = profile.permissions.phoneControlEnabled,
             allowAiPhoneActions = profile.permissions.aiPhoneActionsEnabled,
@@ -255,9 +279,12 @@ object AgentConfigPolicy {
         }
         val updatedRaw = transform(profileFor(initialized, target)).copy(agentId = target)
         val updatedProfile = updatedRaw.copy(
+            geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(target, updatedRaw.geminiVoiceName).name,
             voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(target, updatedRaw.voxcpmVoiceId).id,
             voxcpmCfgValue = updatedRaw.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
             voxcpmInferenceSteps = updatedRaw.voxcpmInferenceSteps.coerceIn(4, 30),
+            modelKey = ModelCatalog.migrateModelKeyIfRetired(updatedRaw.modelKey),
+            fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(updatedRaw.fallbackModelKey),
         )
         val next = when (target) {
             AgentId.REET -> initialized.copy(reetProfile = updatedProfile)
@@ -382,6 +409,7 @@ object AgentConfigPolicy {
             .put("customInstructions", profile.customInstructions)
             .put("responseStyle", profile.responseStyle.name)
             .put("language", profile.language)
+            .put("geminiVoiceName", GeminiVoiceCatalog.enforceVoiceForAgent(profile.agentId, profile.geminiVoiceName).name)
             .put("voxcpmVoiceId", VoxCpmVoiceCatalog.enforceVoiceForAgent(profile.agentId, profile.voxcpmVoiceId).id)
             .put("voxcpmControlInstruction", profile.voxcpmControlInstruction)
             .put("voxcpmCfgValue", profile.voxcpmCfgValue.coerceIn(1.0f, 5.0f).toDouble())
@@ -411,12 +439,17 @@ object AgentConfigPolicy {
                 fallback.agentId,
                 obj.optString("voxcpmVoiceId", fallback.voxcpmVoiceId),
             ).id
+            val safeGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(
+                fallback.agentId,
+                obj.optString("geminiVoiceName", fallback.geminiVoiceName),
+            ).name
             AgentProfileConfig(
                 agentId = fallback.agentId,
                 mode = mode,
                 customInstructions = obj.optString("customInstructions", fallback.customInstructions),
                 responseStyle = style,
                 language = obj.optString("language", fallback.language).ifBlank { "auto" },
+                geminiVoiceName = safeGeminiVoice,
                 voxcpmVoiceId = safeVoice,
                 voxcpmControlInstruction = obj.optString("voxcpmControlInstruction", fallback.voxcpmControlInstruction),
                 voxcpmCfgValue = obj.optDouble("voxcpmCfgValue", fallback.voxcpmCfgValue.toDouble()).toFloat().coerceIn(1.0f, 5.0f),
@@ -424,8 +457,12 @@ object AgentConfigPolicy {
                 voiceSpeed = obj.optDouble("voiceSpeed", fallback.voiceSpeed.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
                 voicePitch = obj.optDouble("voicePitch", fallback.voicePitch.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
                 speechLanguage = obj.optString("speechLanguage", fallback.speechLanguage).ifBlank { "en-IN" },
-                modelKey = obj.optString("modelKey", fallback.modelKey).ifBlank { fallback.modelKey },
-                fallbackModelKey = obj.optString("fallbackModelKey", fallback.fallbackModelKey),
+                modelKey = ModelCatalog.migrateModelKeyIfRetired(
+                    obj.optString("modelKey", fallback.modelKey).ifBlank { fallback.modelKey },
+                ),
+                fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(
+                    obj.optString("fallbackModelKey", fallback.fallbackModelKey),
+                ),
                 permissions = AgentToolPermissions(
                     phoneControlEnabled = obj.optBoolean("phoneControlEnabled", fallback.permissions.phoneControlEnabled),
                     aiPhoneActionsEnabled = obj.optBoolean("aiPhoneActionsEnabled", fallback.permissions.aiPhoneActionsEnabled),

@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class ProviderChainAndMemoryTests {
 
     private fun sampleConfigs(): List<ProviderConfig> = listOf(
-        ProviderConfig("gemini", ProviderType.GEMINI, "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash"),
+        ProviderConfig("gemini", ProviderType.GEMINI, "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", ModelCatalog.DEFAULT_GEMINI_MODEL_ID),
         ProviderConfig("groq", ProviderType.GROQ, "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b"),
         ProviderConfig("free", ProviderType.FREE, "Free AI (No Key)", "https://text.pollinations.ai/openai", "openai-fast"),
         ProviderConfig("openrouter", ProviderType.OPENAI_COMPATIBLE, "OpenRouter", "https://openrouter.ai/api/v1", "qwen/qwen3-32b"),
@@ -81,7 +81,7 @@ class ProviderChainAndMemoryTests {
         val geminiFirst = ProviderChain.buildCandidates(
             configs = sampleConfigs(),
             settings = AppSettings(
-                activeModelKey = "gemini::gemini-2.5-pro",
+                activeModelKey = "gemini::gemini-3-flash-preview",
                 fallbackModelKey = "openrouter::qwen/qwen3-32b",
             ),
             proxy = ProxyConfig(enabled = false),
@@ -92,8 +92,18 @@ class ProviderChainAndMemoryTests {
             listOf("gemini", "openrouter", "groq", "free"),
             geminiFirst.map { it.config.id },
         )
-        assertEquals("gemini-2.5-pro", geminiFirst.first().model.id)
+        assertEquals("gemini-3-flash-preview", geminiFirst.first().model.id)
         assertEquals("qwen/qwen3-32b", geminiFirst[1].model.id)
+
+        // Retired 2.5 keys auto-migrate to the verified active Gemini model instead of failing with 404.
+        val migratedRetired = ProviderChain.buildCandidates(
+            configs = sampleConfigs(),
+            settings = AppSettings(activeModelKey = "gemini::gemini-2.5-pro"),
+            proxy = ProxyConfig(enabled = false),
+            apiKeyFor = { cfg -> if (cfg.id == "gemini") "key_gemini" else "" },
+            presetGroqKey = "",
+        )
+        assertEquals(ModelCatalog.DEFAULT_GEMINI_MODEL_ID, migratedRetired.first().model.id)
     }
 
     @Test
@@ -521,11 +531,15 @@ class ProviderChainAndMemoryTests {
 
     @Test
     fun geminiUsesKeyHeaderAndAnthropicNormalizesTurns() {
-        val url = GeminiProvider.buildRequestUrl("https://generativelanguage.googleapis.com/v1beta/", "gemini-2.5-flash")
+        val url = GeminiProvider.buildRequestUrl("https://generativelanguage.googleapis.com/v1beta/", "gemini-3-flash-preview")
         assertFalse("Gemini URL must not expose API key", url.contains("key="))
         assertEquals(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:streamGenerateContent?alt=sse",
             url,
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/${ModelCatalog.DEFAULT_GEMINI_MODEL_ID}:streamGenerateContent?alt=sse",
+            GeminiProvider.buildRequestUrl("https://generativelanguage.googleapis.com/v1beta/", "gemini-2.5-flash"),
         )
         assertEquals(mapOf("x-goog-api-key" to "gem_secret"), GeminiProvider.buildHeaders("gem_secret"))
 

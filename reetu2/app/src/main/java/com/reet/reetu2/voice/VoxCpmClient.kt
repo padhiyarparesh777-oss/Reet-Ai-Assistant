@@ -317,11 +317,15 @@ object VoxCpmClient {
             if (magic == "RIFF") {
                 val rest = input.readBytes()
                 val fullWav = header + rest
-                val decoded = decodeWavPcm16(fullWav)
+                val decoded = runCatching {
+                    WavAudioCodec.decodeWavPcm16(fullWav, VoxCpmVoiceCatalog.DEFAULT_SAMPLE_RATE)
+                }.getOrElse { err ->
+                    throw VoxCpmException(err.message ?: "Failed to decode WAV audio.", err)
+                }
                 val firstMs = (System.nanoTime() - t0) / 1_000_000L
                 val totalMs = firstMs
                 if (!shouldStop()) {
-                    emitInSlices(decoded.pcm, decoded.sampleRate, shouldStop, onPcmChunk)
+                    WavAudioCodec.emitInSlices(decoded.pcm, decoded.sampleRate, shouldStop, onPcmChunk)
                 }
                 return VoxCpmSynthesisStats(
                     firstAudioMs = firstMs,
@@ -450,9 +454,13 @@ object VoxCpmClient {
                 throw VoxCpmException(friendlyHttpError(code, errBody))
             }
             val wavBytes = conn.inputStream.use { it.readBytes() }
-            val decoded = decodeWavPcm16(wavBytes)
+            val decoded = runCatching {
+                WavAudioCodec.decodeWavPcm16(wavBytes, VoxCpmVoiceCatalog.DEFAULT_SAMPLE_RATE)
+            }.getOrElse { err ->
+                throw VoxCpmException(err.message ?: "Failed to decode WAV audio.", err)
+            }
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            val chunks = emitInSlices(decoded.pcm, decoded.sampleRate, shouldStop, onPcmChunk)
+            val chunks = WavAudioCodec.emitInSlices(decoded.pcm, decoded.sampleRate, shouldStop, onPcmChunk)
             VoxCpmSynthesisStats(
                 firstAudioMs = elapsedMs,
                 totalMs = elapsedMs,
@@ -562,9 +570,13 @@ object VoxCpmClient {
                 throw VoxCpmException(friendlyHttpError(code, readTextBody(wavConn.errorStream)))
             }
             val wavBytes = wavConn.inputStream.use { it.readBytes() }
-            val decoded = decodeWavPcm16(wavBytes)
+            val decoded = runCatching {
+                WavAudioCodec.decodeWavPcm16(wavBytes, VoxCpmVoiceCatalog.DEFAULT_SAMPLE_RATE)
+            }.getOrElse { err ->
+                throw VoxCpmException(err.message ?: "Failed to decode WAV audio.", err)
+            }
             val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
-            val chunks = emitInSlices(decoded.pcm, decoded.sampleRate, shouldStop, onPcmChunk)
+            val chunks = WavAudioCodec.emitInSlices(decoded.pcm, decoded.sampleRate, shouldStop, onPcmChunk)
             VoxCpmSynthesisStats(
                 firstAudioMs = elapsedMs,
                 totalMs = elapsedMs,
@@ -608,87 +620,6 @@ object VoxCpmClient {
             }
         }
         return null
-    }
-
-    data class DecodedWav(val sampleRate: Int, val pcm: ShortArray)
-
-    internal fun decodeWavPcm16(wavBytes: ByteArray): DecodedWav {
-        if (wavBytes.size < 44) throw VoxCpmException("Invalid WAV payload (${wavBytes.size} bytes)")
-        val header = String(wavBytes, 0, 4, Charsets.US_ASCII)
-        val wave = String(wavBytes, 8, 4, Charsets.US_ASCII)
-        if (header != "RIFF" || wave != "WAVE") {
-            throw VoxCpmException("Expected RIFF/WAVE audio response.")
-        }
-
-        val bb = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
-        var offset = 12
-        var channels = 1
-        var sampleRate = VoxCpmVoiceCatalog.DEFAULT_SAMPLE_RATE
-        var bitsPerSample = 16
-        var audioFormat = 1
-        var dataOffset = -1
-        var dataSize = 0
-
-        while (offset + 8 <= wavBytes.size) {
-            val chunkId = String(wavBytes, offset, 4, Charsets.US_ASCII)
-            val chunkSize = bb.getInt(offset + 4).coerceAtLeast(0)
-            val bodyPos = offset + 8
-            when (chunkId) {
-                "fmt " -> if (bodyPos + 16 <= wavBytes.size) {
-                    audioFormat = bb.getShort(bodyPos).toInt() and 0xFFFF
-                    channels = (bb.getShort(bodyPos + 2).toInt() and 0xFFFF).coerceAtLeast(1)
-                    sampleRate = bb.getInt(bodyPos + 4).coerceIn(8_000, 96_000)
-                    bitsPerSample = bb.getShort(bodyPos + 14).toInt() and 0xFFFF
-                }
-                "data" -> {
-                    dataOffset = bodyPos
-                    dataSize = min(chunkSize, wavBytes.size - bodyPos)
-                    break
-                }
-            }
-            val padded = if (chunkSize % 2 == 1) chunkSize + 1 else chunkSize
-            offset = bodyPos + padded
-        }
-
-        if (dataOffset < 0 || dataSize <= 0) {
-            throw VoxCpmException("WAV audio contained no sample data.")
-        }
-
-        val pcm: ShortArray = when {
-            audioFormat == 3 && bitsPerSample == 32 -> {
-                val frames = dataSize / (4 * channels)
-                ShortArray(frames) { f ->
-                    val sample = bb.getFloat(dataOffset + f * 4 * channels).coerceIn(-1f, 1f)
-                    (sample * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                }
-            }
-            bitsPerSample == 16 -> {
-                val frames = dataSize / (2 * channels)
-                ShortArray(frames) { f ->
-                    bb.getShort(dataOffset + f * 2 * channels)
-                }
-            }
-            else -> throw VoxCpmException("Unsupported WAV format ($audioFormat, $bitsPerSample-bit).")
-        }
-        return DecodedWav(sampleRate = sampleRate, pcm = pcm)
-    }
-
-    private fun emitInSlices(
-        pcm: ShortArray,
-        sampleRate: Int,
-        shouldStop: () -> Boolean,
-        onPcmChunk: (ShortArray, Int) -> Unit,
-    ): Int {
-        val sliceSamples = (sampleRate / 20).coerceAtLeast(800) // ~50 ms slices for fluid orb reactivity
-        var pos = 0
-        var count = 0
-        while (pos < pcm.size && !shouldStop()) {
-            val len = min(sliceSamples, pcm.size - pos)
-            onPcmChunk(pcm.copyOfRange(pos, pos + len), sampleRate)
-            pos += len
-            count++
-        }
-        return count
     }
 
     private fun openConnection(url: String, method: String, apiToken: String, timeoutMs: Int): HttpURLConnection =

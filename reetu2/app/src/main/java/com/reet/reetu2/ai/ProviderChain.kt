@@ -118,10 +118,11 @@ object ProviderChain {
         proxy: ProxyConfig,
         apiKeyFor: (ProviderConfig) -> String,
         presetGroqKey: String = "",
+        presetGeminiKey: String = "",
     ): List<Candidate> {
         val enabled = configs.filter { it.enabled }
-        val activePair = ModelCatalog.splitKey(settings.activeModelKey)
-        val fallbackPair = ModelCatalog.splitKey(settings.fallbackModelKey)
+        val activePair = ModelCatalog.splitKey(ModelCatalog.migrateModelKeyIfRetired(settings.activeModelKey))
+        val fallbackPair = ModelCatalog.splitKey(ModelCatalog.migrateModelKeyIfRetired(settings.fallbackModelKey))
 
         fun resolveSpec(cfg: ProviderConfig): ModelSpec? {
             val catalog = ModelCatalog.modelsFor(cfg)
@@ -142,6 +143,9 @@ object ProviderChain {
             if (userKey.isNotEmpty()) return userKey
             if (cfg.type == ProviderType.GROQ && presetGroqKey.isNotBlank()) {
                 return presetGroqKey.trim()
+            }
+            if (cfg.type == ProviderType.GEMINI && presetGeminiKey.isNotBlank()) {
+                return presetGeminiKey.trim()
             }
             return ""
         }

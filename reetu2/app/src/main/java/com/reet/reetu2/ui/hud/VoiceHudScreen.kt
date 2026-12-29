@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -103,6 +104,7 @@ import com.reet.reetu2.core.DashboardOrientation
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.Message
 import com.reet.reetu2.core.Role as MessageRole
+import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.ReetFloatingPetService
 import com.reet.reetu2.phone.ReetForegroundBus
@@ -118,6 +120,7 @@ import com.reet.reetu2.vision.ScreenVisionBus
 import com.reet.reetu2.vision.ScreenVisionStatus
 import com.reet.reetu2.vm.ChatViewModel
 import com.reet.reetu2.voice.ContinuousListeningPolicy
+import com.reet.reetu2.voice.GeminiLivePhase
 import com.reet.reetu2.voice.SpeechInput
 import com.reet.reetu2.voice.VoiceInterruptPolicy
 import com.reet.reetu2.voice.VoiceQueueBus
@@ -166,7 +169,16 @@ fun VoiceHudScreen(
     val scope = rememberCoroutineScope()
 
     val chatState by chatViewModel.state.collectAsStateWithLifecycle()
+    val liveState by chatViewModel.geminiLiveState.collectAsStateWithLifecycle()
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    var keyCheckSeq by remember { mutableIntStateOf(0) }
+    val hasGeminiKey by produceState(initialValue = false, keyCheckSeq, settings.voiceEngine, settings.activeAgent) {
+        value = chatViewModel.hasGeminiKeyForLive()
+    }
+    val useGeminiLiveDuplex = settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE &&
+        settings.geminiLiveDuplexEnabled &&
+        hasGeminiKey
+    val useGeminiLiveDuplexLatest by rememberUpdatedState(useGeminiLiveDuplex)
     val visionState by ScreenVisionBus.state.collectAsStateWithLifecycle()
     val stopBusSeq by ReetuOrbStateBus.stopSeq.collectAsStateWithLifecycle()
     val captionState by OrbCaptionBus.state.collectAsStateWithLifecycle()
@@ -256,10 +268,12 @@ fun VoiceHudScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshPermissions()
+                keyCheckSeq += 1
             }
             if (event == Lifecycle.Event.ON_STOP) {
                 startPending = false
                 speech.stop()
+                chatViewModel.stopGeminiLive()
                 listening = false
                 transcribing = false
                 rmsLevel = 0f
@@ -326,6 +340,20 @@ fun VoiceHudScreen(
         speech.start(latestSettings.speechLanguage)
     }
 
+    fun startActiveVoiceCapture() {
+        if (useGeminiLiveDuplexLatest) {
+            startPending = false
+            continuousVoiceMode = false
+            speech.stop()
+            listening = false
+            transcribing = false
+            rmsLevel = 0f
+            chatViewModel.startGeminiLive()
+        } else {
+            startSpeechNow()
+        }
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -335,9 +363,9 @@ fun VoiceHudScreen(
             micDeniedNeedsSettings = false
             PermissionPrefs.clearMicDenial(context)
             lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
-            continuousVoiceMode = true
+            continuousVoiceMode = !useGeminiLiveDuplexLatest
             VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
-            startSpeechNow()
+            startActiveVoiceCapture()
         } else {
             continuousVoiceMode = false
             VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
@@ -364,7 +392,7 @@ fun VoiceHudScreen(
         if (granted) {
             PermissionPrefs.clearMicDenial(context)
             micDeniedNeedsSettings = false
-            startSpeechNow()
+            startActiveVoiceCapture()
         } else if (micDeniedNeedsSettings || PermissionPrefs.isMicPermanentlyDenied(context)) {
             micDeniedNeedsSettings = true
             toast("Microphone permission blocked hai — Permissions Center me allow karein.")
@@ -539,7 +567,7 @@ fun VoiceHudScreen(
             localHandledAutoListenSeq = autoListenTriggerSeq
             onAutoListenConsumed?.invoke(autoListenTriggerSeq)
             lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
-            continuousVoiceMode = true
+            continuousVoiceMode = !useGeminiLiveDuplexLatest
             beginListeningOrRequestMic()
         }
     }
@@ -564,6 +592,8 @@ fun VoiceHudScreen(
     // Auto-resume continuous voice listening on foreground HUD without double-starting while binding.
     LaunchedEffect(
         continuousVoiceMode,
+        useGeminiLiveDuplex,
+        liveState.phase,
         hudErrorRestartTick,
         listening,
         transcribing,
@@ -572,7 +602,8 @@ fun VoiceHudScreen(
         chatState.speechPending,
         chatState.pendingConfirmation?.createdAtMs,
     ) {
-        if (!continuousVoiceMode) return@LaunchedEffect
+        if (!continuousVoiceMode || useGeminiLiveDuplex) return@LaunchedEffect
+        if (liveState.phase != GeminiLivePhase.DISCONNECTED && liveState.phase != GeminiLivePhase.ERROR) return@LaunchedEffect
         if (chatState.speaking || chatState.speechPending) {
             if (listening || transcribing || startPending) {
                 startPending = false
@@ -603,6 +634,7 @@ fun VoiceHudScreen(
             startPending = false
             consecutiveSpeechErrors = 0
             speech.stop()
+            chatViewModel.stopGeminiLive()
             listening = false
             transcribing = false
             rmsLevel = 0f
@@ -667,7 +699,7 @@ fun VoiceHudScreen(
     }
     val liveStep = if (chatState.isStreaming) chatState.currentActionSteps.lastOrNull() else null
     val liveStepLabel = liveStep?.let { step -> step.title.ifBlank { step.message } }.orEmpty()
-    val orbState = reduceOrbState(
+    val baseOrbState = reduceOrbState(
         listening = listening && !transcribing,
         speaking = chatState.speaking,
         isStreaming = chatState.isStreaming,
@@ -682,6 +714,16 @@ fun VoiceHudScreen(
             visionState.status == ScreenVisionStatus.PROTECTED_SCREEN,
         recentOutcomeSuccess = chatState.recentOutcomeSuccess,
     )
+    val liveSessionActive = liveState.phase != GeminiLivePhase.DISCONNECTED &&
+        liveState.phase != GeminiLivePhase.ERROR
+    val orbState = when (liveState.phase) {
+        GeminiLivePhase.CONNECTING, GeminiLivePhase.THINKING -> OrbState.THINKING
+        GeminiLivePhase.LISTENING -> OrbState.LISTENING
+        GeminiLivePhase.SPEAKING -> OrbState.SPEAKING
+        GeminiLivePhase.ERROR -> if (chatState.isStreaming || chatState.requestInFlight) baseOrbState else OrbState.ERROR
+        GeminiLivePhase.DISCONNECTED -> baseOrbState
+    }
+    val effectiveRms = if (liveState.phase == GeminiLivePhase.LISTENING) liveState.micRms else rmsLevel
 
     LaunchedEffect(orbState) {
         ReetuOrbStateBus.publish(orbState)
@@ -690,6 +732,14 @@ fun VoiceHudScreen(
     fun handlePrimaryOrbOrMicTap() {
         if (latestSettings.vibrateOnTap) {
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+        if (liveSessionActive) {
+            continuousVoiceMode = false
+            startPending = false
+            chatViewModel.stopGeminiLive()
+            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+            OrbCaptionBus.clear()
+            return
         }
         when (orbState) {
             OrbState.IDLE, OrbState.SUCCESS, OrbState.ERROR -> {
@@ -700,7 +750,7 @@ fun VoiceHudScreen(
                 consecutiveSpeechErrors = 0
                 restartDelayMs = ContinuousListeningPolicy.RECOVERABLE_SILENCE_DELAY_MS
                 lastManualOrWakeElapsedMs = SystemClock.elapsedRealtime()
-                if (hasMic && speech.isAvailable()) {
+                if (!useGeminiLiveDuplexLatest && hasMic && speech.isAvailable()) {
                     continuousVoiceMode = true
                     VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
                 } else {
@@ -796,6 +846,7 @@ fun VoiceHudScreen(
     val onStopListeningOnly: () -> Unit = {
         startPending = false
         speech.stop()
+        chatViewModel.stopGeminiLive()
         listening = false
         transcribing = false
         rmsLevel = 0f
@@ -806,6 +857,7 @@ fun VoiceHudScreen(
         startPending = false
         consecutiveSpeechErrors = 0
         speech.stop()
+        chatViewModel.stopGeminiLive()
         listening = false
         transcribing = false
         rmsLevel = 0f
@@ -828,7 +880,7 @@ fun VoiceHudScreen(
                     ReetJarvisDashboard(
                         settings = settings,
                         orbState = orbState,
-                        rmsLevel = rmsLevel,
+                        rmsLevel = effectiveRms,
                         actingStepTick = actingTick,
                         modelLabel = modelLabel,
                         conversationCount = chatState.conversations.size,
@@ -917,7 +969,7 @@ fun VoiceHudScreen(
             settings.jarvisModeEnabled -> {
                 JarvisHud(
                     orbState = orbState,
-                    rmsLevel = rmsLevel,
+                    rmsLevel = effectiveRms,
                     actingStepTick = actingTick,
                     modelLabel = modelLabel,
                     conversationCount = chatState.conversations.size,
@@ -1058,7 +1110,7 @@ fun VoiceHudScreen(
                             pose = currentPose,
                             orbState = orbState,
                             settings = settings,
-                            rmsLevel = rmsLevel,
+                            rmsLevel = effectiveRms,
                             bubbleText = bubbleText,
                             showBubble = settings.thoughtBubbleEnabled,
                             characterSize = stickerSize,
@@ -1203,7 +1255,7 @@ fun VoiceHudScreen(
                 state = orbState,
                 modifier = Modifier.align(Alignment.Center),
                 orbSize = coreSize,
-                rmsLevel = rmsLevel,
+                rmsLevel = effectiveRms,
                 actingStepTick = actingTick,
                 onClick = ::handlePrimaryOrbOrMicTap,
             )

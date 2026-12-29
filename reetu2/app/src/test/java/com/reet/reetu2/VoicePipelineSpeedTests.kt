@@ -69,7 +69,7 @@ class VoicePipelineSpeedTests {
         val providers = listOf(
             ProviderConfig("free", ProviderType.FREE, "Free AI", "https://text.pollinations.ai/openai", "openai-fast"),
             ProviderConfig("groq", ProviderType.GROQ, "Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b"),
-            ProviderConfig("gemini", ProviderType.GEMINI, "Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash"),
+            ProviderConfig("gemini", ProviderType.GEMINI, "Gemini", "https://generativelanguage.googleapis.com/v1beta", ModelCatalog.DEFAULT_GEMINI_MODEL_ID),
             ProviderConfig("freellmapi", ProviderType.FREELLMAPI, "FreeLLMAPI", "https://example.com/v1", "auto"),
         )
 
@@ -96,11 +96,11 @@ class VoicePipelineSpeedTests {
         assertEquals(ModelCatalog.DEFAULT_FREE_MODEL_KEY, freeOptimized.fallbackModelKey)
 
         val customKept = ChatEngine.optimizeForLowLatencyVoice(
-            AppSettings(activeModelKey = "gemini::gemini-2.5-flash"),
+            AppSettings(activeModelKey = "gemini::gemini-3-flash-preview"),
             providers,
             presetGroqKey = "gsk_test",
         )
-        assertEquals("gemini::gemini-2.5-flash", customKept.activeModelKey)
+        assertEquals("gemini::gemini-3-flash-preview", customKept.activeModelKey)
 
         assertEquals(VoxCpmVoiceCatalog.VoiceGender.FEMALE, VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.REET, "").gender)
         assertEquals(VoxCpmVoiceCatalog.VoiceGender.MALE, VoxCpmVoiceCatalog.enforceVoiceForAgent(AgentId.JARVIS, "").gender)

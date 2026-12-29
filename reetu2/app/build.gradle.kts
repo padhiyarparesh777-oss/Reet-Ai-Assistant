@@ -33,6 +33,7 @@ android {
 
         // Empty in public CI builds unless explicitly supplied in a private/local environment.
         buildConfigField("String", "PRESET_GROQ_KEY", gradleEscape(System.getenv("REET_PRESET_GROQ_KEY").orEmpty()))
+        buildConfigField("String", "PRESET_GEMINI_KEY", gradleEscape(System.getenv("REET_PRESET_GEMINI_KEY").orEmpty()))
         buildConfigField("String", "FREELLMAPI_BASE_URL", gradleEscape(System.getenv("REET_FREELLMAPI_BASE_URL").orEmpty()))
         buildConfigField("String", "FREELLMAPI_API_KEY", gradleEscape(System.getenv("REET_FREELLMAPI_API_KEY").orEmpty()))
         // Public OAuth client ID (not a secret). Blank keeps Google Sign-In disabled with honest guidance.
@@ -116,6 +117,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.biometric)
     implementation(libs.pdfbox.android)
+    implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)

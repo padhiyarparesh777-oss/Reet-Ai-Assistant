@@ -224,11 +224,11 @@ class ScreenVisionAndAgentTests {
             type = ProviderType.GEMINI,
             label = "Gemini",
             baseUrl = "https://generativelanguage.googleapis.com",
-            model = "gemini-2.5-flash",
+            model = "gemini-3.5-flash-lite",
         )
         val geminiSpec = ModelSpec(
-            id = "gemini-2.5-flash",
-            label = "Gemini 2.5 Flash",
+            id = "gemini-3.5-flash-lite",
+            label = "Gemini 3.5 Flash-Lite",
             description = "Multimodal",
             providerId = "gemini",
             providerLabel = "Gemini",
@@ -242,7 +242,7 @@ class ScreenVisionAndAgentTests {
         val routedToGemini = ProviderRouter.routeForVision(listOf(textCand, geminiCand), hasImages = true)
         assertTrue(routedToGemini.visionSupported)
         assertTrue(routedToGemini.switchedForVision)
-        assertEquals("gemini::gemini-2.5-flash", routedToGemini.candidates.first().model.key)
+        assertEquals("gemini::gemini-3.5-flash-lite", routedToGemini.candidates.first().model.key)
 
         val routedToScout = ProviderRouter.routeForVision(listOf(textCand), hasImages = true)
         assertTrue(routedToScout.visionSupported)
@@ -528,11 +528,11 @@ class ScreenVisionAndAgentTests {
             type = ProviderType.GEMINI,
             label = "Gemini",
             baseUrl = "https://generativelanguage.googleapis.com",
-            model = "gemini-2.5-flash",
+            model = "gemini-3.5-flash-lite",
         )
         val geminiSpec = ModelSpec(
-            id = "gemini-2.5-flash",
-            label = "Gemini 2.5 Flash",
+            id = "gemini-3.5-flash-lite",
+            label = "Gemini 3.5 Flash-Lite",
             description = "Multimodal",
             providerId = "gemini",
             providerLabel = "Gemini",
@@ -559,7 +559,7 @@ class ScreenVisionAndAgentTests {
         )
         assertTrue(routedToProxyVision.visionSupported)
         assertTrue(routedToProxyVision.switchedForVision)
-        assertEquals("gemini::gemini-2.5-flash", routedToProxyVision.candidates.first().model.key)
+        assertEquals("gemini::gemini-3.5-flash-lite", routedToProxyVision.candidates.first().model.key)
         assertTrue(routedToProxyVision.candidates.first().useProxy)
 
         val groqCfg = ProviderConfig(

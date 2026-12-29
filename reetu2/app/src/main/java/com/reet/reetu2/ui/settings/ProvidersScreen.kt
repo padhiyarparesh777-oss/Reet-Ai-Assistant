@@ -284,7 +284,7 @@ fun ProvidersScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Save Groq (chat + Whisper STT) key in one step. Configure your free OpenBMB/VoxCPM2 server or Space URL under Settings -> Voice & speech.",
+                                text = "Save Groq (chat + Whisper STT) key in one step. Default natural voice (REET Female / JARVIS Male) uses your Gemini key automatically via Gemini Live & Gemini 3.8 TTS.",
                                 style = type.bodySmall,
                                 color = ReetuColors.textSecondary,
                             )
@@ -423,7 +423,7 @@ fun ProviderEditorDialog(
                                 ProviderType.GROQ -> "e.g. openai/gpt-oss-20b"
                                 ProviderType.FREE -> "e.g. openai-fast"
                                 ProviderType.FREELLMAPI -> "auto (or auto:fast, auto:smart, auto:cheap, auto:reliable, auto:balanced)"
-                                ProviderType.GEMINI -> "e.g. gemini-2.5-flash"
+                                ProviderType.GEMINI -> "e.g. gemini-3.5-flash-lite"
                                 ProviderType.ANTHROPIC -> "e.g. claude-sonnet-4-5"
                                 else -> "e.g. gpt-4o-mini"
                             },

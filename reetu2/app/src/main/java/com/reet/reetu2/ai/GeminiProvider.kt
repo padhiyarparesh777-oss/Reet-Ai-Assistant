@@ -18,10 +18,25 @@ class GeminiProvider(
             return ProviderReply.Failure("Gemini API key is missing. Add it in Settings → AI Providers.")
         }
 
-        val url = buildRequestUrl(baseUrl, request.model)
+        val effectiveModel = normalizeModelId(request.model)
+        val isGemma = effectiveModel.startsWith("gemma-", ignoreCase = true)
+        val url = buildRequestUrl(baseUrl, effectiveModel)
         val headers = buildHeaders(apiKey)
 
-        val contents = buildContents(request.turns)
+        val effectiveTurns = if (isGemma && request.systemPrompt.isNotBlank()) {
+            val firstUserIdx = request.turns.indexOfFirst { it.role != "assistant" }
+            if (firstUserIdx >= 0) {
+                request.turns.mapIndexed { idx, t ->
+                    if (idx == firstUserIdx) t.copy(text = "${request.systemPrompt.trim()}\n\n${t.text}") else t
+                }
+            } else {
+                request.turns
+            }
+        } else {
+            request.turns
+        }
+
+        val contents = buildContents(effectiveTurns)
         if (contents.length() == 0) {
             return ProviderReply.Failure("Gemini request has no non-empty turns.")
         }
@@ -34,13 +49,13 @@ class GeminiProvider(
                     .put("temperature", request.temperature)
                     .put("maxOutputTokens", request.maxTokens),
             )
-        if (request.systemPrompt.isNotBlank()) {
+        if (!isGemma && request.systemPrompt.isNotBlank()) {
             body.put(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", request.systemPrompt))),
             )
         }
-        if (request.tools.isNotEmpty()) {
+        if (!isGemma && request.tools.isNotEmpty()) {
             val decls = JSONArray()
             request.tools.forEach { spec ->
                 val props = JSONObject()
@@ -97,6 +112,7 @@ class GeminiProvider(
                     ?: continue
                 for (partIndex in 0 until parts.length()) {
                     val part = parts.optJSONObject(partIndex) ?: continue
+                    if (part.optBoolean("thought", false)) continue
                     val text = part.nonNullString("text")
                     if (text.isNotEmpty()) {
                         builder.append(text)
@@ -195,8 +211,23 @@ class GeminiProvider(
             return contents
         }
 
-        internal fun buildRequestUrl(baseUrl: String, model: String): String =
-            baseUrl.trimEnd('/') + "/models/" + model + ":streamGenerateContent?alt=sse"
+        internal fun normalizeModelId(model: String): String {
+            val clean = model.trim().removePrefix("models/")
+            return if (clean in ModelCatalog.RETIRED_GEMINI_MODEL_IDS) {
+                ModelCatalog.DEFAULT_GEMINI_MODEL_ID
+            } else {
+                clean.ifBlank { ModelCatalog.DEFAULT_GEMINI_MODEL_ID }
+            }
+        }
+
+        internal fun buildRequestUrl(baseUrl: String, model: String): String {
+            var base = baseUrl.trim().trimEnd('/')
+            if (base.isEmpty()) base = "https://generativelanguage.googleapis.com/v1beta"
+            if (!base.endsWith("/v1beta") && !base.endsWith("/v1")) {
+                base = "$base/v1beta"
+            }
+            return "$base/models/${normalizeModelId(model)}:streamGenerateContent?alt=sse"
+        }
 
         internal fun buildHeaders(apiKey: String): Map<String, String> =
             mapOf("x-goog-api-key" to apiKey)

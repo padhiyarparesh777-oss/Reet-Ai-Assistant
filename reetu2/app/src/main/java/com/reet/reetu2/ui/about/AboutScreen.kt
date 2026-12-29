@@ -166,8 +166,8 @@ fun AboutScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
-                        title = "OpenBMB VoxCPM2 Neural Voice",
-                        subtitle = "Voice synthesis uses the OpenBMB/VoxCPM2 engine (48 kHz streaming PCM via your own GPU/Colab server or Hugging Face Space URL) with Voice Design personality separation for REET AI and JARVIS AI.",
+                        title = "Gemini Live & 3.8 Neural Voice",
+                        subtitle = "Default voice uses Gemini Live real-time audio and Gemini 3.8 Flash TTS with dedicated female voices for REET AI and male voices for JARVIS AI. Optional self-hosted OpenBMB/VoxCPM2 server is hidden under Long-Press Advanced voice settings.",
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
@@ -267,8 +267,8 @@ fun AboutScreen(
                                 "if you enable it, memories sync only to the Firebase project you configure. " +
                                 "With the default Free AI (no key), prompts are sent over the internet to a public third-party endpoint " +
                                 "(currently text.pollinations.ai). If you add your own provider key or configure a custom endpoint or proxy, " +
-                                "requests go to that provider or proxy you configured. Voice synthesis connects only to the OpenBMB/VoxCPM server " +
-                                "or Hugging Face Space URL that you configure in Settings -> Voice & speech. " +
+                                "requests go to that provider or proxy you configured. Voice synthesis uses Google Gemini Live / Gemini 3.8 TTS " +
+                                "or an optional OpenBMB/VoxCPM server URL if configured in Settings -> Voice & Gemini Live. " +
                                 "There are no Reetu accounts, ads, or analytics SDKs."
                         "Licenses" ->
                             "Built with AndroidX / Jetpack Compose (Apache 2.0), Kotlin Coroutines (Apache 2.0), " +

@@ -16,6 +16,28 @@ object ModelCatalog {
     const val DEFAULT_GROQ_MODEL_ID = "openai/gpt-oss-20b"
     const val DEFAULT_GROQ_MODEL_KEY = "$DEFAULT_GROQ_PROVIDER_ID::$DEFAULT_GROQ_MODEL_ID"
 
+    const val DEFAULT_GEMINI_PROVIDER_ID = "gemini"
+    const val DEFAULT_GEMINI_MODEL_ID = "gemini-3.5-flash-lite"
+    const val DEFAULT_GEMINI_MODEL_KEY = "$DEFAULT_GEMINI_PROVIDER_ID::$DEFAULT_GEMINI_MODEL_ID"
+
+    val RETIRED_GEMINI_MODEL_IDS: Set<String> = setOf(
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-4-argon",
+    )
+
+    fun migrateModelKeyIfRetired(key: String): String {
+        val clean = key.trim()
+        val parts = splitKey(clean) ?: return clean
+        return if (parts.first == DEFAULT_GEMINI_PROVIDER_ID && parts.second in RETIRED_GEMINI_MODEL_IDS) {
+            DEFAULT_GEMINI_MODEL_KEY
+        } else {
+            clean
+        }
+    }
+
     const val DEFAULT_FREE_PROVIDER_ID = "free"
     const val DEFAULT_FREE_MODEL_ID = "openai-fast"
     const val DEFAULT_FREE_MODEL_KEY = "$DEFAULT_FREE_PROVIDER_ID::$DEFAULT_FREE_MODEL_ID"
@@ -52,9 +74,12 @@ object ModelCatalog {
     )
 
     private val gemini = listOf(
-        Entry("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast multimodal model", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
-        Entry("gemini-2.5-pro", "Gemini 2.5 Pro", "Highest quality Gemini", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
-        Entry("gemini-2.0-flash", "Gemini 2.0 Flash", "Low latency, good value", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Fastest verified multimodal Gemini · tools & audio", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", "Stable low-latency multimodal + tool calling", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash-Lite Preview", "Preview Flash-Lite with multimodal understanding", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-flash-lite-latest", "Gemini Flash-Lite Latest", "Rolling latest Flash-Lite alias", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-3-flash-preview", "Gemini 3 Flash Preview", "Balanced reasoning + multimodal + tools", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemma-4-26b-a4b-it", "Gemma 4 26B A4B", "Open-weights Gemma 4 MoE chat & vision", supportsImages = true, supportsToolCalling = false, supportsAudioInput = false),
     )
 
     private val anthropic = listOf(

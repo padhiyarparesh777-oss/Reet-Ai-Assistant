@@ -22,6 +22,12 @@ class ProviderRepository(
     fun ensureDefaults() {
         val existingIds = db.listProviders().mapTo(mutableSetOf()) { it.id }
         defaults().filterNot { it.id in existingIds }.forEach { db.upsertProvider(it) }
+        // Migrate any persisted SQLite Gemini row pointing at a retired 404 model (e.g. gemini-2.5-flash).
+        db.listProviders().firstOrNull { it.type == ProviderType.GEMINI }?.let { gem ->
+            if (gem.model in ModelCatalog.RETIRED_GEMINI_MODEL_IDS) {
+                db.upsertProvider(gem.copy(model = ModelCatalog.DEFAULT_GEMINI_MODEL_ID))
+            }
+        }
         applyPresetSecret(
             secretName = SecretsStore.KEY_GROQ,
             hashName = SecretsStore.KEY_PRESET_GROQ_HASH,
@@ -33,6 +39,25 @@ class ProviderRepository(
                     groq.copy(
                         enabled = true,
                         model = groq.model.ifBlank { ModelCatalog.DEFAULT_GROQ_MODEL_ID },
+                    ),
+                )
+            }
+        }
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_GEMINI,
+            hashName = SecretsStore.KEY_PRESET_GEMINI_HASH,
+            presetValue = BuildConfig.PRESET_GEMINI_KEY,
+        ) {
+            val gem = db.listProviders().firstOrNull { it.id == ModelCatalog.DEFAULT_GEMINI_PROVIDER_ID }
+            if (gem != null && (!gem.enabled || gem.model.isBlank() || gem.model in ModelCatalog.RETIRED_GEMINI_MODEL_IDS)) {
+                db.upsertProvider(
+                    gem.copy(
+                        enabled = true,
+                        model = if (gem.model.isBlank() || gem.model in ModelCatalog.RETIRED_GEMINI_MODEL_IDS) {
+                            ModelCatalog.DEFAULT_GEMINI_MODEL_ID
+                        } else {
+                            gem.model
+                        },
                     ),
                 )
             }
@@ -114,6 +139,11 @@ class ProviderRepository(
     fun setTranscriptionKey(key: String) = secrets.put(SecretsStore.KEY_TRANSCRIPTION, key)
 
     fun groqKey(): String = secrets.get(SecretsStore.KEY_GROQ)
+
+    fun geminiKey(): String {
+        ensureDefaults()
+        return secrets.get(SecretsStore.KEY_GEMINI).ifBlank { BuildConfig.PRESET_GEMINI_KEY }
+    }
 
     fun proxyToken(): String = secrets.get(SecretsStore.KEY_PROXY)
 
@@ -208,11 +238,11 @@ class ProviderRepository(
                 model = "gpt-4o-mini",
             ),
             ProviderConfig(
-                id = "gemini",
+                id = ModelCatalog.DEFAULT_GEMINI_PROVIDER_ID,
                 type = ProviderType.GEMINI,
                 label = "Google Gemini",
                 baseUrl = "https://generativelanguage.googleapis.com/v1beta",
-                model = "gemini-2.5-flash",
+                model = ModelCatalog.DEFAULT_GEMINI_MODEL_ID,
             ),
             ProviderConfig(
                 id = "anthropic",

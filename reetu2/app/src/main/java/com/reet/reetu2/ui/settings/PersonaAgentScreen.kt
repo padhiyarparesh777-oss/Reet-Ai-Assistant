@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +34,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,23 +48,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.reet.reetu2.agent.AgentConfigPolicy
+import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AppSettings
+import com.reet.reetu2.core.GirlfriendPersonality
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
-import com.reet.reetu2.voice.VoxCpmVoiceCatalog
+import com.reet.reetu2.ui.components.LongPressAdvancedCard
+import com.reet.reetu2.ui.components.QuickChip
 import com.reet.reetu2.ui.components.SaveTick
 import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.SettingRow
 import com.reet.reetu2.ui.components.SettingToggleRow
 import com.reet.reetu2.ui.components.SettingsGroup
+import com.reet.reetu2.ui.components.StatusPill
+import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.components.TopBar
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuRadius
 import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.SettingsUiState
+import com.reet.reetu2.voice.GeminiVoiceCatalog
 import kotlin.math.roundToInt
 
 private val replyLanguageOptions = listOf(
@@ -73,12 +84,12 @@ private val replyLanguageOptions = listOf(
     "Bengali" to "বাংলা (Bengali)",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PersonaAgentScreen(
     state: SettingsUiState,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
-    onOpenMemory: () -> Unit,
-    onOpenPermissions: () -> Unit,
+    onOpenVoice: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val type = LocalReetuTypography.current
@@ -92,6 +103,7 @@ fun PersonaAgentScreen(
     var instructions by rememberSaveable(editingAgent, editedProfile.customInstructions) {
         mutableStateOf(editedProfile.customInstructions)
     }
+    var petNameDraft by remember(settings.petNameForUser) { mutableStateOf(settings.petNameForUser) }
     var sliderSteps by rememberSaveable(settings.phoneAgentMaxSteps) {
         mutableFloatStateOf(settings.phoneAgentMaxSteps.toFloat().coerceIn(2f, 10f))
     }
@@ -115,7 +127,7 @@ fun PersonaAgentScreen(
                 .fillMaxSize()
                 .widthIn(max = ReetuSpacing.maxContentWidth),
         ) {
-            TopBar(title = "Dual AI agents & modes", onBack = onBack)
+            TopBar(title = "REET & JARVIS Agents", onBack = onBack)
 
             Column(
                 modifier = Modifier
@@ -125,7 +137,7 @@ fun PersonaAgentScreen(
                     .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.md),
                 verticalArrangement = Arrangement.spacedBy(ReetuSpacing.sm),
             ) {
-                SectionHeader("Active agent on dashboard")
+                SectionHeader("Select & activate AI personality")
                 SettingsGroup {
                     Row(
                         modifier = Modifier
@@ -135,67 +147,56 @@ fun PersonaAgentScreen(
                     ) {
                         AgentId.entries.forEach { agent ->
                             val isActive = activeAgent == agent
+                            val isEditing = editingAgent == agent
                             Surface(
-                                onClick = {
-                                    editingAgent = agent
-                                    onUpdate { AgentConfigPolicy.switchAgent(it, agent) }
-                                },
+                                onClick = { editingAgent = agent },
                                 shape = RoundedCornerShape(ReetuRadius.sm),
-                                color = if (isActive) ReetuColors.accentSoft else ReetuColors.surface2,
+                                color = if (isEditing) ReetuColors.accentSoft else ReetuColors.surface2,
                                 border = BorderStroke(
                                     1.dp,
-                                    if (isActive) ReetuColors.accent else ReetuColors.hairline,
+                                    if (isEditing) ReetuColors.accent else ReetuColors.hairline,
                                 ),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(
-                                        text = agent.displayName,
-                                        style = type.label,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isActive) ReetuColors.accent else ReetuColors.textPrimary,
-                                    )
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = agent.displayName,
+                                            style = type.label,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isEditing) ReetuColors.accent else ReetuColors.textPrimary,
+                                        )
+                                        if (isActive) {
+                                            StatusPill("Active", tone = StatusTone.SUCCESS)
+                                        }
+                                    }
                                     Text(
                                         text = if (agent == AgentId.REET) {
-                                            "Pink · Warm companion"
+                                            "Pink · Female · Companion"
                                         } else {
-                                            "Cyan/Emerald · Tactical OS"
+                                            "Cyan/Green · Male · Tactical"
                                         },
                                         style = type.meta,
                                         color = ReetuColors.textSecondary,
                                     )
+                                    if (!isActive) {
+                                        TextButton(
+                                            onClick = {
+                                                editingAgent = agent
+                                                onUpdate { AgentConfigPolicy.switchAgent(it, agent) }
+                                            },
+                                        ) {
+                                            Text("Activate on HUD", style = type.meta, color = ReetuColors.accent)
+                                        }
+                                    }
                                 }
-                            }
-                        }
-                    }
-                }
-
-                SectionHeader("Configure independent profile")
-                SettingsGroup {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(ReetuSpacing.md),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AgentId.entries.forEach { agent ->
-                            val selected = editingAgent == agent
-                            Surface(
-                                onClick = { editingAgent = agent },
-                                shape = RoundedCornerShape(ReetuRadius.sm),
-                                color = if (selected) ReetuColors.surface3 else ReetuColors.surface2,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) ReetuColors.accent else ReetuColors.hairline,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    text = "Edit ${agent.displayName}",
-                                    style = type.label,
-                                    color = if (selected) ReetuColors.accent else ReetuColors.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                )
                             }
                         }
                     }
@@ -228,7 +229,7 @@ fun PersonaAgentScreen(
                 }
 
                 if (editingAgent == AgentId.REET) {
-                    SectionHeader("REET AI companion style")
+                    SectionHeader("REET AI · Companion tone & mood")
                     SettingsGroup {
                         ReetuStyle.entries.forEachIndexed { idx, style ->
                             if (idx > 0) HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
@@ -258,14 +259,49 @@ fun PersonaAgentScreen(
                                 },
                             )
                         }
+                        HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                        Column(
+                            modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Personality Mood", style = type.bodySmall, color = ReetuColors.textSecondary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                GirlfriendPersonality.entries.forEach { mood ->
+                                    QuickChip(
+                                        label = mood.label,
+                                        selected = settings.girlfriendPersonality == mood,
+                                        onClick = {
+                                            onUpdate { it.copy(girlfriendPersonality = mood) }
+                                        },
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = petNameDraft,
+                                onValueChange = { v ->
+                                    petNameDraft = v
+                                    onUpdate { it.copy(petNameForUser = v) }
+                                },
+                                label = { Text("What Reet calls me") },
+                                placeholder = { Text("Babyyy") },
+                                singleLine = true,
+                                textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
+                                shape = RoundedCornerShape(ReetuRadius.sm),
+                                colors = reetuTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
 
-                SectionHeader("${editingAgent.displayName} · Model, voice & reply")
+                SectionHeader("${editingAgent.displayName} · Model, Voice & Reply")
                 SettingsGroup {
                     if (usableModels.isNotEmpty()) {
-                        val activeModel = com.reet.reetu2.ai.ModelCatalog.resolveActive(usableModels, editedProfile.modelKey)
-                        val fallbackModel = com.reet.reetu2.ai.ModelCatalog.resolveActive(usableModels, editedProfile.fallbackModelKey)
+                        val activeModel = ModelCatalog.resolveActive(usableModels, editedProfile.modelKey)
+                        val fallbackModel = ModelCatalog.resolveActive(usableModels, editedProfile.fallbackModelKey)
                         Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
                             ReetuSelectionRow(
                                 label = "Primary model",
@@ -291,20 +327,17 @@ fun PersonaAgentScreen(
                             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                         }
                     }
+                    val enforcedVoice = GeminiVoiceCatalog.enforceVoiceForAgent(editingAgent, editedProfile.geminiVoiceName)
+                    SettingRow(
+                        title = if (editingAgent == AgentId.REET) "Female Live & TTS voice" else "Male Live & TTS voice",
+                        subtitle = GeminiVoiceCatalog.voiceLabel(editingAgent, enforcedVoice.name),
+                        value = enforcedVoice.name,
+                        icon = Icons.Outlined.RecordVoiceOver,
+                        showChevron = true,
+                        onClick = onOpenVoice,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md)) {
-                        ReetuSelectionRow(
-                            label = "Voice (OpenBMB VoxCPM2)",
-                            value = VoxCpmVoiceCatalog.voiceLabel(editingAgent, editedProfile.voxcpmVoiceId),
-                            options = VoxCpmVoiceCatalog.voiceOptionsFor(editingAgent),
-                            onSelect = { picked ->
-                                onUpdate {
-                                    AgentConfigPolicy.updateProfile(it, editingAgent) { p ->
-                                        p.copy(voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(editingAgent, picked).id)
-                                    }
-                                }
-                            },
-                        )
-                        HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                         val langLabel = replyLanguageOptions.firstOrNull { it.first == editedProfile.language }?.second
                             ?: "Automatic"
                         ReetuSelectionRow(
@@ -384,7 +417,7 @@ fun PersonaAgentScreen(
                     }
                 }
 
-                SectionHeader("${editingAgent.displayName} · Tool permissions")
+                SectionHeader("${editingAgent.displayName} · Tool capabilities")
                 SettingsGroup {
                     val perms = editedProfile.permissions
                     SettingToggleRow(
@@ -441,7 +474,7 @@ fun PersonaAgentScreen(
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
                         title = "Web search tool",
-                        subtitle = "Use configured search API when available (never fabricated if unconfigured)",
+                        subtitle = "Use configured search API when available",
                         checked = perms.webSearchEnabled,
                         onCheckedChange = { enabled ->
                             onUpdate {
@@ -454,7 +487,7 @@ fun PersonaAgentScreen(
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
                         title = "Conversation memory",
-                        subtitle = "Allow ${editingAgent.displayName} to remember and recall personal facts",
+                        subtitle = "Remember and recall personal facts",
                         checked = perms.memoryEnabled,
                         onCheckedChange = { enabled ->
                             onUpdate {
@@ -477,7 +510,13 @@ fun PersonaAgentScreen(
                             }
                         },
                     )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                }
+
+                LongPressAdvancedCard(
+                    title = "Advanced automation tuning",
+                    subtitle = "Direct fast-path, barge-in, YouTube direct play & max steps · Long-press",
+                    icon = Icons.Outlined.Tune,
+                ) {
                     SettingToggleRow(
                         title = "Direct fast-path execution",
                         subtitle = "Run unambiguous device commands immediately without an LLM round-trip",
@@ -529,23 +568,6 @@ fun PersonaAgentScreen(
                             ),
                         )
                     }
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Device access & permissions",
-                        subtitle = "Accessibility, overlay, system settings, DND",
-                        showChevron = true,
-                        onClick = onOpenPermissions,
-                    )
-                }
-
-                SectionHeader("Saved memories")
-                SettingsGroup {
-                    SettingRow(
-                        title = "Manage saved memories",
-                        value = "${state.memories.size} facts",
-                        showChevron = true,
-                        onClick = onOpenMemory,
-                    )
                 }
 
                 Spacer(Modifier.height(ReetuSpacing.lg))

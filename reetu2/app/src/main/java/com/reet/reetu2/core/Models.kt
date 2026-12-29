@@ -220,7 +220,13 @@ enum class TranscriptionProviderType(val label: String) {
     CUSTOM("Custom endpoint"),
 }
 
-// Unified voice engine: OpenBMB/VoxCPM (VoxCPM2 48 kHz; female Voice Design for REET AI, male Voice Design for JARVIS AI).
+enum class VoiceEngineMode(val label: String) {
+    GEMINI_LIVE("Gemini Live + 3.8 TTS"),
+    VOXCPM2("VoxCPM2 Custom Server"),
+}
+
+// Unified default voice engine: Gemini Live (gemini-4-live / 3.8-live) + Gemini 3.8 TTS,
+// with optional OpenBMB/VoxCPM2 server available under Long-Press Advanced settings.
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -335,6 +341,7 @@ data class AgentProfileConfig(
     val customInstructions: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val language: String = "auto",
+    val geminiVoiceName: String = "Aoede",
     val voxcpmVoiceId: String = "reet_warm",
     val voxcpmControlInstruction: String = "",
     val voxcpmCfgValue: Float = 2.0f,
@@ -407,6 +414,11 @@ data class AppSettings(
     val transcriptionProvider: TranscriptionProviderType = TranscriptionProviderType.NONE,
     val transcriptionEndpoint: String = "",
     val transcriptionModel: String = "whisper-1",
+    val voiceEngine: VoiceEngineMode = VoiceEngineMode.GEMINI_LIVE,
+    val geminiLiveDuplexEnabled: Boolean = true,
+    val geminiLiveModel: String = "gemini-4-live",
+    val geminiTtsModel: String = "gemini-3.8-flash-tts",
+    val geminiVoiceName: String = "Aoede",
     val voxcpmVoiceId: String = "reet_warm",
     val voxcpmControlInstruction: String = "",
     val voxcpmCfgValue: Float = 2.0f,
@@ -494,6 +506,7 @@ data class AppSettings(
         agentId = AgentId.JARVIS,
         mode = AgentMode.SYSTEM_CONTROL,
         responseStyle = ResponseStyle.CONCISE,
+        geminiVoiceName = "Charon",
         voxcpmVoiceId = "jarvis_tactical",
         voiceSpeed = 1.04f,
         voicePitch = 0.97f,

@@ -50,6 +50,7 @@ import com.reet.reetu2.core.AgentId
 import com.reet.reetu2.core.AgentMode
 import com.reet.reetu2.core.AgentProfileConfig
 import com.reet.reetu2.core.HudDashboardMode
+import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.phone.ForegroundTurnState
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
@@ -71,6 +72,10 @@ import com.reet.reetu2.voice.VoiceSessionBus
 import com.reet.reetu2.voice.VoiceSessionState
 import com.reet.reetu2.util.Notifier
 import com.reet.reetu2.util.ShareUtils
+import com.reet.reetu2.voice.GeminiLivePhase
+import com.reet.reetu2.voice.GeminiLiveSession
+import com.reet.reetu2.voice.GeminiLiveState
+import com.reet.reetu2.voice.GeminiVoiceCatalog
 import com.reet.reetu2.voice.TtsPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +143,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
+    private val _geminiLiveState = MutableStateFlow(GeminiLiveState())
+    val geminiLiveState: StateFlow<GeminiLiveState> = _geminiLiveState.asStateFlow()
+
     private val requestGuard = RequestSessionGuard()
     private var streamingJob: Job? = null
     private var speechJob: Job? = null
@@ -182,10 +190,142 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun warmUpVoiceEngine() {
         val eff = AgentConfigPolicy.effectiveSettings(settings)
-        if (eff.voiceEnabled && eff.voxcpmServerUrl.isNotBlank()) {
+        if (eff.voiceEnabled && eff.voiceEngine == VoiceEngineMode.VOXCPM2 && eff.voxcpmServerUrl.isNotBlank()) {
             viewModelScope.launch(Dispatchers.IO) {
                 val token = app.providerRepository.voxcpmToken()
                 tts().warmUp(eff, token)
+            }
+        }
+    }
+
+    private var geminiLiveSession: GeminiLiveSession? = null
+
+    private fun liveSession(): GeminiLiveSession = geminiLiveSession ?: GeminiLiveSession(
+        context = app,
+        onExecuteTool = { call -> executeLiveToolCall(call) },
+        onTurnCompleted = { agentId, userText, assistantText, modelId ->
+            persistLiveVoiceTurn(agentId, userText, assistantText, modelId)
+        },
+        onError = { message ->
+            _state.update { it.copy(banner = message) }
+            publishCaptionStatus(message)
+        },
+    ).also { session ->
+        geminiLiveSession = session
+        viewModelScope.launch {
+            session.state.collect { live ->
+                _geminiLiveState.value = live
+            }
+        }
+    }
+
+    suspend fun hasGeminiKeyForLive(): Boolean =
+        withContext(Dispatchers.IO) { app.providerRepository.geminiKey().isNotBlank() }
+
+    fun toggleGeminiLive() {
+        if (geminiLiveSession?.isActive() == true) {
+            stopGeminiLive()
+        } else {
+            startGeminiLive()
+        }
+    }
+
+    fun startGeminiLive() {
+        stop()
+        stopSpeaking()
+        viewModelScope.launch {
+            val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            val geminiKey = withContext(Dispatchers.IO) { app.providerRepository.geminiKey() }
+            if (geminiKey.isBlank()) {
+                val msg = "Gemini API key missing for Live mode. Add it in Settings -> AI providers."
+                _state.update { it.copy(banner = msg) }
+                publishCaptionStatus(msg)
+                return@launch
+            }
+            val agent = AgentConfigPolicy.activeAgent(current)
+            val profile = AgentConfigPolicy.profileFor(current, agent)
+            val perms = withContext(Dispatchers.IO) { PermissionHub.snapshot(app) }
+            val allowedTools = AgentConfigPolicy.filterAllowedTools(profile, toToolPermissions(perms))
+            VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
+            liveSession().start(
+                apiKey = geminiKey,
+                agentId = agent,
+                settings = current,
+                tools = allowedTools,
+            )
+        }
+    }
+
+    fun stopGeminiLive() {
+        geminiLiveSession?.stop()
+    }
+
+    private suspend fun executeLiveToolCall(call: PhoneActionCall): String {
+        val currentSettings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+        val (allowed, blockedReason) = actionToolGate(currentSettings, call.tool)
+        if (!allowed) {
+            AgentActivityLog.record(
+                phase = AgentPhase.BLOCKED,
+                title = "${ToolCatalog.titleFor(call.tool)} blocked",
+                detail = blockedReason,
+                ok = false,
+            )
+            return blockedReason
+        }
+        AgentActivityLog.record(
+            phase = AgentPhase.EXECUTING,
+            title = "Live tool · ${ToolCatalog.titleFor(call.tool)}",
+            detail = AgentLoopRunner.formatArgsSummary(call.args),
+        )
+        val token = AgentActionCoordinator.currentToken()
+        val result = withContext(Dispatchers.Main.immediate) {
+            AgentActionCoordinator.runExclusiveUi(token) {
+                PhoneControlManager.execute(app, call, currentSettings)
+            }
+        }
+        AgentActivityLog.record(
+            phase = AgentPhase.VERIFYING,
+            title = "Live tool · ${ToolCatalog.titleFor(call.tool)}",
+            detail = result.message,
+            ok = result.ok,
+        )
+        return result.message
+    }
+
+    private fun persistLiveVoiceTurn(
+        agentId: AgentId,
+        userText: String,
+        assistantText: String,
+        modelId: String,
+    ) {
+        val cleanUser = userText.trim()
+        val cleanAssistant = assistantText.trim()
+        if (cleanUser.isEmpty() && cleanAssistant.isEmpty()) return
+        viewModelScope.launch {
+            val current = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            if (AgentConfigPolicy.activeAgent(current) != agentId) return@launch
+            val titleSeed = cleanUser.ifBlank { cleanAssistant }
+            val convId = ensureActiveConversation(titleSeed, current)
+            val appended = mutableListOf<Message>()
+            withContext(Dispatchers.IO) {
+                if (cleanUser.isNotBlank()) {
+                    val uMsg = Message(conversationId = convId, role = Role.USER, content = cleanUser)
+                    val uid = app.chatRepository.addMessage(uMsg)
+                    appended += uMsg.copy(id = uid)
+                }
+                if (cleanAssistant.isNotBlank()) {
+                    val aMsg = Message(
+                        conversationId = convId,
+                        role = Role.ASSISTANT,
+                        content = cleanAssistant,
+                        modelLabel = "$modelId (${GeminiVoiceCatalog.enforceVoiceForAgent(agentId, current.geminiVoiceName).name})",
+                    )
+                    val aid = app.chatRepository.addMessage(aMsg)
+                    appended += aMsg.copy(id = aid)
+                }
+            }
+            if (appended.isNotEmpty() && _state.value.activeConversationId == convId) {
+                _state.update { it.copy(messages = it.messages + appended, lastProviderLabel = modelId) }
             }
         }
     }
@@ -448,6 +588,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun switchAgent(target: AgentId) {
         if (_state.value.activeAgent == target) return
+        val wasLive = geminiLiveSession?.isActive() == true
         stop()
         stopSpeaking()
         viewModelScope.launch {
@@ -465,6 +606,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 agentMode = profile.mode,
             )
             restoreAgentConversation(target, latest)
+            if (wasLive && latest.voiceEngine == VoiceEngineMode.GEMINI_LIVE && latest.geminiLiveDuplexEnabled) {
+                startGeminiLive()
+            }
         }
     }
 
@@ -2127,6 +2271,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stop() {
+        stopGeminiLive()
         clearVoiceQueue()
         stopSpeaking()
         outcomeResetJob?.cancel()
@@ -2294,11 +2439,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
         if (text.isBlank() || !ttsPlaybackAllowed || hasQueuedVoiceCommands()) return
-        val token = withContext(Dispatchers.IO) { app.providerRepository.voxcpmToken() }
+        val (token, geminiKey) = withContext(Dispatchers.IO) {
+            app.providerRepository.voxcpmToken() to app.providerRepository.geminiKey()
+        }
         tts().enqueueNext(
             text = text,
             settings = current,
             voxcpmToken = token,
+            geminiApiKey = geminiKey,
         )
     }
 
@@ -2320,11 +2468,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 clearPendingIfCurrent()
                 return
             }
-            val token = withContext(Dispatchers.IO) { app.providerRepository.voxcpmToken() }
+            val (token, geminiKey) = withContext(Dispatchers.IO) {
+                app.providerRepository.voxcpmToken() to app.providerRepository.geminiKey()
+            }
             val started = tts().speak(
                 text = text,
                 settings = current,
                 voxcpmToken = token,
+                geminiApiKey = geminiKey,
             )
             if (!started) clearPendingIfCurrent()
         } catch (t: Throwable) {
@@ -2334,6 +2485,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopSpeaking() {
+        geminiLiveSession?.stop()
         speechGate.cancel()
         speechJob?.cancel()
         speechJob = null
@@ -2379,6 +2531,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         reportsForegroundTurnBus = false
         speechGate.cancel()
         speechJob?.cancel()
+        geminiLiveSession?.shutdown()
         ttsPlayer?.shutdown()
         requestGuard.cancelActive()
         streamingJob?.cancel()

@@ -27,6 +27,8 @@ import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.core.ThemeMode
 import com.reet.reetu2.core.TranscriptionProviderType
+import com.reet.reetu2.core.VoiceEngineMode
+import com.reet.reetu2.voice.GeminiVoiceCatalog
 import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -75,6 +77,7 @@ class SettingsRepository(context: Context) {
             next.customInstructions != prev.customInstructions ||
                 next.responseStyle != prev.responseStyle ||
                 next.language != prev.language ||
+                next.geminiVoiceName != prev.geminiVoiceName ||
                 next.voxcpmVoiceId != prev.voxcpmVoiceId ||
                 next.voxcpmControlInstruction != prev.voxcpmControlInstruction ||
                 next.voxcpmCfgValue != prev.voxcpmCfgValue ||
@@ -98,6 +101,7 @@ class SettingsRepository(context: Context) {
                 customInstructions = next.customInstructions,
                 responseStyle = next.responseStyle,
                 language = next.language,
+                geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(agent, next.geminiVoiceName).name,
                 voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(agent, next.voxcpmVoiceId).id,
                 voxcpmControlInstruction = next.voxcpmControlInstruction,
                 voxcpmCfgValue = next.voxcpmCfgValue.coerceIn(1.0f, 5.0f),
@@ -271,6 +275,18 @@ class SettingsRepository(context: Context) {
         transcriptionProvider = this[Keys.TRANSCRIPTION_PROVIDER].toEnum(TranscriptionProviderType.NONE),
         transcriptionEndpoint = this[Keys.TRANSCRIPTION_ENDPOINT].orEmpty(),
         transcriptionModel = this[Keys.TRANSCRIPTION_MODEL] ?: "whisper-1",
+        voiceEngine = this[Keys.VOICE_ENGINE].toEnum(VoiceEngineMode.GEMINI_LIVE),
+        geminiLiveDuplexEnabled = this[Keys.GEMINI_LIVE_DUPLEX] ?: true,
+        geminiLiveModel = GeminiVoiceCatalog.liveModelSpec(this[Keys.GEMINI_LIVE_MODEL]).id,
+        geminiTtsModel = GeminiVoiceCatalog.ttsModelSpec(this[Keys.GEMINI_TTS_MODEL]).id,
+        geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(
+            if (this[Keys.ACTIVE_AGENT] == AgentId.JARVIS.name || (this[Keys.JARVIS_MODE_ENABLED] == true && this[Keys.ACTIVE_AGENT] == null)) {
+                AgentId.JARVIS
+            } else {
+                AgentId.REET
+            },
+            this[Keys.GEMINI_VOICE_NAME],
+        ).name,
         voxcpmVoiceId = VoxCpmVoiceCatalog.enforceVoiceForAgent(
             if (this[Keys.ACTIVE_AGENT] == AgentId.JARVIS.name || (this[Keys.JARVIS_MODE_ENABLED] == true && this[Keys.ACTIVE_AGENT] == null)) {
                 AgentId.JARVIS
@@ -291,23 +307,27 @@ class SettingsRepository(context: Context) {
         activeModelKey = run {
             val hosted = HostedFreeLlmApi.current()
             if (hosted != null) {
-                SettingsMigrationPolicy.activeModelKeyWithHostedDefault(
-                    stored = this[Keys.ACTIVE_MODEL],
-                    migrated = this[Keys.HOSTED_FREELLMAPI_DEFAULT_MIGRATED],
-                    legacyDefaultKeys = LEGACY_ACTIVE_MODEL_DEFAULT_KEYS,
-                    hostedDefaultKey = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY,
-                    keylessDefaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
+                ModelCatalog.migrateModelKeyIfRetired(
+                    SettingsMigrationPolicy.activeModelKeyWithHostedDefault(
+                        stored = this[Keys.ACTIVE_MODEL],
+                        migrated = this[Keys.HOSTED_FREELLMAPI_DEFAULT_MIGRATED],
+                        legacyDefaultKeys = LEGACY_ACTIVE_MODEL_DEFAULT_KEYS,
+                        hostedDefaultKey = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_KEY,
+                        keylessDefaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
+                    ),
                 )
             } else {
-                SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
-                    stored = this[Keys.ACTIVE_MODEL],
-                    migrated = this[Keys.FREE_DEFAULT_MIGRATED],
-                    legacyDefaultKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
-                    defaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
+                ModelCatalog.migrateModelKeyIfRetired(
+                    SettingsMigrationPolicy.activeModelKeyWithFreeDefault(
+                        stored = this[Keys.ACTIVE_MODEL],
+                        migrated = this[Keys.FREE_DEFAULT_MIGRATED],
+                        legacyDefaultKey = ModelCatalog.DEFAULT_GROQ_MODEL_KEY,
+                        defaultKey = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
+                    ),
                 )
             }
         },
-        fallbackModelKey = this[Keys.FALLBACK_MODEL].orEmpty(),
+        fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(this[Keys.FALLBACK_MODEL].orEmpty()),
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
         phoneControlEnabled = this[Keys.PHONE_CONTROL] ?: true,
         autoExecuteActions = this[Keys.AUTO_EXECUTE] ?: true,
@@ -435,6 +455,11 @@ class SettingsRepository(context: Context) {
         this[Keys.TRANSCRIPTION_PROVIDER] = settings.transcriptionProvider.name
         this[Keys.TRANSCRIPTION_ENDPOINT] = settings.transcriptionEndpoint
         this[Keys.TRANSCRIPTION_MODEL] = settings.transcriptionModel
+        this[Keys.VOICE_ENGINE] = settings.voiceEngine.name
+        this[Keys.GEMINI_LIVE_DUPLEX] = settings.geminiLiveDuplexEnabled
+        this[Keys.GEMINI_LIVE_MODEL] = settings.geminiLiveModel
+        this[Keys.GEMINI_TTS_MODEL] = settings.geminiTtsModel
+        this[Keys.GEMINI_VOICE_NAME] = settings.geminiVoiceName
         this[Keys.VOXCPM_VOICE_ID] = settings.voxcpmVoiceId
         this[Keys.VOXCPM_CONTROL_INSTRUCTION] = settings.voxcpmControlInstruction
         this[Keys.VOXCPM_CFG_VALUE] = settings.voxcpmCfgValue.coerceIn(1.0f, 5.0f)
@@ -559,6 +584,11 @@ class SettingsRepository(context: Context) {
         val TRANSCRIPTION_PROVIDER = stringPreferencesKey("transcription_provider")
         val TRANSCRIPTION_ENDPOINT = stringPreferencesKey("transcription_endpoint")
         val TRANSCRIPTION_MODEL = stringPreferencesKey("transcription_model")
+        val VOICE_ENGINE = stringPreferencesKey("voice_engine")
+        val GEMINI_LIVE_DUPLEX = booleanPreferencesKey("gemini_live_duplex_enabled")
+        val GEMINI_LIVE_MODEL = stringPreferencesKey("gemini_live_model")
+        val GEMINI_TTS_MODEL = stringPreferencesKey("gemini_tts_model")
+        val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
         val VOXCPM_VOICE_ID = stringPreferencesKey("voxcpm_voice_id")
         val VOXCPM_CONTROL_INSTRUCTION = stringPreferencesKey("voxcpm_control_instruction")
         val VOXCPM_CFG_VALUE = floatPreferencesKey("voxcpm_cfg_value")

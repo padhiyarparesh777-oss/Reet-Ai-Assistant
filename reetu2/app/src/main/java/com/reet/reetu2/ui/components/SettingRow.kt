@@ -1,7 +1,11 @@
 package com.reet.reetu2.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -16,21 +20,30 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.view.HapticFeedbackConstants
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
 import com.reet.reetu2.ui.theme.ReetuRadius
@@ -191,5 +204,99 @@ fun SettingToggleRow(
                 uncheckedBorderColor = ReetuColors.hairline,
             ),
         )
+    }
+}
+
+/**
+ * Collapsible settings group that stays closed on normal taps and opens only on a
+ * deliberate long-press, keeping secondary or power-user controls out of everyday view.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LongPressAdvancedCard(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val type = LocalReetuTypography.current
+    val view = LocalView.current
+    var expanded by rememberSaveable(title) { mutableStateOf(false) }
+    var holdHint by remember { mutableStateOf(false) }
+
+    SettingsGroup(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sizeIn(minHeight = 56.dp)
+                .clip(RoundedCornerShape(ReetuRadius.md))
+                .combinedClickable(
+                    onClick = {
+                        if (expanded) {
+                            expanded = false
+                            holdHint = false
+                        } else {
+                            holdHint = true
+                        }
+                    },
+                    onLongClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        expanded = !expanded
+                        holdHint = false
+                    },
+                )
+                .padding(horizontal = ReetuSpacing.md, vertical = ReetuSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (expanded) ReetuColors.accent else ReetuColors.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = type.body,
+                    color = ReetuColors.textPrimary,
+                )
+                Text(
+                    text = when {
+                        expanded -> "Unlocked · Tap header or hold to hide"
+                        holdHint -> "Press & hold for 0.5s to unlock"
+                        else -> subtitle
+                    },
+                    style = type.bodySmall,
+                    color = if (holdHint) ReetuColors.accent else ReetuColors.textSecondary,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(ReetuRadius.pill),
+                color = if (expanded) ReetuColors.accentSoft else ReetuColors.surface2,
+                border = BorderStroke(
+                    1.dp,
+                    if (expanded) ReetuColors.accent.copy(alpha = 0.6f) else ReetuColors.hairline,
+                ),
+            ) {
+                Text(
+                    text = if (expanded) "OPEN" else "HOLD",
+                    style = type.meta,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (expanded) ReetuColors.accent else ReetuColors.textMuted,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                content()
+            }
+        }
     }
 }

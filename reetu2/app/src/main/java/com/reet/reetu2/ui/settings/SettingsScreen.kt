@@ -1,11 +1,9 @@
 package com.reet.reetu2.ui.settings
 
 import android.Manifest
-import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import androidx.core.app.ActivityCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,7 +28,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,7 +40,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
@@ -57,7 +53,6 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -67,7 +62,6 @@ import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -87,9 +81,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -108,25 +100,26 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reet.reetu2.BuildConfig
+import com.reet.reetu2.agent.AgentConfigPolicy
 import com.reet.reetu2.ai.HostedFreeLlmApi
 import com.reet.reetu2.ai.ModelCatalog
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.CompanionVisualMode
 import com.reet.reetu2.core.DashboardOrientation
-import com.reet.reetu2.core.GirlfriendPersonality
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.ImageProviderType
 import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.ReetAnimSpeed
 import com.reet.reetu2.core.ReetIdleAnim
-import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.SearchProviderType
+import com.reet.reetu2.core.VoiceEngineMode
 import com.reet.reetu2.notifications.NotificationFeedBus
 import com.reet.reetu2.phone.PermissionHub
 import com.reet.reetu2.phone.PermissionSnapshot
 import com.reet.reetu2.phone.ReetFloatingPetService
 import com.reet.reetu2.ui.components.ConfirmSheet
 import com.reet.reetu2.ui.components.InlineBanner
+import com.reet.reetu2.ui.components.LongPressAdvancedCard
 import com.reet.reetu2.ui.components.QuickChip
 import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.SettingRow
@@ -135,15 +128,7 @@ import com.reet.reetu2.ui.components.SettingsGroup
 import com.reet.reetu2.ui.components.StatusPill
 import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.components.TopBar
-import com.reet.reetu2.ui.hud.JarvisCompactCore
-import com.reet.reetu2.ui.hud.OrbState
-import com.reet.reetu2.ui.hud.ReetPose
-import com.reet.reetu2.ui.hud.ReetStickerCharacter
-import com.reet.reetu2.ui.hud.ReetThoughtBubbleEngine
-import com.reet.reetu2.ui.hud.ReetuOrb
 import com.reet.reetu2.ui.hud.coreSummary
-import com.reet.reetu2.ui.hud.rememberReetIdleTick
-import com.reet.reetu2.ui.permissions.PermissionPrefs
 import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
@@ -153,8 +138,8 @@ import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.vm.ProviderUiState
 import com.reet.reetu2.vm.SettingsUiState
 import com.reet.reetu2.vm.SettingsViewModel
-import kotlinx.coroutines.delay
-import java.util.Calendar
+import com.reet.reetu2.voice.GeminiVoiceCatalog
+import com.reet.reetu2.voice.VoxCpmVoiceCatalog
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -233,27 +218,6 @@ fun SettingsScreen(
         }
     }
 
-    val micPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        perms = PermissionHub.snapshot(context)
-        if (granted) {
-            PermissionPrefs.clearMicDenial(context)
-        } else {
-            val activity = context as? Activity
-            val canAskAgain = activity != null &&
-                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
-            PermissionPrefs.markMicDenied(context, canAskAgain)
-            viewModel.notify(
-                if (!canAskAgain) {
-                    "Microphone permanently denied — tap Microphone again to open App Info."
-                } else {
-                    "Microphone permission denied — allow it to talk to Reet."
-                },
-            )
-        }
-    }
-
     if (confirmClear) {
         ConfirmSheet(
             title = "Clear all local data?",
@@ -300,28 +264,12 @@ fun SettingsScreen(
         when (current) {
             SettingsPage.ROOT -> SettingsRoot(
                 state = state,
-                viewModel = viewModel,
                 perms = perms,
                 onBack = onBack,
                 onPage = { navigateTo(it) },
                 onOpenPermissions = onOpenPermissions,
                 onOpenMemory = onOpenMemory,
                 onOpenAbout = onOpenAbout,
-                onRequestMicPermission = {
-                    if (!perms.micGranted && !PermissionPrefs.isMicPermanentlyDenied(context)) {
-                        PermissionPrefs.markMicAsked(context)
-                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
-                    } else {
-                        PermissionHub.openAppDetailsSettings(context)
-                    }
-                },
-                onRequestNotificationPermission = {
-                    if (!perms.notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        PermissionHub.openAppDetailsSettings(context)
-                    }
-                },
                 onToggleFloatingOrb = { enabled ->
                     if (enabled && !Settings.canDrawOverlays(context)) {
                         viewModel.notify("Allow 'Display over other apps' first for the Floating companion.")
@@ -371,6 +319,7 @@ fun SettingsScreen(
                         viewModel.notify("Proactive check-ins need Floating overlay permission.")
                     }
                 },
+                onUpdate = viewModel::updateSettings,
                 onRequestResetAll = { confirmResetAll = true },
                 onDismissMessage = viewModel::dismissMessage,
             )
@@ -399,8 +348,7 @@ fun SettingsScreen(
             SettingsPage.PERSONA_AGENT -> PersonaAgentScreen(
                 state = state,
                 onUpdate = viewModel::updateSettings,
-                onOpenMemory = onOpenMemory,
-                onOpenPermissions = onOpenPermissions,
+                onOpenVoice = { navigateTo(SettingsPage.VOICE) },
                 onBack = { navigateTo(SettingsPage.ROOT) },
             )
 
@@ -445,23 +393,20 @@ fun SettingsScreen(
 @Composable
 private fun SettingsRoot(
     state: SettingsUiState,
-    viewModel: SettingsViewModel,
     perms: PermissionSnapshot,
     onBack: () -> Unit,
     onPage: (SettingsPage) -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenAbout: () -> Unit,
-    onRequestMicPermission: () -> Unit,
-    onRequestNotificationPermission: () -> Unit,
     onToggleFloatingOrb: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onToggleBackgroundListening: (Boolean) -> Unit,
     onToggleProactiveCheckins: (Boolean) -> Unit,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onRequestResetAll: () -> Unit,
     onDismissMessage: () -> Unit,
 ) {
-    val context = LocalContext.current
     val type = LocalReetuTypography.current
     val settings = state.settings
     val permsSummary = perms.coreSummary()
@@ -469,39 +414,13 @@ private fun SettingsRoot(
     val activeModel = remember(usableModels, settings.activeModelKey) {
         ModelCatalog.resolveActive(usableModels, settings.activeModelKey)
     }
-
-    // Local text field drafts synced with AppSettings so IME cursor stays smooth while persisting live.
-    var petNameDraft by remember { mutableStateOf(settings.petNameForUser) }
-    LaunchedEffect(settings.petNameForUser) {
-        if (petNameDraft != settings.petNameForUser) petNameDraft = settings.petNameForUser
+    val activeAgent = remember(settings) { AgentConfigPolicy.activeAgent(settings) }
+    val activeProfile = remember(settings, activeAgent) {
+        AgentConfigPolicy.profileFor(settings, activeAgent)
     }
-
-    // Live Reet Preview state (cycles idle poses & lets tapping preview test poses immediately).
-    var previewOverridePose by remember { mutableStateOf<ReetPose?>(null) }
-    var previewOverrideSeq by remember { mutableIntStateOf(0) }
-    LaunchedEffect(previewOverrideSeq) {
-        if (previewOverrideSeq > 0) {
-            delay(2_200L)
-            previewOverridePose = null
-        }
+    val enforcedGeminiVoice = remember(activeAgent, activeProfile.geminiVoiceName) {
+        GeminiVoiceCatalog.enforceVoiceForAgent(activeAgent, activeProfile.geminiVoiceName)
     }
-    val idleTick = rememberReetIdleTick(settings = settings, active = true)
-    val previewHour = remember(idleTick.bubbleStep) {
-        Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    }
-    val previewPose = previewOverridePose ?: ReetThoughtBubbleEngine.poseFor(
-        orbState = OrbState.IDLE,
-        tapReactPose = null,
-        idleStep = idleTick.poseStep,
-        settings = settings,
-    )
-    val previewBubbleText = ReetThoughtBubbleEngine.resolveBubbleText(
-        pose = previewPose,
-        orbState = OrbState.IDLE,
-        hourOfDay = previewHour,
-        cycleStep = idleTick.bubbleStep,
-        settings = settings,
-    )
 
     Box(
         modifier = Modifier
@@ -515,112 +434,6 @@ private fun SettingsRoot(
                 .widthIn(max = ReetuSpacing.maxContentWidth),
         ) {
             TopBar(title = "Settings", onBack = onBack)
-
-            // Sticky Live Reet Preview Card — updates instantaneously as sliders/toggles change.
-            Surface(
-                shape = RoundedCornerShape(ReetuRadius.lg),
-                color = ReetuColors.surface1,
-                border = BorderStroke(1.dp, ReetuColors.hairline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = ReetuSpacing.screenMarginList, vertical = 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 128.dp)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    val scaledPreviewDp = (48f + ((settings.characterSizeDp.coerceIn(50f, 250f) - 50f) / 200f) * 64f).dp
-                    Box(
-                        modifier = Modifier
-                            .widthIn(min = 118.dp, max = 166.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD) {
-                            JarvisCompactCore(
-                                state = OrbState.IDLE,
-                                animations = settings.animations,
-                                modifier = Modifier.size(92.dp),
-                            )
-                        } else if (settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER) {
-                            val previewSettings = settings.copy(
-                                thoughtBubbleSize = (settings.thoughtBubbleSize * 0.80f).coerceIn(0.68f, 1.15f),
-                            )
-                            ReetStickerCharacter(
-                                pose = previewPose,
-                                orbState = OrbState.IDLE,
-                                settings = previewSettings,
-                                bubbleText = previewBubbleText,
-                                showBubble = settings.thoughtBubbleEnabled,
-                                characterSize = scaledPreviewDp,
-                                onTap = {
-                                    val cycle = listOf(
-                                        ReetPose.HAPPY_JUMP,
-                                        ReetPose.WINK_WAVE,
-                                        ReetPose.LOVE_EYES,
-                                        ReetPose.SHY,
-                                    )
-                                    previewOverridePose = cycle[previewOverrideSeq % cycle.size]
-                                    previewOverrideSeq += 1
-                                },
-                            )
-                        } else {
-                            ReetuOrb(
-                                state = OrbState.IDLE,
-                                orbSize = scaledPreviewDp,
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "Live Reet Preview",
-                                style = type.label.copy(fontWeight = FontWeight.SemiBold),
-                                color = ReetuColors.textPrimary,
-                            )
-                            StatusPill(
-                                text = when {
-                                    settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD -> "REET AI OS"
-                                    settings.cutePinkThemeEnabled -> "Pink Cute"
-                                    else -> "Obsidian"
-                                },
-                                tone = StatusTone.ACCENT,
-                            )
-                        }
-                        Text(
-                            text = "${settings.characterSizeDp.roundToInt()} dp · ${(settings.characterOpacity * 100).roundToInt()}% · ${settings.animationSpeed.label}",
-                            style = type.meta,
-                            color = ReetuColors.textSecondary,
-                        )
-                        Text(
-                            text = when {
-                                settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD ->
-                                    "JARVIS RF Particle Core · ${settings.dashboardOrientation.label}"
-                                settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER ->
-                                    "Pose: ${previewPose.name.lowercase(Locale.ROOT).replace('_', ' ')} · ${settings.girlfriendPersonality.label}"
-                                else -> "Obsidian Gold 3D Particle Core"
-                            },
-                            style = type.meta,
-                            color = ReetuColors.accent,
-                        )
-                        Text(
-                            text = "Tap Reet to preview pose",
-                            style = type.meta,
-                            color = ReetuColors.textMuted,
-                        )
-                    }
-                }
-            }
 
             Column(
                 modifier = Modifier
@@ -639,8 +452,8 @@ private fun SettingsRoot(
                     )
                 }
 
-                // 0) Account & profile (Google sign-in or honest local profile)
-                SectionHeader("Account & profile")
+                // 1) Account & AI Agents
+                SectionHeader("Account & Agents")
                 SettingsGroup {
                     SettingRow(
                         title = when {
@@ -659,431 +472,98 @@ private fun SettingsRoot(
                         showChevron = true,
                         onClick = { onPage(SettingsPage.ACCOUNT) },
                     )
-                }
-
-                // REET AI Futuristic Dashboard & Telemetry Preferences
-                SectionHeader("REET AI Dashboard & HUD")
-                SettingsGroup {
-                    Column(
-                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Home HUD Mode", style = type.body, color = ReetuColors.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HudDashboardMode.entries.forEach { mode ->
-                                QuickChip(
-                                    label = mode.label,
-                                    selected = settings.hudDashboardMode == mode,
-                                    onClick = {
-                                        viewModel.updateSettings { it.copy(hudDashboardMode = mode) }
-                                    },
-                                )
-                            }
-                        }
-                        Text("Dashboard Orientation", style = type.bodySmall, color = ReetuColors.textSecondary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            DashboardOrientation.entries.forEach { orient ->
-                                QuickChip(
-                                    label = orient.label,
-                                    selected = settings.dashboardOrientation == orient,
-                                    onClick = {
-                                        viewModel.updateSettings { it.copy(dashboardOrientation = orient) }
-                                    },
-                                )
-                            }
-                        }
-                    }
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Live Notification Feed",
-                        subtitle = "Show real-time WhatsApp, Gmail, Instagram & Telegram alerts on the dashboard",
-                        checked = settings.notificationFeedEnabled,
-                        onCheckedChange = { enabled ->
-                            NotificationFeedBus.setFeedEnabled(enabled)
-                            viewModel.updateSettings { it.copy(notificationFeedEnabled = enabled) }
-                        },
-                        icon = Icons.Outlined.Notifications,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Show Notification Previews",
-                        subtitle = "Hide message snippets and email subjects on dashboard when off",
-                        checked = settings.notificationPreviewVisible,
-                        onCheckedChange = { visible ->
-                            viewModel.updateSettings { it.copy(notificationPreviewVisible = visible) }
-                        },
-                        icon = Icons.Outlined.Security,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Eco Telemetry Mode",
-                        subtitle = "Lower system telemetry refresh rate (3.5s) to conserve battery",
-                        checked = settings.ecoTelemetryMode,
-                        onCheckedChange = { eco ->
-                            viewModel.updateSettings { it.copy(ecoTelemetryMode = eco) }
-                        },
-                        icon = Icons.Outlined.Tune,
-                    )
-                }
-
-                // Jarvis Mode (voice toggle: "Jarvis mode on" / "Jarvis mode off")
-                SectionHeader("Jarvis Mode")
-                SettingsGroup {
-                    SettingToggleRow(
-                        title = "Jarvis Mode",
-                        subtitle = "Sci-fi tunnel intro, sky-blue + black room, enlarged yellow orb and auto-switching Jarvis agent. Bolo: \"Jarvis mode on\".",
-                        checked = settings.jarvisModeEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.setJarvisModeEnabled(enabled)
-                        },
-                        icon = Icons.Outlined.AutoAwesome,
-                    )
-                }
-
-                // 1) Appearance & Character
-                SectionHeader("Appearance & Character")
-                SettingsGroup {
-                    SettingToggleRow(
-                        title = "Cute Pink Theme",
-                        subtitle = "Soft blossom pink UI vs Obsidian Gold dark AMOLED mode",
-                        checked = settings.cutePinkThemeEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(cutePinkThemeEnabled = enabled) }
-                        },
-                        icon = Icons.Outlined.Palette,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    Column(
-                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Visual Mode", style = type.body, color = ReetuColors.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            QuickChip(
-                                label = "Kitten Reet",
-                                selected = settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER,
-                                onClick = {
-                                    viewModel.updateSettings {
-                                        it.copy(companionVisualMode = CompanionVisualMode.KITTEN_STICKER)
-                                    }
-                                },
-                            )
-                            QuickChip(
-                                label = "Obsidian Gold 3D Orb",
-                                selected = settings.companionVisualMode == CompanionVisualMode.OBSIDIAN_ORB,
-                                onClick = {
-                                    viewModel.updateSettings {
-                                        it.copy(companionVisualMode = CompanionVisualMode.OBSIDIAN_ORB)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingsSliderBlock(
-                        label = "Character Size",
-                        valueText = "${settings.characterSizeDp.roundToInt()} dp",
-                        value = settings.characterSizeDp,
-                        valueRange = 50f..250f,
-                        onValueChange = { v ->
-                            val rounded = v.roundToInt().toFloat().coerceIn(50f, 250f)
-                            viewModel.updateSettings { it.copy(characterSizeDp = rounded) }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingsSliderBlock(
-                        label = "Character Opacity",
-                        valueText = "${(settings.characterOpacity * 100).roundToInt()}%",
-                        value = settings.characterOpacity,
-                        valueRange = 0.30f..1.0f,
-                        onValueChange = { v ->
-                            val snapped = ((v * 100f).roundToInt() / 100f).coerceIn(0.30f, 1.0f)
-                            viewModel.updateSettings { it.copy(characterOpacity = snapped) }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Thought Bubble",
-                        subtitle = "White cloud thoughts above Reet's head",
-                        checked = settings.thoughtBubbleEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(thoughtBubbleEnabled = enabled) }
-                        },
-                        icon = Icons.Outlined.AutoAwesome,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingsSliderBlock(
-                        label = "Bubble Size",
-                        valueText = "${String.format(Locale.US, "%.2f", settings.thoughtBubbleSize)}×",
-                        value = settings.thoughtBubbleSize,
-                        valueRange = 0.75f..1.5f,
-                        enabled = settings.thoughtBubbleEnabled,
-                        onValueChange = { v ->
-                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.75f, 1.5f)
-                            viewModel.updateSettings { it.copy(thoughtBubbleSize = snapped) }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingsSliderBlock(
-                        label = "Bubble Text Change Time",
-                        valueText = "${settings.bubbleCycleSeconds} sec",
-                        value = settings.bubbleCycleSeconds.toFloat(),
-                        valueRange = 3f..30f,
-                        enabled = settings.thoughtBubbleEnabled,
-                        onValueChange = { v ->
-                            val secs = v.roundToInt().coerceIn(3, 30)
-                            viewModel.updateSettings { it.copy(bubbleCycleSeconds = secs) }
-                        },
-                    )
-                }
-
-                // 2) Animation & Overlay Behavior
-                SectionHeader("Animation & Overlay Behavior")
-                SettingsGroup {
-                    Column(
-                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Animation Speed", style = type.body, color = ReetuColors.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ReetAnimSpeed.entries.forEach { speed ->
-                                QuickChip(
-                                    label = speed.label,
-                                    selected = settings.animationSpeed == speed,
-                                    onClick = {
-                                        viewModel.updateSettings { it.copy(animationSpeed = speed) }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Idle Animation",
-                        subtitle = "Cycle cute poses automatically when Reet is idle",
-                        checked = settings.idleAnimationEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(idleAnimationEnabled = enabled) }
-                        },
-                        icon = Icons.Outlined.AutoAwesome,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    Column(
-                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Allowed Idle Poses (${settings.enabledIdleAnimations.size}/${ReetIdleAnim.entries.size})",
-                            style = type.bodySmall,
-                            color = ReetuColors.textSecondary,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ReetIdleAnim.entries.forEach { anim ->
-                                val isSelected = settings.enabledIdleAnimations.contains(anim.name)
-                                QuickChip(
-                                    label = anim.label,
-                                    selected = isSelected,
-                                    onClick = {
-                                        val nextSet = if (isSelected) {
-                                            settings.enabledIdleAnimations - anim.name
-                                        } else {
-                                            settings.enabledIdleAnimations + anim.name
-                                        }
-                                        viewModel.updateSettings { it.copy(enabledIdleAnimations = nextSet) }
-                                        if (!isSelected) {
-                                            previewOverridePose = idleEnumToPose(anim)
-                                            previewOverrideSeq += 1
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Floating Overlay (Start / Stop Reet)",
-                        subtitle = "Show Reet floating over all apps · tap to talk, long-press for menu",
-                        checked = settings.floatingPetEnabled,
-                        onCheckedChange = onToggleFloatingOrb,
-                        icon = Icons.Outlined.Layers,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Auto Hide on Edge",
-                        subtitle = "Tuck Reet gently along the screen edge when resting",
-                        checked = settings.autoHideOnEdge,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(autoHideOnEdge = enabled) }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingsSliderBlock(
-                        label = "Edge Hide %",
-                        valueText = "${settings.edgeHidePercent}%",
-                        value = settings.edgeHidePercent.toFloat(),
-                        valueRange = 15f..65f,
-                        enabled = settings.autoHideOnEdge,
-                        onValueChange = { v ->
-                            val pct = v.roundToInt().coerceIn(15, 65)
-                            viewModel.updateSettings { it.copy(edgeHidePercent = pct) }
-                        },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Snap to Edge",
-                        subtitle = "Magnetically snap floating Reet to nearest screen edge after drag",
-                        checked = settings.snapToEdge,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(snapToEdge = enabled) }
-                        },
-                    )
-                }
-
-                // 3) Voice & companion (voice controls live once in VoiceSettingsScreen)
-                SectionHeader("Voice & companion")
-                SettingsGroup {
-                    val voiceAgent = com.reet.reetu2.agent.AgentConfigPolicy.activeAgent(settings)
-                    val voiceSpec = com.reet.reetu2.voice.VoxCpmVoiceCatalog.enforceVoiceForAgent(voiceAgent, settings.voxcpmVoiceId)
                     SettingRow(
-                        title = "Voice replies & wake word",
-                        subtitle = "VoxCPM2 · ${voiceSpec.displayName} · ${if (settings.voxcpmServerUrl.isNotBlank()) "Server set" else "Setup needed"} · Wake word ${if (settings.wakeWordEnabled) "on" else "off"}",
+                        title = "REET & JARVIS Agents",
+                        subtitle = "${activeAgent.displayName} active · ${activeProfile.mode.label} · ${enforcedGeminiVoice.name} voice",
+                        value = activeAgent.displayName,
+                        icon = Icons.Outlined.Psychology,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.PERSONA_AGENT) },
+                    )
+                }
+
+                // 2) Voice & Gemini Live
+                SectionHeader("Voice & Gemini Live")
+                SettingsGroup {
+                    val liveSpec = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
+                    val voxSpec = VoxCpmVoiceCatalog.enforceVoiceForAgent(activeAgent, activeProfile.voxcpmVoiceId)
+                    SettingRow(
+                        title = "Voice, Gemini Live & Speech",
+                        subtitle = if (settings.voiceEngine == VoiceEngineMode.GEMINI_LIVE) {
+                            "${liveSpec.displayName} · ${enforcedGeminiVoice.name} (${enforcedGeminiVoice.gender.name.lowercase()}) · ${
+                                if (settings.geminiLiveDuplexEnabled) "2-way Live" else "3.8 TTS"
+                            }"
+                        } else {
+                            "VoxCPM2 Server · ${voxSpec.displayName}"
+                        },
                         value = if (settings.voiceEnabled) "On" else "Off",
                         icon = Icons.Outlined.RecordVoiceOver,
                         showChevron = true,
                         onClick = { onPage(SettingsPage.VOICE) },
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    val activeAgent = com.reet.reetu2.agent.AgentConfigPolicy.activeAgent(settings)
-                    val activeProfile = com.reet.reetu2.agent.AgentConfigPolicy.profileFor(settings, activeAgent)
-                    SettingRow(
-                        title = "Dual AI agents, modes & permissions",
-                        subtitle = "${activeAgent.displayName} (${activeProfile.mode.label}) · REET & JARVIS independent configs",
-                        icon = Icons.Outlined.Psychology,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.PERSONA_AGENT) },
+                    SettingToggleRow(
+                        title = "Floating Companion Orb",
+                        subtitle = "Display Reet floating over all apps",
+                        checked = settings.floatingPetEnabled,
+                        onCheckedChange = onToggleFloatingOrb,
+                        icon = Icons.Outlined.Layers,
                     )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    Column(
-                        modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("Girlfriend Mood", style = type.body, color = ReetuColors.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            GirlfriendPersonality.entries.forEach { mood ->
-                                QuickChip(
-                                    label = mood.label,
-                                    selected = settings.girlfriendPersonality == mood,
-                                    onClick = {
-                                        viewModel.updateSettings { it.copy(girlfriendPersonality = mood) }
-                                    },
-                                )
-                            }
-                        }
-                        OutlinedTextField(
-                            value = petNameDraft,
-                            onValueChange = { v ->
-                                petNameDraft = v
-                                viewModel.updateSettings { it.copy(petNameForUser = v) }
-                            },
-                            label = { Text("What Reet calls me") },
-                            placeholder = { Text("Babyyy") },
-                            singleLine = true,
-                            textStyle = type.bodySmall.copy(color = ReetuColors.textPrimary),
-                            shape = RoundedCornerShape(ReetuRadius.sm),
-                            colors = reetuTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
                 }
 
-                // 4) AI providers & models (single place for every provider key and test)
-                SectionHeader("AI providers")
+                // 3) AI Models & Memory
+                SectionHeader("AI Models & Memory")
                 SettingsGroup {
                     SettingRow(
                         title = "AI providers & models",
                         subtitle = providerSummary(state.providers, settings),
                         value = activeModel?.label,
-                        icon = Icons.Outlined.Psychology,
+                        icon = Icons.Outlined.AutoAwesome,
                         showChevron = true,
                         onClick = { onPage(SettingsPage.PROVIDERS) },
                     )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Saved memories",
+                        subtitle = "Facts and preferences remembered on this device",
+                        value = "${state.memories.size} facts",
+                        icon = Icons.Outlined.Psychology,
+                        showChevron = true,
+                        onClick = onOpenMemory,
+                    )
                 }
 
-                // 5) System, Behavior & Automation
-                SectionHeader("System & Behavior")
+                // 4) Dashboard & Appearance
+                SectionHeader("Dashboard & Appearance")
                 SettingsGroup {
+                    SettingRow(
+                        title = "Dashboard, HUD & Appearance",
+                        subtitle = "${settings.hudDashboardMode.label} · ${if (settings.cutePinkThemeEnabled) "Pink" else "Obsidian"} · Text ${(settings.fontScale * 100).toInt()}%",
+                        icon = Icons.Outlined.Palette,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.DISPLAY) },
+                    )
+                }
+
+                // 5) Permissions, System & Data
+                SectionHeader("Permissions, System & Data")
+                SettingsGroup {
+                    SettingRow(
+                        title = "Permissions & System Access",
+                        subtitle = "${permsSummary.readyCount}/${permsSummary.totalCount} core ready · Listener ${if (perms.notificationListenerGranted) "ON" else "OFF"}",
+                        value = if (permsSummary.allReady) "Ready" else "Review",
+                        icon = Icons.Outlined.Security,
+                        showChevron = true,
+                        onClick = onOpenPermissions,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
                         title = "Start on Boot",
                         subtitle = "Restore Reet companion automatically after phone restart",
                         checked = settings.startOnBoot,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(startOnBoot = enabled) }
-                        },
+                        onCheckedChange = { enabled -> onUpdate { it.copy(startOnBoot = enabled) } },
                         icon = Icons.Outlined.PowerSettingsNew,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Show on Lock Screen",
-                        subtitle = "Keep Reet app window accessible over lock screen (note: Android restricts floating overlays on lock screen)",
-                        checked = settings.showOnLockScreen,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(showOnLockScreen = enabled) }
-                        },
-                        icon = Icons.Outlined.Lock,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Vibrate on Tap",
-                        subtitle = "Gentle haptic feedback when tapping Reet",
-                        checked = settings.vibrateOnTap,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(vibrateOnTap = enabled) }
-                        },
-                        icon = Icons.Outlined.Vibration,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Sound Effects",
-                        subtitle = "Soft tap chime when interacting with Reet",
-                        checked = settings.soundEffectsEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateSettings { it.copy(soundEffectsEnabled = enabled) }
-                        },
-                        icon = Icons.Outlined.VolumeUp,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Background voice listening",
-                        subtitle = "Keep listening while floating over other apps",
-                        checked = settings.backgroundListeningEnabled,
-                        onCheckedChange = onToggleBackgroundListening,
-                        icon = Icons.Outlined.RecordVoiceOver,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Proactive check-ins",
-                        subtitle = "Sweet check-ins (8 AM–10 PM) remembered in local memory",
-                        checked = settings.proactiveCheckinsEnabled,
-                        onCheckedChange = onToggleProactiveCheckins,
-                        icon = Icons.Outlined.AutoAwesome,
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingToggleRow(
@@ -1093,91 +573,13 @@ private fun SettingsRoot(
                         onCheckedChange = onToggleNotifications,
                         icon = Icons.Outlined.Notifications,
                     )
-                }
-
-                // 6) Permissions (Green/Red live status)
-                SectionHeader("Permissions")
-                SettingsGroup {
-                    SettingRow(
-                        title = "Overlay",
-                        subtitle = "Display Reet floating over other apps",
-                        icon = Icons.Outlined.Layers,
-                        trailing = { PermissionStatusChip(granted = perms.overlayGranted) },
-                        onClick = { runCatching { PermissionHub.openOverlaySettings(context) } },
-                    )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Accessibility",
-                        subtitle = "Tap, scroll, type, and automate phone controls",
-                        icon = Icons.Outlined.TouchApp,
-                        trailing = { PermissionStatusChip(granted = perms.accessibilityOn) },
-                        onClick = { runCatching { PermissionHub.openAccessibilitySettings(context) } },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Microphone",
-                        subtitle = "Listen for voice commands & wake word",
-                        icon = Icons.Outlined.Mic,
-                        trailing = { PermissionStatusChip(granted = perms.micGranted) },
-                        onClick = onRequestMicPermission,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Notification",
-                        subtitle = "Show floating service status & reminder alerts",
-                        icon = Icons.Outlined.Notifications,
-                        trailing = { PermissionStatusChip(granted = perms.notificationsGranted) },
-                        onClick = onRequestNotificationPermission,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Notification Access (Listener)",
-                        subtitle = "Read live Gmail, WhatsApp, Instagram & Telegram alerts + media controls",
-                        icon = Icons.Outlined.Notifications,
-                        trailing = { PermissionStatusChip(granted = perms.notificationListenerGranted) },
-                        onClick = { runCatching { PermissionHub.openNotificationListenerSettings(context) } },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Full Permissions Center",
-                        subtitle = "Battery, DND, screen vision & optional runtime access",
-                        value = "${permsSummary.readyCount}/${permsSummary.totalCount} ready",
-                        icon = Icons.Outlined.Security,
-                        showChevron = true,
-                        onClick = onOpenPermissions,
-                    )
-                }
-
-                // Subpages for advanced controls
-                SectionHeader("Advanced & Data")
-                SettingsGroup {
-                    SettingRow(
-                        title = "Web search & proxy",
-                        subtitle = if (settings.proxyEnabled && settings.proxyUrl.isNotBlank()) {
-                            "Proxy active"
-                        } else {
-                            "Search: ${settings.searchProvider.label}"
-                        },
-                        icon = Icons.Outlined.Language,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.WEB_IMAGE) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Memory",
-                        subtitle = "Local preferences and facts remembered on this device",
-                        value = "${state.memories.size} facts",
-                        icon = Icons.Outlined.Psychology,
-                        showChevron = true,
-                        onClick = onOpenMemory,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Display & motion",
-                        subtitle = "Text size ${(settings.fontScale * 100).toInt()}% · ${if (settings.animations) "Motion on" else "Reduce motion"}",
-                        icon = Icons.Outlined.Tune,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.DISPLAY) },
+                    SettingToggleRow(
+                        title = "Background voice listening",
+                        subtitle = "Listen while floating companion is active over apps",
+                        checked = settings.backgroundListeningEnabled,
+                        onCheckedChange = onToggleBackgroundListening,
+                        icon = Icons.Outlined.RecordVoiceOver,
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
@@ -1197,14 +599,6 @@ private fun SettingsRoot(
                     )
                     HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     SettingRow(
-                        title = "Labs & tools",
-                        subtitle = "Assistants, Library, Projects, Image generation, Help",
-                        icon = Icons.Outlined.Explore,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.LABS) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
                         title = "About Reetu2.0",
                         subtitle = "Version ${BuildConfig.VERSION_NAME}",
                         icon = Icons.Outlined.Info,
@@ -1213,15 +607,71 @@ private fun SettingsRoot(
                     )
                 }
 
-                // 7) Reset All Settings
-                SectionHeader("Reset")
-                SettingsGroup {
+                // 6) Non-essential & Power-User settings kept tucked behind Long-Press
+                SectionHeader("Hidden Advanced")
+                LongPressAdvancedCard(
+                    title = "Advanced system, Labs & Reset",
+                    subtitle = "Lock screen, haptics, check-ins, web proxy, Labs & Reset All · Long-press",
+                    icon = Icons.Outlined.Tune,
+                ) {
+                    SettingToggleRow(
+                        title = "Show on Lock Screen",
+                        subtitle = "Keep Reet app window accessible over lock screen",
+                        checked = settings.showOnLockScreen,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(showOnLockScreen = enabled) } },
+                        icon = Icons.Outlined.Lock,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Vibrate on Tap",
+                        subtitle = "Gentle haptic feedback when tapping Reet",
+                        checked = settings.vibrateOnTap,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(vibrateOnTap = enabled) } },
+                        icon = Icons.Outlined.Vibration,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Sound Effects",
+                        subtitle = "Soft tap chime when interacting with Reet",
+                        checked = settings.soundEffectsEnabled,
+                        onCheckedChange = { enabled -> onUpdate { it.copy(soundEffectsEnabled = enabled) } },
+                        icon = Icons.Outlined.VolumeUp,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingToggleRow(
+                        title = "Proactive check-ins",
+                        subtitle = "Sweet check-ins (8 AM–10 PM) remembered locally",
+                        checked = settings.proactiveCheckinsEnabled,
+                        onCheckedChange = onToggleProactiveCheckins,
+                        icon = Icons.Outlined.AutoAwesome,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Web search & proxy",
+                        subtitle = if (settings.proxyEnabled && settings.proxyUrl.isNotBlank()) {
+                            "Proxy active"
+                        } else {
+                            "Search: ${settings.searchProvider.label}"
+                        },
+                        icon = Icons.Outlined.Language,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.WEB_IMAGE) },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+                    SettingRow(
+                        title = "Labs & tools",
+                        subtitle = "Assistants, Library, Projects, Image generation, Help",
+                        icon = Icons.Outlined.Explore,
+                        showChevron = true,
+                        onClick = { onPage(SettingsPage.LABS) },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
                     Column(
                         modifier = Modifier.padding(ReetuSpacing.md),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Restore theme, character size, animations, voice, wake word, and behavior settings back to defaults. Saved API keys and chats are kept.",
+                            text = "Restore theme, animations, voice, wake word, and behavior settings back to defaults. Saved API keys and chats are kept.",
                             style = type.bodySmall,
                             color = ReetuColors.textSecondary,
                         )
@@ -1281,32 +731,6 @@ private fun SettingsSliderBlock(
             ),
         )
     }
-}
-
-@Composable
-private fun PermissionStatusChip(granted: Boolean) {
-    val green = if (ReetuColors.isPinkTheme) ReetuColors.success else Color(0xFF34D399)
-    val tint = if (granted) green else ReetuColors.danger
-    StatusPill(
-        text = if (granted) "Granted" else "Missing",
-        tone = if (granted) StatusTone.SUCCESS else StatusTone.DANGER,
-        showDot = true,
-        container = tint.copy(alpha = 0.13f),
-        content = tint,
-    )
-}
-
-private fun idleEnumToPose(idle: ReetIdleAnim): ReetPose = when (idle) {
-    ReetIdleAnim.BREATHING -> ReetPose.IDLE_BREATHING
-    ReetIdleAnim.BLINK -> ReetPose.IDLE_BLINK
-    ReetIdleAnim.TAIL_WAG -> ReetPose.IDLE_TAIL_WAG
-    ReetIdleAnim.SWAY -> ReetPose.IDLE_SWAY
-    ReetIdleAnim.LOOK_AROUND -> ReetPose.IDLE_LOOK_AROUND
-    ReetIdleAnim.WINK, ReetIdleAnim.PAW_WAVE -> ReetPose.WINK_WAVE
-    ReetIdleAnim.HAPPY_JUMP -> ReetPose.HAPPY_JUMP
-    ReetIdleAnim.SHY -> ReetPose.SHY
-    ReetIdleAnim.SLEEP -> ReetPose.SLEEPING
-    ReetIdleAnim.LOVE -> ReetPose.LOVE_EYES
 }
 
 private fun providerSummary(providers: List<ProviderUiState>, settings: AppSettings): String {
@@ -1525,6 +949,7 @@ private fun WebSearchProxyPage(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DisplaySettingsPage(
     state: SettingsUiState,
@@ -1533,9 +958,85 @@ private fun DisplaySettingsPage(
 ) {
     val type = LocalReetuTypography.current
     val settings = state.settings
-    SettingsPageScaffold(title = "Display & motion", onBack = onBack) {
-        SectionHeader("Typography")
+    SettingsPageScaffold(title = "Dashboard & Appearance", onBack = onBack) {
+        SectionHeader("Dashboard & HUD")
         SettingsGroup {
+            Column(
+                modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Home HUD Mode", style = type.body, color = ReetuColors.textPrimary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HudDashboardMode.entries.forEach { mode ->
+                        QuickChip(
+                            label = mode.label,
+                            selected = settings.hudDashboardMode == mode,
+                            onClick = { onUpdate { it.copy(hudDashboardMode = mode) } },
+                        )
+                    }
+                }
+                Text("Dashboard Orientation", style = type.bodySmall, color = ReetuColors.textSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DashboardOrientation.entries.forEach { orient ->
+                        QuickChip(
+                            label = orient.label,
+                            selected = settings.dashboardOrientation == orient,
+                            onClick = { onUpdate { it.copy(dashboardOrientation = orient) } },
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingToggleRow(
+                title = "Live Notification Feed",
+                subtitle = "Show real-time WhatsApp, Gmail, Instagram & Telegram alerts on the dashboard",
+                checked = settings.notificationFeedEnabled,
+                onCheckedChange = { enabled ->
+                    NotificationFeedBus.setFeedEnabled(enabled)
+                    onUpdate { it.copy(notificationFeedEnabled = enabled) }
+                },
+                icon = Icons.Outlined.Notifications,
+            )
+        }
+
+        SectionHeader("Theme & Typography")
+        SettingsGroup {
+            SettingToggleRow(
+                title = "Cute Pink Theme",
+                subtitle = "Soft blossom pink UI vs Obsidian AMOLED mode",
+                checked = settings.cutePinkThemeEnabled,
+                onCheckedChange = { enabled -> onUpdate { it.copy(cutePinkThemeEnabled = enabled) } },
+                icon = Icons.Outlined.Palette,
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            Column(
+                modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Companion Visual", style = type.body, color = ReetuColors.textPrimary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QuickChip(
+                        label = "Kitten Reet",
+                        selected = settings.companionVisualMode == CompanionVisualMode.KITTEN_STICKER,
+                        onClick = { onUpdate { it.copy(companionVisualMode = CompanionVisualMode.KITTEN_STICKER) } },
+                    )
+                    QuickChip(
+                        label = "3D Neural Core",
+                        selected = settings.companionVisualMode == CompanionVisualMode.OBSIDIAN_ORB,
+                        onClick = { onUpdate { it.copy(companionVisualMode = CompanionVisualMode.OBSIDIAN_ORB) } },
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             Column(modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1556,17 +1057,170 @@ private fun DisplaySettingsPage(
                     ),
                 )
             }
-        }
-
-        SectionHeader("Motion")
-        SettingsGroup {
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingToggleRow(
                 title = "Animations",
-                subtitle = "Orb pulse, state transitions, and step cards (also respects Android animator scale)",
+                subtitle = "3D particle orbit, state transitions, and smooth motion",
                 checked = settings.animations,
                 onCheckedChange = { enabled -> onUpdate { it.copy(animations = enabled) } },
             )
         }
+
+        SectionHeader("Advanced visual tweaks")
+        LongPressAdvancedCard(
+            title = "Overlay size, idle poses & telemetry",
+            subtitle = "Notification previews, eco telemetry, size/opacity, 11 idle poses & edge hide · Long-press",
+            icon = Icons.Outlined.Tune,
+        ) {
+            SettingToggleRow(
+                title = "Show Notification Previews",
+                subtitle = "Display message snippets and email subjects on dashboard",
+                checked = settings.notificationPreviewVisible,
+                onCheckedChange = { visible -> onUpdate { it.copy(notificationPreviewVisible = visible) } },
+                icon = Icons.Outlined.Security,
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingToggleRow(
+                title = "Eco Telemetry Mode",
+                subtitle = "Lower system telemetry refresh rate (3.5s) to conserve battery",
+                checked = settings.ecoTelemetryMode,
+                onCheckedChange = { eco -> onUpdate { it.copy(ecoTelemetryMode = eco) } },
+                icon = Icons.Outlined.Tune,
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingsSliderBlock(
+                label = "Character Size",
+                valueText = "${settings.characterSizeDp.roundToInt()} dp",
+                value = settings.characterSizeDp,
+                valueRange = 50f..250f,
+                onValueChange = { v ->
+                    val rounded = v.roundToInt().toFloat().coerceIn(50f, 250f)
+                    onUpdate { it.copy(characterSizeDp = rounded) }
+                },
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingsSliderBlock(
+                label = "Character Opacity",
+                valueText = "${(settings.characterOpacity * 100).roundToInt()}%",
+                value = settings.characterOpacity,
+                valueRange = 0.30f..1.0f,
+                onValueChange = { v ->
+                    val snapped = ((v * 100f).roundToInt() / 100f).coerceIn(0.30f, 1.0f)
+                    onUpdate { it.copy(characterOpacity = snapped) }
+                },
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingToggleRow(
+                title = "Thought Bubble",
+                subtitle = "Cloud thoughts above Reet",
+                checked = settings.thoughtBubbleEnabled,
+                onCheckedChange = { enabled -> onUpdate { it.copy(thoughtBubbleEnabled = enabled) } },
+                icon = Icons.Outlined.AutoAwesome,
+            )
+            SettingsSliderBlock(
+                label = "Bubble Size",
+                valueText = "${String.format(Locale.US, "%.2f", settings.thoughtBubbleSize)}×",
+                value = settings.thoughtBubbleSize,
+                valueRange = 0.75f..1.5f,
+                enabled = settings.thoughtBubbleEnabled,
+                onValueChange = { v ->
+                    val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.75f, 1.5f)
+                    onUpdate { it.copy(thoughtBubbleSize = snapped) }
+                },
+            )
+            SettingsSliderBlock(
+                label = "Bubble Text Change Time",
+                valueText = "${settings.bubbleCycleSeconds} sec",
+                value = settings.bubbleCycleSeconds.toFloat(),
+                valueRange = 3f..30f,
+                enabled = settings.thoughtBubbleEnabled,
+                onValueChange = { v ->
+                    val secs = v.roundToInt().coerceIn(3, 30)
+                    onUpdate { it.copy(bubbleCycleSeconds = secs) }
+                },
+            )
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            Column(
+                modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Animation Speed", style = type.body, color = ReetuColors.textPrimary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ReetAnimSpeed.entries.forEach { speed ->
+                        QuickChip(
+                            label = speed.label,
+                            selected = settings.animationSpeed == speed,
+                            onClick = { onUpdate { it.copy(animationSpeed = speed) } },
+                        )
+                    }
+                }
+            }
+            SettingToggleRow(
+                title = "Idle Animation",
+                subtitle = "Cycle cute poses automatically when idle",
+                checked = settings.idleAnimationEnabled,
+                onCheckedChange = { enabled -> onUpdate { it.copy(idleAnimationEnabled = enabled) } },
+                icon = Icons.Outlined.AutoAwesome,
+            )
+            Column(
+                modifier = Modifier.padding(horizontal = ReetuSpacing.md, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Allowed Idle Poses (${settings.enabledIdleAnimations.size}/${ReetIdleAnim.entries.size})",
+                    style = type.bodySmall,
+                    color = ReetuColors.textSecondary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ReetIdleAnim.entries.forEach { anim ->
+                        val isSelected = settings.enabledIdleAnimations.contains(anim.name)
+                        QuickChip(
+                            label = anim.label,
+                            selected = isSelected,
+                            onClick = {
+                                val nextSet = if (isSelected) {
+                                    settings.enabledIdleAnimations - anim.name
+                                } else {
+                                    settings.enabledIdleAnimations + anim.name
+                                }
+                                onUpdate { it.copy(enabledIdleAnimations = nextSet) }
+                            },
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
+            SettingToggleRow(
+                title = "Auto Hide on Edge",
+                subtitle = "Tuck floating companion gently along the screen edge",
+                checked = settings.autoHideOnEdge,
+                onCheckedChange = { enabled -> onUpdate { it.copy(autoHideOnEdge = enabled) } },
+            )
+            SettingsSliderBlock(
+                label = "Edge Hide %",
+                valueText = "${settings.edgeHidePercent}%",
+                value = settings.edgeHidePercent.toFloat(),
+                valueRange = 15f..65f,
+                enabled = settings.autoHideOnEdge,
+                onValueChange = { v ->
+                    val pct = v.roundToInt().coerceIn(15, 65)
+                    onUpdate { it.copy(edgeHidePercent = pct) }
+                },
+            )
+            SettingToggleRow(
+                title = "Snap to Edge",
+                subtitle = "Magnetically snap floating companion after drag",
+                checked = settings.snapToEdge,
+                onCheckedChange = { enabled -> onUpdate { it.copy(snapToEdge = enabled) } },
+            )
+        }
+        Spacer(Modifier.height(ReetuSpacing.lg))
     }
 }
 
@@ -1698,8 +1352,8 @@ private fun SecurityPage(
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(
-                title = "Free Pro Female Voice",
-                subtitle = "Default free professional Hindi + English female voice (Swara/Neerja/Aria/Jenny/Hollie) sends reply text to a third-party Hugging Face Space. Optional ElevenLabs or Fish Audio engines are online-only; no offline Android TTS fallback.",
+                title = "Gemini Live & Neural Voice",
+                subtitle = "Default speech uses Google Gemini Live and Gemini 3.8 Flash TTS with dedicated female voices for REET AI and male voices for JARVIS AI. Optional self-hosted VoxCPM2 servers can be configured under Long-Press Advanced voice settings.",
             )
             HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
             SettingRow(

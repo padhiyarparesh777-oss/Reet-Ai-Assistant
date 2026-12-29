@@ -18,6 +18,7 @@ import com.reet.reetu2.cloud.FirebaseConfigParser
 import com.reet.reetu2.cloud.GoogleProfile
 import com.reet.reetu2.cloud.ProfileIdentity
 import com.reet.reetu2.core.AgentId
+import com.reet.reetu2.core.AgentProfileConfig
 import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.HudDashboardMode
 import com.reet.reetu2.core.MemoryItem
@@ -30,6 +31,9 @@ import com.reet.reetu2.core.UsageSummary
 import com.reet.reetu2.data.ReminderScheduler
 import com.reet.reetu2.phone.PhoneControlManager
 import com.reet.reetu2.util.ShareUtils
+import com.reet.reetu2.voice.GeminiLiveSession
+import com.reet.reetu2.voice.GeminiVoiceCatalog
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,8 +41,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 data class ProviderUiState(
     val config: ProviderConfig,
@@ -58,7 +69,8 @@ data class ProviderUiState(
         if (settings.proxyEnabled && settings.proxyUrl.isNotBlank()) return true
         return if (config.type.requiresKey) {
             val hasPresetGroq = config.type == ProviderType.GROQ && BuildConfig.PRESET_GROQ_KEY.isNotBlank()
-            config.baseUrl.isNotBlank() && (hasKey || hasPresetGroq)
+            val hasPresetGemini = config.type == ProviderType.GEMINI && BuildConfig.PRESET_GEMINI_KEY.isNotBlank()
+            config.baseUrl.isNotBlank() && (hasKey || hasPresetGroq || hasPresetGemini)
         } else {
             config.baseUrl.isNotBlank()
         }
@@ -77,6 +89,9 @@ data class SettingsUiState(
     val voxcpmTesting: Boolean = false,
     val voxcpmTestResult: String? = null,
     val voxcpmTestOk: Boolean = false,
+    val geminiLiveTesting: Boolean = false,
+    val geminiLiveTestResult: String? = null,
+    val geminiLiveTestOk: Boolean = false,
     /** Bumped whenever a Keystore secret may have changed so masked previews reload off the main thread. */
     val secretsVersion: Int = 0,
 ) {
@@ -138,6 +153,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun updateAgentProfile(target: AgentId, transform: (AgentProfileConfig) -> AgentProfileConfig) {
+        viewModelScope.launch {
+            app.settingsRepository.updateAgentProfile(target, transform)
+        }
+    }
+
     /** Switches between JARVIS AI and REET AI atomically like the HUD/voice toggle. */
     fun setJarvisModeEnabled(enabled: Boolean) {
         val target = if (enabled) AgentId.JARVIS else AgentId.REET
@@ -187,9 +208,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     type = ProviderType.GEMINI,
                     label = "Google Gemini",
                     baseUrl = "https://generativelanguage.googleapis.com/v1beta",
-                    model = "gemini-2.5-flash",
+                    model = ModelCatalog.DEFAULT_GEMINI_MODEL_ID,
                 )
-            val enabledConfig = baseConfig.copy(enabled = true)
+            val resolvedModel = if (ModelCatalog.isRetiredGeminiModel(baseConfig.model) || baseConfig.model.isBlank()) {
+                ModelCatalog.DEFAULT_GEMINI_MODEL_ID
+            } else {
+                baseConfig.model
+            }
+            val enabledConfig = baseConfig.copy(enabled = true, model = resolvedModel)
             val hasKey = withContext(Dispatchers.IO) {
                 app.providerRepository.save(enabledConfig)
                 if (cleanKey.isNotBlank()) {
@@ -203,7 +229,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 val geminiModelKey = ModelCatalog.modelsFor(enabledConfig)
                     .firstOrNull { it.id == enabledConfig.model }?.key
                     ?: ModelCatalog.modelsFor(enabledConfig).firstOrNull()?.key
-                    ?: "${enabledConfig.id}::gemini-2.5-flash"
+                    ?: "${enabledConfig.id}::${ModelCatalog.DEFAULT_GEMINI_MODEL_ID}"
                 currentSettings.copy(activeModelKey = geminiModelKey).also {
                     app.settingsRepository.save(it)
                 }
@@ -350,10 +376,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 app.providerRepository.all()
                 app.providerRepository.apiKey(config).isNotBlank()
             }
-            val presetNote = if (config.type == ProviderType.GROQ && hasKey) {
-                " Built-in preset Groq key may still be used."
-            } else {
-                ""
+            val presetNote = when {
+                config.type == ProviderType.GROQ && hasKey -> " Built-in preset Groq key may still be used."
+                config.type == ProviderType.GEMINI && hasKey -> " Built-in preset Gemini key may still be used."
+                else -> ""
             }
             _state.update { current ->
                 current.copy(
@@ -457,6 +483,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     suspend fun groqKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.groqKey()) }
     suspend fun proxyTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.proxyToken()) }
     suspend fun voxcpmTokenMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.voxcpmToken()) }
+    suspend fun geminiKeyMasked(): String = withContext(Dispatchers.IO) { mask(app.providerRepository.geminiKey()) }
 
     fun savePresetKeys(groqKey: String) {
         val cleanGroq = groqKey.trim()
@@ -533,15 +560,110 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun testVoice(tts: com.reet.reetu2.voice.TtsPlayer, sampleText: String) {
+    fun testVoice(tts: com.reet.reetu2.voice.TtsPlayer, sampleText: String, agentOverride: AgentId? = null) {
         viewModelScope.launch {
-            val effective = AgentConfigPolicy.effectiveSettings(_state.value.settings)
-            val token = withContext(Dispatchers.IO) { app.providerRepository.voxcpmToken() }
+            val base = if (agentOverride != null) {
+                _state.value.settings.copy(
+                    activeAgent = agentOverride,
+                    jarvisModeEnabled = agentOverride == AgentId.JARVIS,
+                )
+            } else {
+                _state.value.settings
+            }
+            val effective = AgentConfigPolicy.effectiveSettings(base)
+            val (token, geminiKey) = withContext(Dispatchers.IO) {
+                app.providerRepository.voxcpmToken() to app.providerRepository.geminiKey()
+            }
             tts.speak(
                 text = sampleText,
                 settings = effective,
                 voxcpmToken = token,
+                geminiApiKey = geminiKey,
             )
+        }
+    }
+
+    /** Verifies live BidiGenerateContent WebSocket connectivity & model setup handshake. */
+    fun testGeminiLiveConnection(agentOverride: AgentId? = null) {
+        viewModelScope.launch {
+            _state.update { it.copy(geminiLiveTesting = true, geminiLiveTestResult = null) }
+            val currentSettings = _state.value.settings
+            val targetAgent = agentOverride ?: AgentConfigPolicy.activeAgent(currentSettings)
+            val effective = AgentConfigPolicy.effectiveSettings(
+                currentSettings.copy(activeAgent = targetAgent, jarvisModeEnabled = targetAgent == AgentId.JARVIS),
+            )
+            val apiKey = withContext(Dispatchers.IO) { app.providerRepository.geminiKey() }
+            if (apiKey.isBlank()) {
+                _state.update {
+                    it.copy(
+                        geminiLiveTesting = false,
+                        geminiLiveTestOk = false,
+                        geminiLiveTestResult = "Gemini API key missing. Add it in Settings -> AI providers.",
+                    )
+                }
+                return@launch
+            }
+            val modelSpec = GeminiVoiceCatalog.liveModelSpec(effective.geminiLiveModel)
+            val voice = GeminiVoiceCatalog.enforceVoiceForAgent(targetAgent, effective.geminiVoiceName)
+            val setupPayload = GeminiLiveSession.buildSetupJson(
+                modelId = modelSpec.id,
+                voiceName = voice.name,
+                systemInstruction = "Health check.",
+            )
+            val startedMs = android.os.SystemClock.elapsedRealtime()
+            val result = withContext(Dispatchers.IO) {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .build()
+                val deferred = CompletableDeferred<Pair<Boolean, String>>()
+                val req = Request.Builder().url(GeminiLiveSession.buildWebSocketUrl(apiKey)).build()
+                val ws = client.newWebSocket(
+                    req,
+                    object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send(setupPayload)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val parsed = runCatching { GeminiLiveSession.parseServerEvent(text) }.getOrNull()
+                            if (parsed?.setupComplete == true) {
+                                val elapsed = android.os.SystemClock.elapsedRealtime() - startedMs
+                                deferred.complete(true to "Live WS OK (${elapsed} ms) · ${modelSpec.id} · ${voice.name}")
+                                webSocket.close(1000, "Health check done")
+                            }
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                            onMessage(webSocket, bytes.utf8())
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            if (!deferred.isCompleted) {
+                                deferred.complete(false to "Live WS closed ($code): $reason")
+                            }
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            if (!deferred.isCompleted) {
+                                deferred.complete(false to (t.message ?: "WebSocket handshake failed"))
+                            }
+                        }
+                    },
+                )
+                val awaited = withTimeoutOrNull(10_000L) { deferred.await() }
+                    ?: (false to "Timed out waiting for Gemini Live setupComplete")
+                runCatching { ws.close(1000, "Done") }
+                runCatching { client.dispatcher.executorService.shutdown() }
+                awaited
+            }
+            _state.update {
+                it.copy(
+                    geminiLiveTesting = false,
+                    geminiLiveTestOk = result.first,
+                    geminiLiveTestResult = result.second,
+                )
+            }
         }
     }
     suspend fun providerKeyMasked(config: ProviderConfig): String =
