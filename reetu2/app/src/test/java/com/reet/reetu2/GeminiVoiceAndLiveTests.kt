@@ -59,10 +59,16 @@ class GeminiVoiceAndLiveTests {
                 "gemini-3.1-flash-lite-preview",
                 "gemini-flash-lite-latest",
                 "gemini-3-flash-preview",
+                "gemini-3.5-flash",
+                "gemini-3.6-flash",
                 "gemma-4-26b-a4b-it",
             ),
             ids,
         )
+        assertTrue(ModelCatalog.isRetiredGeminiModel("gemini-2.5-flash"))
+        assertTrue(ModelCatalog.isRetiredGeminiModel("models/gemini-4-argon"))
+        assertFalse(ModelCatalog.isRetiredGeminiModel("gemini-3.5-flash"))
+        assertFalse(ModelCatalog.isRetiredGeminiModel("  "))
         assertFalse(ids.contains("gemini-2.5-flash"))
         assertFalse(ids.contains("gemini-2.5-pro"))
         assertFalse(ids.contains("gemini-2.0-flash"))

@@ -40,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
@@ -552,7 +553,7 @@ private fun SettingsRoot(
                     SettingRow(
                         title = "Permissions & System Access",
                         subtitle = "${permsSummary.readyCount}/${permsSummary.totalCount} core ready · Listener ${if (perms.notificationListenerGranted) "ON" else "OFF"}",
-                        value = if (permsSummary.allReady) "Ready" else "Review",
+                        value = if (permsSummary.readyCount >= permsSummary.totalCount) "Ready" else "Review",
                         icon = Icons.Outlined.Security,
                         showChevron = true,
                         onClick = onOpenPermissions,

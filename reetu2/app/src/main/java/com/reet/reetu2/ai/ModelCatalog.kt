@@ -28,10 +28,17 @@ object ModelCatalog {
         "gemini-4-argon",
     )
 
+    /** True when [modelId] is a retired/unavailable Gemini id (accepts optional `models/` prefix). */
+    fun isRetiredGeminiModel(modelId: String): Boolean =
+        modelId.trim().removePrefix("models/") in RETIRED_GEMINI_MODEL_IDS
+
     fun migrateModelKeyIfRetired(key: String): String {
         val clean = key.trim()
         val parts = splitKey(clean) ?: return clean
-        return if (parts.first == DEFAULT_GEMINI_PROVIDER_ID && parts.second in RETIRED_GEMINI_MODEL_IDS) {
+        return if (
+            parts.first == DEFAULT_GEMINI_PROVIDER_ID &&
+            isRetiredGeminiModel(parts.second)
+        ) {
             DEFAULT_GEMINI_MODEL_KEY
         } else {
             clean
@@ -79,7 +86,9 @@ object ModelCatalog {
         Entry("gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash-Lite Preview", "Preview Flash-Lite with multimodal understanding", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
         Entry("gemini-flash-lite-latest", "Gemini Flash-Lite Latest", "Rolling latest Flash-Lite alias", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
         Entry("gemini-3-flash-preview", "Gemini 3 Flash Preview", "Balanced reasoning + multimodal + tools", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
-        Entry("gemma-4-26b-a4b-it", "Gemma 4 26B A4B", "Open-weights Gemma 4 MoE chat & vision", supportsImages = true, supportsToolCalling = false, supportsAudioInput = false),
+        Entry("gemini-3.5-flash", "Gemini 3.5 Flash", "Verified Flash text + tool calling with multimodal input", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemini-3.6-flash", "Gemini 3.6 Flash", "Verified newer Flash text + tool calling", supportsImages = true, supportsToolCalling = true, supportsAudioInput = true),
+        Entry("gemma-4-26b-a4b-it", "Gemma 4 26B A4B", "Open-weights Gemma 4 MoE chat & vision (no tool calling)", supportsImages = true, supportsToolCalling = false, supportsAudioInput = false),
     )
 
     private val anthropic = listOf(

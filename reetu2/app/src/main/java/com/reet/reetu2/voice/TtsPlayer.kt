@@ -329,7 +329,7 @@ class TtsPlayer(context: Context) {
             // Interrupted cleanly by user / barge-in / agent switch.
         } catch (t: Throwable) {
             if (!released && synthesisToken == expectedToken) {
-                val msg = t.message?.takeIf { it.isNotBlank() } ?: "VoxCPM voice synthesis error"
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: "Voice synthesis error"
                 withContextMain { onError?.invoke(msg) }
             }
         } finally {

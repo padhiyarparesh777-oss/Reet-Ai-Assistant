@@ -265,7 +265,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val (allowed, blockedReason) = actionToolGate(currentSettings, call.tool)
         if (!allowed) {
             AgentActivityLog.record(
-                phase = AgentPhase.BLOCKED,
+                phase = AgentPhase.SAFETY_CHECK,
                 title = "${ToolCatalog.titleFor(call.tool)} blocked",
                 detail = blockedReason,
                 ok = false,
@@ -712,6 +712,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun newChat() {
         stop()
+        stopGeminiLive()
         stopSpeaking()
         val agent = _state.value.activeAgent
         viewModelScope.launch {
@@ -738,6 +739,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startInProject(projectId: Long) {
         stop()
+        stopGeminiLive()
         stopSpeaking()
         viewModelScope.launch {
             app.settingsRepository.setAgentActiveConversation(_state.value.activeAgent, null)
@@ -786,6 +788,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openConversation(id: Long) {
         stop()
+        stopGeminiLive()
         stopSpeaking()
         viewModelScope.launch {
             val conversation = withContext(Dispatchers.IO) { app.chatRepository.conversation(id) }
@@ -896,7 +899,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun setDraft(text: String) = _state.update { it.copy(draft = text) }
 
     fun setVoiceMuted(muted: Boolean) {
-        if (muted) stopSpeaking()
+        if (muted) {
+            stopGeminiLive()
+            stopSpeaking()
+        }
         _state.update { it.copy(voiceMuted = muted) }
     }
 
@@ -2485,7 +2491,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopSpeaking() {
-        geminiLiveSession?.stop()
+        // Only stops TTS playback. Gemini Live owns its own audio session and is stopped explicitly
+        // via stopGeminiLive()/stop() so a TTS interrupt can never tear down an active Live call.
         speechGate.cancel()
         speechJob?.cancel()
         speechJob = null
