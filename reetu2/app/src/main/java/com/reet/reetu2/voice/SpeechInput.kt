@@ -195,9 +195,9 @@ class SpeechInput(private val context: Context) {
                 ).coerceAtLeast(AudioVadEngine.FRAME_SAMPLES * 2 * 4)
                 val bufSize = maxOf(minBuf, AudioVadEngine.FRAME_SAMPLES * 2 * 8)
 
-                record = createBestAudioRecord(sampleRate, bufSize)
-                if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
-                    runCatching { record?.release() }
+                val candidateRecord = createBestAudioRecord(sampleRate, bufSize)
+                if (candidateRecord == null || candidateRecord.state != AudioRecord.STATE_INITIALIZED) {
+                    runCatching { candidateRecord?.release() }
                     mainHandler.post {
                         if (expectedSeq == sessionSeq && sessionActive && !vadStopRequested) {
                             sessionActive = false
@@ -212,28 +212,31 @@ class SpeechInput(private val context: Context) {
                     }
                     return@Thread
                 }
+                val activeRecord: AudioRecord = candidateRecord
+                record = activeRecord
 
                 synchronized(vadLock) {
                     if (vadStopRequested || expectedSeq != sessionSeq || !sessionActive) {
-                        runCatching { record.release() }
+                        runCatching { activeRecord.release() }
+                        record = null
                         return@Thread
                     }
-                    vadRecord = record
+                    vadRecord = activeRecord
                 }
 
                 if (AcousticEchoCanceler.isAvailable()) {
                     aec = runCatching {
-                        AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+                        AcousticEchoCanceler.create(activeRecord.audioSessionId)?.apply { enabled = true }
                     }.getOrNull()
                 }
                 if (NoiseSuppressor.isAvailable()) {
                     ns = runCatching {
-                        NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+                        NoiseSuppressor.create(activeRecord.audioSessionId)?.apply { enabled = true }
                     }.getOrNull()
                 }
 
-                record.startRecording()
-                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                activeRecord.startRecording()
+                if (activeRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     throw IllegalStateException("AudioRecord refused startRecording")
                 }
 
@@ -249,7 +252,7 @@ class SpeechInput(private val context: Context) {
                 var wasSpeaking = false
 
                 while (!vadStopRequested && expectedSeq == sessionSeq && sessionActive) {
-                    val read = record.read(frameBuf, 0, frameBuf.size)
+                    val read = activeRecord.read(frameBuf, 0, frameBuf.size)
                     if (read <= 0) {
                         if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_DEAD_OBJECT) {
                             break
@@ -278,10 +281,10 @@ class SpeechInput(private val context: Context) {
                             resultDelivered = true
                             // Stop hardware capture cleanly before network transcription
                             synchronized(vadLock) {
-                                if (vadRecord === record) vadRecord = null
+                                if (vadRecord === activeRecord) vadRecord = null
                             }
-                            runCatching { record.stop() }
-                            runCatching { record.release() }
+                            runCatching { activeRecord.stop() }
+                            runCatching { activeRecord.release() }
                             runCatching { aec?.release() }
                             runCatching { ns?.release() }
                             record = null
@@ -640,13 +643,16 @@ class SpeechInput(private val context: Context) {
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
         mainHandler.removeCallbacks(unmuteRunnable)
         runCatching {
-            val targetStreams = intArrayOf(
+            val assistantStream = runCatching {
+                AudioManager::class.java.getField("STREAM_ASSISTANT").getInt(null)
+            }.getOrNull()
+            val targetStreams = listOfNotNull(
                 AudioManager.STREAM_MUSIC,
                 AudioManager.STREAM_RING,
                 AudioManager.STREAM_SYSTEM,
                 AudioManager.STREAM_NOTIFICATION,
                 AudioManager.STREAM_ACCESSIBILITY,
-                AudioManager.STREAM_ASSISTANT,
+                assistantStream,
             )
             for (stream in targetStreams) {
                 if (stream !in mutedStreams && !am.isStreamMute(stream)) {

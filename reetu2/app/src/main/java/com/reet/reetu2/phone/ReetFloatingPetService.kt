@@ -228,6 +228,11 @@ class ReetFloatingPetService : Service() {
     private var bubbleTemporaryOverrideText: String? = null
     private var bubbleTemporaryOverrideUntilMs = 0L
 
+    private val resumeListeningRunnable = Runnable {
+        if (!stopping && !ReetForegroundBus.isForeground.value) {
+            maybeEvaluateBackgroundListening(SystemClock.elapsedRealtime(), ignoreCooldown = true)
+        }
+    }
     private val pendingSingleTapRunnable = Runnable {
         if (!stopping) {
             onOrbTapped()
@@ -1168,12 +1173,22 @@ class ReetFloatingPetService : Service() {
                     if (!voiceSessionPausedByUser) {
                         lastWakeActiveElapsedMs = SystemClock.elapsedRealtime()
                     }
+                    val delayMs = if (!state.speaking && wasSpeaking) SPEECH_END_GRACE_MS else 40L
                     listenNotBeforeElapsed = if (!state.speaking && wasSpeaking) {
                         SystemClock.elapsedRealtime() + SPEECH_END_GRACE_MS
                     } else {
                         0L
                     }
-                    // Explicit tap-to-talk only: never auto-resume the microphone after a turn/TTS.
+                    if (backgroundVoiceArmed &&
+                        !voiceSessionPausedByUser &&
+                        lastSettings.backgroundListeningEnabled &&
+                        !ReetForegroundBus.isForeground.value &&
+                        !stopping &&
+                        SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
+                    ) {
+                        mainHandler.removeCallbacks(resumeListeningRunnable)
+                        mainHandler.postDelayed(resumeListeningRunnable, delayMs)
+                    }
                 }
                 publishHeadlessOrbState()
                 refreshCaptionOverlay()
@@ -1686,6 +1701,7 @@ class ReetFloatingPetService : Service() {
     }
 
     private fun stopHeadlessListening() {
+        mainHandler.removeCallbacks(resumeListeningRunnable)
         cancelStartWatchdog()
         headlessStartPending = false
         headlessListening = false
@@ -1718,6 +1734,13 @@ class ReetFloatingPetService : Service() {
         watchdogToken++
         startWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         startWatchdogRunnable = null
+    }
+
+    private fun speechBackoffMs(errors: Int): Long = when (errors.coerceAtLeast(1)) {
+        1 -> 1_200L
+        2 -> 2_500L
+        3 -> 5_000L
+        else -> 9_000L
     }
 
     private fun maybeEvaluateBackgroundListening(
@@ -3051,18 +3074,27 @@ class ReetFloatingPetService : Service() {
         performTapVibration()
 
         if (doubleTapFromPeeking) {
-            // Un-hide Reet from edge peek on double-tap and restore background listening if enabled.
+            // Un-hide Reet from edge peek on double-tap and restore silent standby if armed.
             captionMinimized = false
             bubbleHiddenByDoubleTap = false
             voiceSessionPausedByUser = !lastSettings.backgroundListeningEnabled
-            backgroundVoiceArmed = false
-            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+            backgroundVoiceArmed = !voiceSessionPausedByUser &&
+                lastSettings.backgroundListeningEnabled &&
+                SilentSpeechTranscriber.hasCloudSttCredentials(this)
+            VoiceSessionBus.publish(
+                if (backgroundVoiceArmed) VoiceSessionState.LISTENING else VoiceSessionState.STOPPED,
+                sessionActive = backgroundVoiceArmed,
+            )
             stickerView?.setPoseOverride(ReetPose.HAPPY_JUMP, durationMs = 1_400L)
             refreshCaptionOverlay()
             refreshThoughtBubbleOverlay(forceTextRefresh = true)
+            if (backgroundVoiceArmed) {
+                maybeEvaluateBackgroundListening(SystemClock.elapsedRealtime())
+            }
             scheduleEdgePeekIfEligible()
         } else if (captionVisible || !bubbleHiddenByDoubleTap || !isEdgePeeking) {
             // Double-tap hide: pause background listening so 350ms tick does not immediately pop her out.
+            backgroundVoiceArmed = false
             stopHeadlessListening()
             voiceSessionPausedByUser = true
             VoiceSessionBus.publish(VoiceSessionState.PAUSED, sessionActive = false)
@@ -3077,11 +3109,19 @@ class ReetFloatingPetService : Service() {
             captionMinimized = false
             bubbleHiddenByDoubleTap = false
             voiceSessionPausedByUser = !lastSettings.backgroundListeningEnabled
-            backgroundVoiceArmed = false
-            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+            backgroundVoiceArmed = !voiceSessionPausedByUser &&
+                lastSettings.backgroundListeningEnabled &&
+                SilentSpeechTranscriber.hasCloudSttCredentials(this)
+            VoiceSessionBus.publish(
+                if (backgroundVoiceArmed) VoiceSessionState.LISTENING else VoiceSessionState.STOPPED,
+                sessionActive = backgroundVoiceArmed,
+            )
             stickerView?.setPoseOverride(ReetPose.HAPPY_JUMP, durationMs = 1_400L)
             refreshCaptionOverlay()
             refreshThoughtBubbleOverlay(forceTextRefresh = true)
+            if (backgroundVoiceArmed) {
+                maybeEvaluateBackgroundListening(SystemClock.elapsedRealtime())
+            }
             scheduleEdgePeekIfEligible()
         }
     }
