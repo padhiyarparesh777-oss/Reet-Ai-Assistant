@@ -112,7 +112,7 @@ class GuardianTests {
 
     @Test
     fun sanitizerTruncatesLongTextAndBuildsStableFingerprint() {
-        val long = "x".repeat(1_000)
+        val long = "error line sample ".repeat(60)
         val cut = GuardianSanitizer.sanitizeText(long, 200)
         assertTrue(cut.endsWith("[truncated]"))
         assertTrue(cut.length < 260)
