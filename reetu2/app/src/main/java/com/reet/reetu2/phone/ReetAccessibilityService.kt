@@ -603,7 +603,7 @@ class ReetAccessibilityService : AccessibilityService() {
                 y2 = y2.coerceAtLeast(1f),
                 durationMs = durationMs.coerceIn(60L, 2000L),
             )
-            if (ok) {
+            return if (ok) {
                 svc.cursorOverlay?.swipe(
                     fromXPx = x1.coerceAtLeast(1f),
                     fromYPx = y1.coerceAtLeast(1f),

@@ -2900,7 +2900,7 @@ object PhoneControlManager {
                 ToolOutcome(true, "Waited ${ms}ms.")
             }
             "get_device_state" -> withContext(Dispatchers.IO) {
-                val statusOutcome = deviceStatus(context)
+                val statusOutcome = getDeviceStatus(context)
                 val snap = ReetAccessibilityService.readMuseSnapshot()
                 val a11yReady = ReetAccessibilityService.isEnabled()
                 val imeReady = ReetAccessibilityService.hasImeInputAccess()
