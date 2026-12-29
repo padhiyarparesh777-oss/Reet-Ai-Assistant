@@ -81,7 +81,16 @@ class MuseDiveAgentTests {
         override fun visiblePackages(): Set<String> = setOfNotNull(activePkg)
         override suspend fun snapshot(): MuseScreenSnapshot = snap
         override suspend fun tap(xDp: Double, yDp: Double, kind: MuseTapKind, target: MuseScreenItem?): String {
-            taps += target?.text ?: "${xDp.toInt()},${yDp.toInt()}"
+            val label = target?.text ?: "${xDp.toInt()},${yDp.toInt()}"
+            taps += label
+            if (label == "Search") {
+                snap = snap.copy(
+                    items = listOf(
+                        MuseScreenItem("Search box", 20.0, 80.0, 300.0, 120.0, editable = true, focused = true),
+                        MuseScreenItem("Reet Result", 20.0, 160.0, 300.0, 210.0),
+                    ),
+                )
+            }
             lastEvtMs = clock.nowMs()
             return "gesture"
         }
@@ -226,7 +235,7 @@ class MuseDiveAgentTests {
             ADVPILOT 1
             OPEN WhatsApp|Instagram
             TAP Search
-            SEE Search
+            SEE Reet Result
             END
         """.trimIndent()
         val plan = PilotPlanParser.parse(planText)
