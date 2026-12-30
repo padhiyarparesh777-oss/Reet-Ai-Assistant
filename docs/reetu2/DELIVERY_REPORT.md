@@ -1,6 +1,38 @@
 # Reetu2.0 — Delivery Report (2026-12-30)
 
-## Release (latest) — v2.0.104 (Guardian watchdog false ANR fix + scheduler-pause hardening & offline analysis queue)
+## Release (latest) — v2.0.112 (Reliable Gemini Live voice replies, Android TTS fully removed, hardened Termux terminal)
+- Package: `com.reet.reetu2` · App label: `Reetu2.0`
+- Version: `2.0.112` (`versionCode 312`) — version follows the CI workflow run number; run #112 built this release as `2.0.112`
+- Branch: `reetu2-build` · code commits `daac0bb` + `d9999e7` + `b531672` (on top of `bec1f55`, which added the first Termux + voice/UI/provider fixes and removed Android default TTS wiring).
+- CI run: [52770395433 — Build Reetu2.0 APK](https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant/actions/runs/52770395433) — **success** (workflow run #112; Gradle unit tests including Gemini Live and Termux terminal suites passed; debug APK built and signed with the persistent keystore; public GitHub Release upload skipped because preset keys are baked).
+- Build env verified: `REET_VERSION_CODE=312`, `REET_VERSION_NAME=2.0.112`
+- Artifact: `Reetu2-APK` (private workflow artifact id `18249502453`, artifact zip size 32,483,611 bytes)
+- APK: `app-debug.apk` — **92,267,183 bytes** · SHA-256 `fcfdfdc6835a676a11cac1776afd761d08a9ba6db768d5ecad02c5a2ad56910c`
+- Delivered APK copies on phone (SHA-256 `fcfdfdc6835a676a11cac1776afd761d08a9ba6db768d5ecad02c5a2ad56910c`, 92,267,183 bytes):
+  - `/storage/emulated/0/Download/Reetu2.0-2.0.112.apk`
+  - `/storage/emulated/0/Reetu2.0-2.0.112.apk`
+  - (Stale `Reetu2.0-2.0.104.apk` copies removed from Downloads/root.)
+
+### What changed in 2.0.112
+- **Why voice showed Listening → Thinking → Ready with no reply:** Gemini Live's proactive-audio models can finish an interaction without emitting any spoken audio/text, and the old client returned the orb to Ready silently. Early text turns could also be sent before `setupComplete`, and a post-tool follow-up turn could be treated as "answered" because the earlier tool call set a stale `hadTool` flag.
+- **Gemini Live reliability (`voice/GeminiLiveSession.kt`, `GeminiVoiceCatalog.kt`):**
+  - queues text turns sent before `setupComplete` (max 4) and flushes the latest/initial prompt on setup; 15 s setup watchdog;
+  - ordered `clientContent.turns[{role:"user",parts:[{text}]}], turnComplete=true` for text turns (no concurrent-stream race);
+  - 15 s response watchdog with one explicit retry prompt (`RETRY_TIMEOUT_MS` 12 s), then an honest error + visible caption/banner — an empty turn can no longer silently return to Ready; proactive silence (`waitingForInput` + `IDLE` without `turnComplete`) is detected and handled; `generationComplete` is parsed;
+  - audio playback failures now report an honest error instead of pretending success; `AudioTrack` initialization/play is verified; mic/audio teardown is idempotent;
+  - tool follow-up turns reset the stale tool flag and preserve the original user prompt, so an empty or timed-out post-tool reply retries/fails honestly (with verified Live model fallback);
+  - system instruction now explicitly requires a direct audible reply for every user turn, including short words and after tool calls.
+- **No Android default TTS:** `AndroidFallbackTts.kt` and all wiring removed again; `speakText`/`enqueueFollowUpSpeech` are no-ops and `warmUpVoiceEngine()` is a no-op. `speakMessage` only routes through an active Gemini Live session or shows a clear banner; REET/JARVIS voices remain Gemini Live only (female/male isolated, 24 kHz).
+- **Termux terminal (`terminal/*`, `backend/reet_proxy.py`, `scripts/start-termux-api.sh`):**
+  - single assistant tool `run_terminal` (T2 confirmation, policy + ActionGate + agent-mode tool gating) with dual transport: authenticated localhost HTTP API `POST /v1/terminal/exec` then official Termux `com.termux.RUN_COMMAND` fallback; manual terminal in **Settings → Developer Tools → Termux Terminal**.
+  - client and server both refuse root/su/tsu/Magisk/KSU, ADB/Shizuku/Rish, system/security tampering, power commands, package/activity/settings/appops controls (regex now also catches `cmd package clear ...` and `am force-stop ...`), remounts, system-partition writes, `rm -rf /`, raw block `dd`.
+  - Android client only accepts loopback `http(s)://localhost` / `127.0.0.1` URLs (token can never be sent to a remote host); server requires a non-empty bearer token for terminal routes; `start-termux-api.sh` generates a random token when none is supplied.
+  - server enforces real-path workdir allowlist (home/Termux home/prefix tmp `/sdcard` `/storage/emulated/0`), 4,000-char limit, 5–120 s timeout clamp, 64 KB output cap, honest timeouts/errors.
+  - docs updated: `docs/reetu2/TERMUX_TERMINAL.md`.
+- **Tests:** JVM unit tests green (including new `emptyLiveTurnRetriesOnceThenFailsHonestly`, `clientContent` turn JSON, proactive-idle parsing, terminal catalog/gate/policy/formatter/URL validation tests); Python backend suite `28 tests OK` (terminal auth, policy refusals, cwd escape refusal, non-empty-token requirement).
+- **Honest limits / on-device verification pending:** install `Reetu2.0-2.0.112.apk` from Downloads; voice/audio output and Termux permission/runtime need manual on-device confirmation (local Gradle/Android SDK/adb unavailable; CI only compiles/tests/builds). Exposed Gemini test key rotation remains a user action.
+
+## Release — v2.0.104 (Guardian watchdog false ANR fix + scheduler-pause hardening & offline analysis queue)
 - Package: `com.reet.reetu2` · App label: `Reetu2.0`
 - Version: `2.0.104` (`versionCode 304`) — version follows the CI workflow run number; run #104 built this release as `2.0.104`
 - Branch: `reetu2-build` · code commits `c986a15` + `5fad4c9` (fix background-freeze false ANR reports; harden watchdog against scheduler pauses; skip offline AI analysis retries and retry when back online).
@@ -273,9 +305,9 @@
 - **2.0.30–2.0.25** (`versionCode 230–225`): OpenGL ES 3.0 particle core iterations/fallback, Obsidian Gold UI revamp, Android Device TTS removal. Last manually confirmed installed base on phone was **2.0.30** (paper install confirmation for later versions still pending; see below).
 
 ## Installation Status (Honest)
-- **Delivered to phone, manual install pending:** latest verified build is **2.0.102**, copied to `/storage/emulated/0/Download/Reetu2.0-2.0.102.apk` and `/storage/emulated/0/Reetu2.0-2.0.102.apk` (SHA-256 `a416b5c938b1a6119129648c0f0f105982e8e87e8d1f2832e6cea3ab9db5c428`, 92,021,323 bytes); open it from **Files → Downloads** and tap **Install / Update**. (Earlier 2.0.60 copies remain on device: `/storage/emulated/0/Download/Reetu2.0-2.0.60.apk` and `/storage/emulated/0/Reetu2.0-2.0.60.apk`, SHA-256 `5e2eff95c7a503c41c2f1991cfc7a5cd33c61c651706a79e7a458d41fdf5369b`, 90,805,561 bytes.) Installed base confirmation after 2.0.30 is still pending (on-device version cannot be read from Termux; `dumpsys package` is blocked). On-device verification of 2.0.31–2.102 remains pending.
+- **Delivered to phone, manual install pending:** latest verified build is **2.0.112**, copied to `/storage/emulated/0/Download/Reetu2.0-2.0.112.apk` and `/storage/emulated/0/Reetu2.0-2.0.112.apk` (SHA-256 `fcfdfdc6835a676a11cac1776afd761d08a9ba6db768d5ecad02c5a2ad56910c`, 92,267,183 bytes); open it from **Files → Downloads** and tap **Install / Update**. (Earlier 2.0.60 copies remain on device: `/storage/emulated/0/Download/Reetu2.0-2.0.60.apk` and `/storage/emulated/0/Reetu2.0-2.0.60.apk`, SHA-256 `5e2eff95c7a503c41c2f1991cfc7a5cd33c61c651706a79e7a458d41fdf5369b`, 90,805,561 bytes.) Installed base confirmation after 2.0.30 is still pending (on-device version cannot be read from Termux; `dumpsys package` is blocked). On-device verification of 2.0.31–2.102 remains pending.
 - **Manual install steps:**
-  1. Open **Files → Downloads** and tap `Reetu2.0-2.0.102.apk`.
+  1. Open **Files → Downloads** and tap `Reetu2.0-2.0.112.apk`.
   2. Tap **Install / Update** (same persistent signing keystore; app data stays compatible).
   3. Open the app: default Home HUD is the **REET AI JARVIS Dashboard** (pure black, 3-column landscape cockpit / adaptive portrait, bottom nav **Voice / Skills / Control / Logs / Settings**). At the top, confirm the **REET AI / JARVIS AI** selector defaults to **REET AI** (neon pink/magenta branding) and switching to **JARVIS AI** smoothly morphs the palette, branding and 3D core to cyan/emerald without changing the layout. Use the Agent Mode selector to cycle Personal Companion / Intelligent Assistant / System Control Agent / Research Agent / Automation Agent and confirm the active mode tag updates. Rotate or use the top-bar orientation chip to cycle Auto/Landscape/Portrait. Confirm the transparent 3D neural particle orbit blends over the black dashboard and reacts to idle/listening/thinking/speaking (mic permission needed for listening; voice reply for speaking). Live numeric panels must stay real (unsupported values show **N/A / Unsupported**). Global Settings → Home HUD Mode can switch back to **Classic Companion** (kitten/obsidian HUD).
   4. Open **Permissions Center**: grant **Notifications & Media access** (`NotificationListenerService`) for the live WhatsApp/Gmail/Instagram/Telegram feed + media controls; grant Overlay, Microphone, Bluetooth Connect (if Bluetooth panel/metrics needed), Usage Access (optional; app/media storage split), Phone state (for signal/operator) and Accessibility if using screen automation. On ColorOS sideloads enable **App Info → ⋮ → Allow restricted settings** first.
