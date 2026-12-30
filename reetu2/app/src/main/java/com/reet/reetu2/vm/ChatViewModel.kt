@@ -3011,6 +3011,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Speaks arbitrary text through the active Gemini Live session (natural female/male AI voice).
+     * Returns true only when the request was actually sent to the live session; never falls back
+     * to Android's default TextToSpeech engine.
+     */
+    fun speakTextInLive(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty() || !ttsPlaybackAllowed) return false
+        if (geminiLiveSession?.isActive() == true) {
+            liveSession().sendText("Read this out clearly: ${AgentLoopRunner.conciseSpokenText(clean)}")
+            return true
+        }
+        _state.update {
+            it.copy(
+                banner = "Tap the orb to start Gemini Live voice; natural AI voice is used (Android default TTS is disabled).",
+                speechPending = false,
+            )
+        }
+        return false
+    }
+
     private data class ContextBundle(
         val turns: List<ChatTurn>,
         val assistant: com.reet.reetu2.core.Assistant?,

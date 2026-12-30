@@ -771,6 +771,9 @@ fun ChatScreen(
         ReadAloudReaderDialog(
             text = textToRead,
             languageTag = state.speechLanguage,
+            speaking = state.speaking,
+            onSpeakText = viewModel::speakTextInLive,
+            onStopSpeaking = viewModel::stopSpeaking,
             onDismiss = { readAloudText = null },
         )
     }
