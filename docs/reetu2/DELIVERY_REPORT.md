@@ -1,6 +1,27 @@
 # Reetu2.0 — Delivery Report (2026-12-30)
 
-## Release (latest) — v2.0.102 (minimal professional AI icon, restored green JARVIS theme, icon-tile Settings grid & smooth transitions)
+## Release (latest) — v2.0.103 (Guardian watchdog false ANR fix)
+- Package: `com.reet.reetu2` · App label: `Reetu2.0`
+- Version: `2.0.103` (`versionCode 303`) — version follows the CI workflow run number; run #103 built this release as `2.0.103`
+- Branch: `reetu2-build` · code commit `c986a15` (remove background-freeze false ANR reports: background-scheduler main-thread probe only while app is foreground + screen interactive/unlocked/non-idle, capture blocked main-thread stack during the stall, purge legacy self-watchdog ANR events/bugs on startup, tighten ANR analysis prompt).
+- CI run: [52757913109 — Build Reetu2.0 APK](https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant/actions/runs/52757913109) — **success** (workflow run #103, build job 4m48s; Gradle unit tests including new watchdog policy tests passed, debug APK built and signed with the persistent keystore; public GitHub Release upload skipped because preset keys are baked).
+- Build result: `gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace` passed; `:app:assembleDebug` **BUILD SUCCESSFUL**; `apksigner verify --print-certs` passed.
+- Build env verified: `REET_VERSION_CODE=303`, `REET_VERSION_NAME=2.0.103`
+- Artifact: `Reetu2-APK` (private workflow artifact id `18245095290`, artifact size 32,388,062 bytes)
+- APK: `app-debug.apk` — **92,021,327 bytes** · SHA-256 `bb1beee9a8c37a75316fe0b2f244b390dd1f8a1f8f66617e0baf4ea826cee451`
+- Delivered APK copies on phone (SHA-256 `bb1beee9a8c37a75316fe0b2f244b390dd1f8a1f8f66617e0baf4ea826cee451`, 92,021,327 bytes):
+  - `/storage/emulated/0/Download/Reetu2.0-2.0.103.apk`
+  - `/storage/emulated/0/Reetu2.0-2.0.103.apk`
+
+### What changed in 2.0.103
+- **Why the reported ANR errors happened:** the old Guardian watchdog re-posted a callback on the main Looper every 2s while the process ran in the background. When realme/Android froze the backgrounded process (app standby/Doze, including screen-off/offline time), resuming the Looper made the next tick see a multi-second/minute gap and treat it as a UI stall; it then captured the stack only after resuming with `Looper.getMainLooper().thread.stackTrace`, which only showed `SystemGuardian$watchdogRunnable` itself. That produced the repeated false `ANR / Freeze` reports and the misleading AI root cause blaming `watchdogRunnable`.
+- **New watchdog:** detection now runs on a dedicated daemon `ScheduledExecutorService` thread that posts a tiny probe to the main Looper and measures probe latency; it only reports while `ReetForegroundBus.isForeground` is true, the screen is interactive, keyguard is unlocked and the device is not in Doze/idle. The blocked main-thread stack is captured from the watchdog thread while the probe is actually pending (so it shows what really blocked the UI). One event per stall, no main-thread tick work.
+- **Legacy cleanup:** on Guardian start, old events/bugs whose stack contains `SystemGuardian$watchdogRunnable` are purged (protected DB tables remain intact otherwise; only those false positives are removed). New ANR text: `UI thread unresponsive for <lag> ms`.
+- **Analysis prompt:** the analyzer is instructed to analyze the captured main-thread stack, not assume the probe/watchdog is blocking, and not invent durations longer than the reported lag.
+- **Tests:** `GuardianTests.mainThreadWatchdogIgnoresBackgroundFreezesAndUsesProbeLag` covers foreground/screen/keyguard/Doze gating and probe lag math. Full JVM unit tests green in CI run #103.
+- **Honest limits / on-device verification pending:** install `Reetu2.0-2.0.103.apk` from Downloads; previous false-positive ANR entries will clear when Guardian starts. If a real UI freeze occurs with the app in foreground and unlocked, it will still be captured with the actual blocked stack. Local Gradle/Android SDK/adb unavailable; CI is compile/test/APK verification. Exposed Gemini test key rotation remains a user action.
+
+## Release — v2.0.102 (minimal professional AI icon, restored green JARVIS theme, icon-tile Settings grid & smooth transitions)
 - Package: `com.reet.reetu2` · App label: `Reetu2.0`
 - Version: `2.0.102` (`versionCode 302`) — version follows the CI workflow run number; run #102 built this release as `2.0.102`
 - Branch: `reetu2-build` · code commit `bf0a5b8` (minimal ring + 4-point AI spark launcher/monochrome/status icon and matching `ReetuMark`; restored cyan/emerald green JARVIS palette across tokens/shader/GL overlay/HUD/dashboard; 2-column grid Settings with spring press feedback and eased screen/sub-page transitions; updated palette test).
