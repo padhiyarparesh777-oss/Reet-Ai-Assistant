@@ -48,6 +48,10 @@ object GuardianPolicy {
 
     fun isMainThreadStall(lagMs: Long): Boolean = lagMs >= MAIN_THREAD_FREEZE_THRESHOLD_MS
 
+    /** True when the background watchdog thread itself was paused far past [WATCHDOG_INTERVAL_MS]. */
+    fun isSchedulerSuspendedGap(tickDeltaMs: Long): Boolean =
+        tickDeltaMs > WATCHDOG_INTERVAL_MS * 3L
+
     val MONITOR_INTERVAL_OPTIONS_MS = listOf(5_000L, 15_000L, 30_000L, 60_000L)
     val ANALYSIS_INTERVAL_OPTIONS_MS = listOf(30_000L, 60_000L, 120_000L, 300_000L)
     val RETENTION_OPTIONS_DAYS = listOf(3, 7, 14)

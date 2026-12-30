@@ -360,6 +360,8 @@ class GuardianTests {
         assertEquals(4_000L, GuardianPolicy.mainThreadStallLagMs(10_000L, 6_000L))
         assertFalse(GuardianPolicy.isMainThreadStall(GuardianPolicy.MAIN_THREAD_FREEZE_THRESHOLD_MS - 1L))
         assertTrue(GuardianPolicy.isMainThreadStall(GuardianPolicy.MAIN_THREAD_FREEZE_THRESHOLD_MS))
+        assertFalse(GuardianPolicy.isSchedulerSuspendedGap(2_200L))
+        assertTrue(GuardianPolicy.isSchedulerSuspendedGap(39_683L))
     }
 
     @Test

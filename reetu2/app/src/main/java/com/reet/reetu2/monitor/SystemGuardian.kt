@@ -124,6 +124,7 @@ class SystemGuardian(
     private var watchdogProbeSeq = 0L
     private var watchdogPendingSeq = 0L
     private var watchdogPostedAtUptime = 0L
+    private var watchdogLastTickUptime = 0L
     private var watchdogStallLogged = false
     private var started = false
     private var crashHandlerInstalled = false
@@ -171,7 +172,6 @@ class SystemGuardian(
                 component = GuardianComponent.MONITOR,
                 message = "Reet System Guardian active",
                 detail = "Read-only diagnostics monitor started (monitor ${_config.value.monitorIntervalMs / 1000}s, AI analysis ${_config.value.analysisIntervalMs / 1000}s).",
-                synchronous = true,
             ),
         )
     }
@@ -180,6 +180,7 @@ class SystemGuardian(
         started = false
         synchronized(watchdogLock) {
             watchdogPendingSeq = 0L
+            watchdogLastTickUptime = 0L
             watchdogStallLogged = false
         }
         runCatching { mainHandler.removeCallbacksAndMessages(null) }
@@ -199,12 +200,20 @@ class SystemGuardian(
         if (!isMainThreadStallContext()) {
             synchronized(watchdogLock) {
                 watchdogPendingSeq = 0L
+                watchdogLastTickUptime = 0L
                 watchdogStallLogged = false
             }
             return
         }
         val now = SystemClock.uptimeMillis()
         val stallLag: Long? = synchronized(watchdogLock) {
+            val prevTick = watchdogLastTickUptime
+            watchdogLastTickUptime = now
+            if (prevTick > 0L && GuardianPolicy.isSchedulerSuspendedGap(now - prevTick)) {
+                watchdogPendingSeq = 0L
+                watchdogStallLogged = false
+                return@synchronized null
+            }
             if (watchdogPendingSeq == 0L) {
                 val seq = ++watchdogProbeSeq
                 watchdogPendingSeq = seq
@@ -245,6 +254,7 @@ class SystemGuardian(
     }
 
     private fun isMainThreadStallContext(): Boolean {
+        if (Debug.isDebuggerConnected()) return false
         val power = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val keyguard = app.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val screenInteractive = runCatching { power?.isInteractive == true }.getOrDefault(false)
@@ -439,6 +449,8 @@ class SystemGuardian(
         analysisMutex.withLock {
             val cfg = _config.value
             if (!cfg.enabled || cfg.paused || !cfg.aiAnalysisEnabled) return
+            val net = currentNetworkLabel()
+            if (net == "Offline" || net == "Unavailable") return
             val now = System.currentTimeMillis()
             val batch = runCatching {
                 store.pendingAnalysisEvents(now, GuardianPolicy.ANALYSIS_BATCH_SIZE)
@@ -839,6 +851,11 @@ class SystemGuardian(
     private fun evaluateMetricAnomalies(metrics: GuardianMetrics) {
         val now = System.currentTimeMillis()
         if (lastNetworkLabel.isNotEmpty() && metrics.networkLabel != lastNetworkLabel) {
+            val wasOffline = lastNetworkLabel == "Offline" || lastNetworkLabel == "Unavailable"
+            val nowOnline = metrics.networkLabel != "Offline" && metrics.networkLabel != "Unavailable"
+            if (wasOffline && nowOnline) {
+                analysisWake.trySend(Unit)
+            }
             if (now - lastNetworkWarnAt > 15_000L) {
                 lastNetworkWarnAt = now
                 logRecord(
