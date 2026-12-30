@@ -62,6 +62,11 @@ data class Message(
     val feedback: Int = 0,
     val isError: Boolean = false,
     val actionSteps: List<ActionStep> = emptyList(),
+    /** Hidden reasoning/thought trace returned by reasoning-capable providers. */
+    val reasoningText: String = "",
+    val tokensIn: Long = 0L,
+    val tokensOut: Long = 0L,
+    val tokensReasoning: Long = 0L,
 )
 
 data class Conversation(
@@ -160,9 +165,59 @@ data class ModelSpec(
     val supportsStreaming: Boolean = true,
     val supportsToolCalling: Boolean = false,
     val supportsAudioInput: Boolean = false,
+    val supportsThinking: Boolean = false,
     val kind: ModelKind = ModelKind.CHAT,
 ) {
     val key: String get() = "$providerId::$id"
+}
+
+/** Reasoning effort preference, modeled after desktop coding-agent pickers. */
+enum class ThinkingLevel(
+    val label: String,
+    val description: String,
+    val tokens: Int,
+) {
+    OFF("Off", "0 tokens · direct response, no extra reasoning", 0),
+    LOW("Low", "~1K tokens · quick reasoning for everyday questions", 1024),
+    MEDIUM("Medium", "~4K tokens · balanced depth for multi-step tasks", 4096),
+    HIGH("High", "~8K tokens · deep reasoning for complex problems", 8192),
+    CUSTOM("Custom", "Choose your own reasoning token budget (1–32768)", 0),
+}
+
+data class ThinkingPreference(
+    val level: ThinkingLevel = ThinkingLevel.OFF,
+    val customTokens: Int = 4096,
+) {
+    val activeTokens: Int
+        get() = if (level == ThinkingLevel.CUSTOM) customTokens.coerceIn(1, 32768) else level.tokens
+
+    val isEnabled: Boolean
+        get() = level != ThinkingLevel.OFF && activeTokens > 0
+
+    /** OpenAI-compatible `reasoning_effort` string for this preference. */
+    val reasoningEffort: String?
+        get() = if (!isEnabled) {
+            null
+        } else when (level) {
+            ThinkingLevel.OFF -> null
+            ThinkingLevel.LOW -> "low"
+            ThinkingLevel.MEDIUM -> "medium"
+            ThinkingLevel.HIGH -> "high"
+            ThinkingLevel.CUSTOM -> when {
+                customTokens <= 2048 -> "low"
+                customTokens <= 8192 -> "medium"
+                else -> "high"
+            }
+        }
+
+    val displaySummary: String
+        get() = when (level) {
+            ThinkingLevel.OFF -> "Off"
+            ThinkingLevel.LOW -> "Low · 1K"
+            ThinkingLevel.MEDIUM -> "Medium · 4K"
+            ThinkingLevel.HIGH -> "High · 8K"
+            ThinkingLevel.CUSTOM -> "Custom · ${activeTokens} tokens"
+        }
 }
 
 enum class ModelKind { CHAT, IMAGE }
@@ -335,6 +390,8 @@ data class AgentProfileConfig(
     val mode: AgentMode = AgentMode.PERSONAL_COMPANION,
     val customInstructions: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
+    val thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
+    val thinkingBudget: Int = 4096,
     val language: String = "auto",
     val geminiVoiceName: String = "Aoede",
     val voiceSpeed: Float = 1.0f,
@@ -387,6 +444,8 @@ data class AppSettings(
     val googleSignedInAt: Long = 0L,
     val customInstructions: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
+    val thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
+    val thinkingBudget: Int = 4096,
     val language: String = "auto",
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accent: AccentColor = AccentColor.BLUE,

@@ -26,6 +26,8 @@ data class ChatRequest(
     val temperature: Double = 0.7,
     val maxTokens: Int = 2048,
     val tools: List<ToolSpec> = emptyList(),
+    /** Optional reasoning effort ("low" | "medium" | "high") for reasoning-capable models. */
+    val reasoningEffort: String? = null,
 )
 
 data class TokenUsage(
@@ -40,6 +42,8 @@ sealed class ProviderReply {
         val text: String,
         val usage: TokenUsage = TokenUsage(),
         val toolCalls: List<PhoneActionCall> = emptyList(),
+        /** Hidden reasoning/thought stream when the provider exposes it. */
+        val reasoning: String = "",
     ) : ProviderReply()
 
     data class Failure(val message: String, val retryable: Boolean = true) : ProviderReply()

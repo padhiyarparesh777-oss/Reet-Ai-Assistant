@@ -26,6 +26,7 @@ import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
 import com.reet.reetu2.core.ThemeMode
+import com.reet.reetu2.core.ThinkingLevel
 import com.reet.reetu2.core.TranscriptionProviderType
 import com.reet.reetu2.voice.GeminiVoiceCatalog
 import kotlinx.coroutines.flow.Flow
@@ -74,6 +75,8 @@ class SettingsRepository(context: Context) {
         val flatChanged =
             next.customInstructions != prev.customInstructions ||
                 next.responseStyle != prev.responseStyle ||
+                next.thinkingLevel != prev.thinkingLevel ||
+                next.thinkingBudget != prev.thinkingBudget ||
                 next.language != prev.language ||
                 next.geminiVoiceName != prev.geminiVoiceName ||
                 next.voiceSpeed != prev.voiceSpeed ||
@@ -94,6 +97,8 @@ class SettingsRepository(context: Context) {
             profile.copy(
                 customInstructions = next.customInstructions,
                 responseStyle = next.responseStyle,
+                thinkingLevel = next.thinkingLevel,
+                thinkingBudget = next.thinkingBudget,
                 language = next.language,
                 geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(agent, next.geminiVoiceName).name,
                 voiceSpeed = next.voiceSpeed,
@@ -244,6 +249,8 @@ class SettingsRepository(context: Context) {
         googleSignedInAt = this[Keys.GOOGLE_SIGNED_IN_AT] ?: 0L,
         customInstructions = this[Keys.CUSTOM_INSTRUCTIONS].orEmpty(),
         responseStyle = this[Keys.RESPONSE_STYLE].toEnum(ResponseStyle.BALANCED),
+        thinkingLevel = this[Keys.THINKING_LEVEL].toEnum(ThinkingLevel.OFF),
+        thinkingBudget = (this[Keys.THINKING_BUDGET] ?: 4096).coerceIn(1, 32768),
         language = this[Keys.LANGUAGE] ?: "auto",
         themeMode = SettingsMigrationPolicy.themeMode(
             stored = this[Keys.THEME_MODE],
@@ -345,7 +352,7 @@ class SettingsRepository(context: Context) {
         firebaseUserEmail = this[Keys.FIREBASE_USER_EMAIL].orEmpty(),
         firebaseUserId = this[Keys.FIREBASE_USER_ID].orEmpty(),
         lastCloudSyncAt = this[Keys.LAST_CLOUD_SYNC_AT] ?: 0L,
-        cutePinkThemeEnabled = this[Keys.CUTE_PINK_THEME] ?: true,
+        cutePinkThemeEnabled = this[Keys.CUTE_PINK_THEME] ?: false,
         companionVisualMode = this[Keys.COMPANION_VISUAL_MODE].toEnum(CompanionVisualMode.KITTEN_STICKER),
         characterSizeDp = (this[Keys.CHARACTER_SIZE_DP] ?: 96f).coerceIn(50f, 250f),
         characterOpacity = (this[Keys.CHARACTER_OPACITY] ?: 1.0f).coerceIn(0.30f, 1.0f),
@@ -424,6 +431,8 @@ class SettingsRepository(context: Context) {
         this[Keys.GOOGLE_SIGNED_IN_AT] = settings.googleSignedInAt
         this[Keys.CUSTOM_INSTRUCTIONS] = settings.customInstructions
         this[Keys.RESPONSE_STYLE] = settings.responseStyle.name
+        this[Keys.THINKING_LEVEL] = settings.thinkingLevel.name
+        this[Keys.THINKING_BUDGET] = settings.thinkingBudget.coerceIn(1, 32768)
         this[Keys.LANGUAGE] = settings.language
         this[Keys.THEME_MODE] = settings.themeMode.name
         this[Keys.BLACK_DEFAULT_MIGRATED] = true
@@ -550,6 +559,8 @@ class SettingsRepository(context: Context) {
         val GOOGLE_SIGNED_IN_AT = longPreferencesKey("google_signed_in_at")
         val CUSTOM_INSTRUCTIONS = stringPreferencesKey("custom_instructions")
         val RESPONSE_STYLE = stringPreferencesKey("response_style")
+        val THINKING_LEVEL = stringPreferencesKey("thinking_level")
+        val THINKING_BUDGET = intPreferencesKey("thinking_budget")
         val LANGUAGE = stringPreferencesKey("language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val BLACK_DEFAULT_MIGRATED = booleanPreferencesKey("black_default_migrated")

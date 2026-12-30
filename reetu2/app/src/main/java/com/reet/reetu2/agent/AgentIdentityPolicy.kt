@@ -12,6 +12,7 @@ import com.reet.reetu2.core.AppSettings
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.ResponseStyle
 import com.reet.reetu2.core.SearchProviderType
+import com.reet.reetu2.core.ThinkingLevel
 import com.reet.reetu2.voice.GeminiVoiceCatalog
 import org.json.JSONObject
 import java.util.Locale
@@ -144,6 +145,8 @@ object AgentConfigPolicy {
                 base.copy(
                     customInstructions = settings.customInstructions,
                     responseStyle = settings.responseStyle,
+                    thinkingLevel = settings.thinkingLevel,
+                    thinkingBudget = settings.thinkingBudget,
                     language = settings.language,
                     geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(AgentId.REET, settings.geminiVoiceName).name,
                     voiceSpeed = settings.voiceSpeed,
@@ -158,6 +161,8 @@ object AgentConfigPolicy {
                 // while JARVIS enforces its tactical mode, concise style, and male voice.
                 base.copy(
                     customInstructions = settings.customInstructions,
+                    thinkingLevel = settings.thinkingLevel,
+                    thinkingBudget = settings.thinkingBudget,
                     language = settings.language,
                     geminiVoiceName = DEFAULT_JARVIS_GEMINI_VOICE,
                     modelKey = ModelCatalog.migrateModelKeyIfRetired(settings.activeModelKey),
@@ -202,6 +207,8 @@ object AgentConfigPolicy {
             reetuStyle = if (agent == AgentId.JARVIS) ReetuStyle.JARVIS else settings.reetuStyle,
             customInstructions = profile.customInstructions,
             responseStyle = profile.responseStyle,
+            thinkingLevel = profile.thinkingLevel,
+            thinkingBudget = profile.thinkingBudget,
             language = profile.language,
             geminiVoiceName = GeminiVoiceCatalog.enforceVoiceForAgent(agent, profile.geminiVoiceName).name,
             voiceSpeed = profile.voiceSpeed,
@@ -384,6 +391,8 @@ object AgentConfigPolicy {
             .put("mode", profile.mode.name)
             .put("customInstructions", profile.customInstructions)
             .put("responseStyle", profile.responseStyle.name)
+            .put("thinkingLevel", profile.thinkingLevel.name)
+            .put("thinkingBudget", profile.thinkingBudget)
             .put("language", profile.language)
             .put("geminiVoiceName", GeminiVoiceCatalog.enforceVoiceForAgent(profile.agentId, profile.geminiVoiceName).name)
             .put("voiceSpeed", profile.voiceSpeed.toDouble())
@@ -407,6 +416,7 @@ object AgentConfigPolicy {
             val obj = JSONObject(raw)
             val mode = runCatching { AgentMode.valueOf(obj.optString("mode")) }.getOrDefault(fallback.mode)
             val style = runCatching { ResponseStyle.valueOf(obj.optString("responseStyle")) }.getOrDefault(fallback.responseStyle)
+            val thinking = runCatching { ThinkingLevel.valueOf(obj.optString("thinkingLevel")) }.getOrDefault(fallback.thinkingLevel)
             val safeGeminiVoice = GeminiVoiceCatalog.enforceVoiceForAgent(
                 fallback.agentId,
                 obj.optString("geminiVoiceName", fallback.geminiVoiceName),
@@ -416,6 +426,8 @@ object AgentConfigPolicy {
                 mode = mode,
                 customInstructions = obj.optString("customInstructions", fallback.customInstructions),
                 responseStyle = style,
+                thinkingLevel = thinking,
+                thinkingBudget = obj.optInt("thinkingBudget", fallback.thinkingBudget).coerceIn(1, 32768),
                 language = obj.optString("language", fallback.language).ifBlank { "auto" },
                 geminiVoiceName = safeGeminiVoice,
                 voiceSpeed = obj.optDouble("voiceSpeed", fallback.voiceSpeed.toDouble()).toFloat().coerceIn(0.6f, 1.6f),

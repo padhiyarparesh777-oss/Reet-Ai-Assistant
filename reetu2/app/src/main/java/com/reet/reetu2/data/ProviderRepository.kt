@@ -296,6 +296,36 @@ class ProviderRepository(
                 baseUrl = ModelCatalog.FREELLMAPI_LOCAL_BASE_URL,
                 model = ModelCatalog.DEFAULT_FREELLMAPI_MODEL_ID,
             ),
+            ProviderConfig(
+                id = "deepseek",
+                type = ProviderType.OPENAI_COMPATIBLE,
+                label = "DeepSeek",
+                baseUrl = "https://api.deepseek.com/v1",
+                model = "deepseek-chat",
+            ),
+            ProviderConfig(
+                id = "kimi",
+                type = ProviderType.OPENAI_COMPATIBLE,
+                label = "Moonshot Kimi",
+                baseUrl = "https://api.moonshot.ai/v1",
+                model = "kimi-k2-0711-preview",
+            ),
+            ProviderConfig(
+                id = "ollama",
+                type = ProviderType.CUSTOM,
+                label = "Ollama (Local)",
+                baseUrl = "http://127.0.0.1:11434/v1",
+                model = "llama3.2",
+                enabled = false,
+            ),
+            ProviderConfig(
+                id = "lmstudio",
+                type = ProviderType.CUSTOM,
+                label = "LM Studio (Local)",
+                baseUrl = "http://127.0.0.1:1234/v1",
+                model = "local-model",
+                enabled = false,
+            ),
         )
     }
 }

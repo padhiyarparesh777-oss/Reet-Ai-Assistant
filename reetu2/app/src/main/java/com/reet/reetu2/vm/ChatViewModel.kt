@@ -39,6 +39,7 @@ import com.reet.reetu2.core.Project
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.Role
 import com.reet.reetu2.core.SearchProviderType
+import com.reet.reetu2.core.ThinkingLevel
 import com.reet.reetu2.data.ChatRepository
 import com.reet.reetu2.data.ChatSyncBus
 import com.reet.reetu2.data.ChatSyncPolicy
@@ -96,6 +97,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class QueuedChatMessage(
+    val id: Long,
+    val text: String,
+    val attachments: List<com.reet.reetu2.core.Attachment> = emptyList(),
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
 data class ChatUiState(
     val conversations: List<Conversation> = emptyList(),
     val archivedConversations: List<Conversation> = emptyList(),
@@ -110,6 +118,9 @@ data class ChatUiState(
     val messages: List<Message> = emptyList(),
     val draft: String = "",
     val pendingAttachments: List<com.reet.reetu2.core.Attachment> = emptyList(),
+    val queuedMessages: List<QueuedChatMessage> = emptyList(),
+    val queuePaused: Boolean = false,
+    val planModeEnabled: Boolean = false,
     val isStreaming: Boolean = false,
     val requestInFlight: Boolean = false,
     val streamingMessageId: Long? = null,
@@ -118,6 +129,8 @@ data class ChatUiState(
     val models: List<ModelSpec> = emptyList(),
     val activeModelKey: String = ModelCatalog.DEFAULT_FREE_MODEL_KEY,
     val webSearchOn: Boolean = false,
+    val thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
+    val thinkingBudget: Int = 4096,
     val transcriptionConfigured: Boolean = false,
     val transcribingAudio: Boolean = false,
     val speechLanguage: String = "en-IN",
@@ -157,6 +170,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var outcomeResetJob: Job? = null
     private var chatSyncJob: Job? = null
     private var queuedVoiceDrainJob: Job? = null
+    private var queuedChatDrainJob: Job? = null
+    private var nextQueuedChatId = 1L
     private val voiceQueue = VoiceCommandQueue(maxPending = 5)
     private var settings: AppSettings = AppSettings()
 
@@ -550,6 +565,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     agentMode = activeProfile.mode,
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
+                    thinkingLevel = settings.thinkingLevel,
+                    thinkingBudget = settings.thinkingBudget,
                     transcriptionConfigured = transcriptionReady,
                     speechLanguage = settings.speechLanguage,
                     userName = settings.userName,
@@ -587,6 +604,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         speechLanguage = effective.speechLanguage,
                         activeModelKey = effective.activeModelKey,
                         webSearchOn = effective.webSearchEnabled,
+                        thinkingLevel = effective.thinkingLevel,
+                        thinkingBudget = effective.thinkingBudget,
                     )
                 }
                 if (agentChanged) {
@@ -741,6 +760,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     agentMode = profile.mode,
                     activeModelKey = settings.activeModelKey,
                     webSearchOn = settings.webSearchEnabled,
+                    thinkingLevel = settings.thinkingLevel,
+                    thinkingBudget = settings.thinkingBudget,
                     transcriptionConfigured = transcriptionReady,
                     speechLanguage = settings.speechLanguage,
                     userName = settings.userName,
@@ -1237,6 +1258,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setThinkingLevel(level: ThinkingLevel) {
+        viewModelScope.launch {
+            app.settingsRepository.update { it.copy(thinkingLevel = level) }
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            _state.update { it.copy(thinkingLevel = settings.thinkingLevel) }
+        }
+    }
+
+    fun setThinkingBudget(tokens: Int) {
+        val safe = tokens.coerceIn(1, 32768)
+        viewModelScope.launch {
+            app.settingsRepository.update { it.copy(thinkingBudget = safe) }
+            settings = AgentConfigPolicy.effectiveSettings(app.settingsRepository.current())
+            _state.update { it.copy(thinkingBudget = settings.thinkingBudget) }
+        }
+    }
+
     fun toggleWebSearch() {
         val targetAgent = _state.value.activeAgent
         viewModelScope.launch {
@@ -1535,15 +1573,92 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun togglePlanMode() {
+        _state.update { it.copy(planModeEnabled = !it.planModeEnabled) }
+    }
+
+    fun toggleQueuePaused() {
+        val nextPaused = !_state.value.queuePaused
+        _state.update { it.copy(queuePaused = nextPaused) }
+        if (!nextPaused && !isRequestActive() && !_state.value.isStreaming) {
+            scheduleChatQueueDrain()
+        }
+    }
+
+    fun removeQueuedMessage(id: Long) {
+        _state.update { current ->
+            current.copy(queuedMessages = current.queuedMessages.filterNot { it.id == id })
+        }
+    }
+
+    fun moveQueuedMessageUp(id: Long) {
+        _state.update { current ->
+            val list = current.queuedMessages.toMutableList()
+            val idx = list.indexOfFirst { it.id == id }
+            if (idx > 0) {
+                val item = list.removeAt(idx)
+                list.add(idx - 1, item)
+            }
+            current.copy(queuedMessages = list)
+        }
+    }
+
+    fun sendQueuedNow(id: Long) {
+        val item = _state.value.queuedMessages.firstOrNull { it.id == id } ?: return
+        _state.update { current ->
+            current.copy(queuedMessages = current.queuedMessages.filterNot { it.id == id })
+        }
+        sendInternal(
+            speakOverride = false,
+            queuedItem = item,
+            interrupt = _state.value.isStreaming || requestGuard.requestInFlight,
+        )
+    }
+
+    private fun scheduleChatQueueDrain() {
+        val snap = _state.value
+        if (snap.queuePaused || snap.queuedMessages.isEmpty()) return
+        queuedChatDrainJob?.cancel()
+        queuedChatDrainJob = viewModelScope.launch {
+            delay(180L)
+            val current = _state.value
+            if (current.queuePaused || isRequestActive() || current.isStreaming) return@launch
+            val next = current.queuedMessages.firstOrNull() ?: return@launch
+            _state.update { s -> s.copy(queuedMessages = s.queuedMessages.drop(1)) }
+            sendInternal(speakOverride = false, queuedItem = next, interrupt = false)
+        }
+    }
+
     private fun sendInternal(
         speakOverride: Boolean,
         voiceText: String? = null,
         interrupt: Boolean = false,
         wokenAgent: AgentId? = null,
+        queuedItem: QueuedChatMessage? = null,
     ) {
         var snapshot = _state.value
         if (snapshot.isStreaming || requestGuard.requestInFlight) {
-            if (!interrupt) return
+            if (!interrupt) {
+                if (voiceText == null && queuedItem == null) {
+                    val qText = snapshot.draft.trim()
+                    val qAtts = snapshot.pendingAttachments
+                    if (qText.isNotEmpty() || qAtts.isNotEmpty()) {
+                        val queued = QueuedChatMessage(
+                            id = nextQueuedChatId++,
+                            text = qText,
+                            attachments = qAtts,
+                        )
+                        _state.update {
+                            it.copy(
+                                queuedMessages = it.queuedMessages + queued,
+                                draft = "",
+                                pendingAttachments = emptyList(),
+                            )
+                        }
+                    }
+                }
+                return
+            }
             stopSpeaking()
             requestGuard.cancelActive()
             streamingJob?.cancel()
@@ -1559,8 +1674,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             snapshot = _state.value
         }
-        val text = (voiceText ?: snapshot.draft).trim()
-        val attachments = if (voiceText != null) emptyList() else snapshot.pendingAttachments
+        val text = (queuedItem?.text ?: voiceText ?: snapshot.draft).trim()
+        val attachments = when {
+            queuedItem != null -> queuedItem.attachments
+            voiceText != null -> emptyList()
+            else -> snapshot.pendingAttachments
+        }
         if (text.isEmpty() && attachments.isEmpty()) return
 
         stopSpeaking()
@@ -1619,8 +1738,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     messages = it.messages + stored,
-                    draft = if (voiceText == null) "" else it.draft,
-                    pendingAttachments = if (voiceText == null) emptyList() else it.pendingAttachments,
+                    draft = if (voiceText == null && queuedItem == null) "" else it.draft,
+                    pendingAttachments = if (voiceText == null && queuedItem == null) emptyList() else it.pendingAttachments,
                     banner = null,
                     currentActionSteps = emptyList(),
                 )
@@ -2250,6 +2369,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 scheduleQueuedVoiceDrain()
+                scheduleChatQueueDrain()
             },
             onError = { t ->
                 val message = t.message?.takeIf { m -> m.isNotBlank() } ?: "Request failed"
@@ -2334,6 +2454,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "CallPhone=${if (perms.callPhoneGranted) "ON" else "OFF"}, " +
                     "Notifications=${if (perms.notificationsGranted) "ON" else "OFF"}"
             val lastUserPrompt = history.lastOrNull { it.role == Role.USER }?.content.orEmpty()
+            val planModeActive = _state.value.planModeEnabled
+            val effectiveSettings = if (planModeActive) {
+                currentSettings.copy(
+                    allowAiPhoneActions = false,
+                    customInstructions = buildString {
+                        if (currentSettings.customInstructions.isNotBlank()) {
+                            append(currentSettings.customInstructions.trim())
+                            append("\n\n")
+                        }
+                        append("PLAN MODE ACTIVE: Outline a clear numbered plan, risks, and files/commands first. Do NOT execute destructive or device actions; wait for explicit user approval.")
+                    },
+                )
+            } else {
+                currentSettings
+            }
+            var lastUsageIn = 0L
+            var lastUsageOut = 0L
+            var lastUsageReasoning = 0L
+            var lastReasoningTrace = ""
             AgentActivityLog.record(
                 phase = AgentPhase.UNDERSTANDING,
                 title = "Understanding request",
@@ -2342,7 +2481,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
             val runOutcome = AgentLoopRunner.run(
                 initialTurns = baseTurns,
-                settings = currentSettings,
+                settings = effectiveSettings,
                 conversationId = conversationId,
                 lastUserPrompt = lastUserPrompt,
                 speakOverride = speakOverride,
@@ -2351,7 +2490,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val res = app.chatEngine.reply(
                         turns = turns,
                         assistant = assistant,
-                        settings = currentSettings,
+                        settings = effectiveSettings,
                         project = project,
                         projectFiles = projectFiles,
                         memories = memories,
@@ -2362,6 +2501,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         isVoiceTurn = speakOverride,
                         onDelta = onDelta,
                     )
+                    lastUsageIn += res.usage.input
+                    lastUsageOut += res.usage.output
+                    lastUsageReasoning += res.usage.reasoning
+                    if (res.reasoning.isNotBlank()) lastReasoningTrace = res.reasoning
                     if (res.modelLabel.isNotBlank()) {
                         app.guardian.updateRuntime(provider = res.modelLabel)
                     }
@@ -2379,7 +2522,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val res = app.chatEngine.reply(
                         turns = turns,
                         assistant = assistant,
-                        settings = currentSettings,
+                        settings = effectiveSettings,
                         project = project,
                         projectFiles = projectFiles,
                         memories = memories,
@@ -2391,6 +2534,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         isVoiceTurn = speakOverride,
                         onDelta = onDelta,
                     )
+                    lastUsageIn += res.usage.input
+                    lastUsageOut += res.usage.output
+                    lastUsageReasoning += res.usage.reasoning
+                    if (res.reasoning.isNotBlank()) lastReasoningTrace = res.reasoning
                     if (res.modelLabel.isNotBlank()) {
                         app.guardian.updateRuntime(provider = res.modelLabel)
                     }
@@ -2530,6 +2677,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     modelLabel = runOutcome.modelLabel,
                     isError = !runOutcome.ok,
                     actionSteps = runOutcome.actionSteps,
+                    reasoningText = lastReasoningTrace,
+                    tokensIn = lastUsageIn,
+                    tokensOut = lastUsageOut,
+                    tokensReasoning = lastUsageReasoning,
                 )
             }
             _state.update { current ->
@@ -2541,6 +2692,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 modelLabel = runOutcome.modelLabel,
                                 isError = !runOutcome.ok,
                                 actionSteps = runOutcome.actionSteps,
+                                reasoningText = lastReasoningTrace,
+                                tokensIn = lastUsageIn,
+                                tokensOut = lastUsageOut,
+                                tokensReasoning = lastUsageReasoning,
                             )
                         } else {
                             it

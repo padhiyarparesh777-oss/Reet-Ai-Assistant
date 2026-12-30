@@ -4,9 +4,15 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +22,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -28,17 +35,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -49,19 +65,24 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,7 +90,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -81,6 +104,8 @@ import com.reet.reetu2.core.Conversation
 import com.reet.reetu2.core.ModelSpec
 import com.reet.reetu2.core.Project
 import com.reet.reetu2.core.Role
+import com.reet.reetu2.core.ThinkingLevel
+import com.reet.reetu2.core.ThinkingPreference
 import com.reet.reetu2.ui.components.ConfirmSheet
 import com.reet.reetu2.ui.components.InlineBanner
 import com.reet.reetu2.ui.components.QuickChip
@@ -99,6 +124,7 @@ import com.reet.reetu2.ui.theme.ReetuSpacing
 import com.reet.reetu2.util.TimeUtils
 import com.reet.reetu2.vm.ChatViewModel
 import com.reet.reetu2.voice.SpeechInput
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,11 +133,25 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProjects: () -> Unit = {},
+    onOpenDrawer: (() -> Unit)? = null,
+    onOpenOrb: (() -> Unit)? = null,
+    onOpenTeams: (() -> Unit)? = null,
+    onOpenTerminal: (() -> Unit)? = null,
+    onOpenMemory: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val type = LocalReetuTypography.current
     val listState = rememberLazyListState()
+    var readAloudText by remember { mutableStateOf<String?>(null) }
+    val showJumpToBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 3 && lastVisible < total - 2
+        }
+    }
 
     val inlineSpeech = remember(context) { SpeechInput(context) }
     val revealedStepKeys = remember { mutableMapOf<String, Boolean>() }
@@ -263,10 +303,31 @@ fun ChatScreen(
         ) {
             TopBar(
                 title = state.activeTitle.ifBlank { "New chat" },
-                subtitle = "${state.activeAgent.displayName} · ${state.agentMode.shortLabel} · $activeModelShort",
-                onBack = {
-                    inlineSpeech.stop()
-                    onBack()
+                subtitle = "${state.activeAgent.displayName} · ${if (state.planModeEnabled) "Plan · " else ""}$activeModelShort",
+                onBack = if (onOpenDrawer != null) null else {
+                    {
+                        inlineSpeech.stop()
+                        onBack()
+                    }
+                },
+                leading = if (onOpenDrawer != null) {
+                    {
+                        IconButton(
+                            onClick = onOpenDrawer,
+                            modifier = Modifier.sizeIn(
+                                minWidth = ReetuSpacing.minTouchTarget,
+                                minHeight = ReetuSpacing.minTouchTarget,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Menu,
+                                contentDescription = "Open drawer",
+                                tint = ReetuColors.textPrimary,
+                            )
+                        }
+                    }
+                } else {
+                    null
                 },
                 onTitleClick = { showModelPicker = true },
                 actions = {
@@ -276,28 +337,60 @@ fun ChatScreen(
                         shape = RoundedCornerShape(999.dp),
                         color = ReetuColors.accentSoft,
                         border = BorderStroke(0.8.dp, ReetuColors.accent.copy(alpha = 0.7f)),
-                        modifier = Modifier.padding(end = 4.dp),
+                        modifier = Modifier.padding(end = 2.dp),
                     ) {
                         Text(
                             text = state.activeAgent.shortName,
                             style = type.mono,
                             fontWeight = FontWeight.Bold,
                             color = ReetuColors.accent,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
-                    IconButton(
-                        onClick = { showHistorySheet = true },
-                        modifier = Modifier.sizeIn(
-                            minWidth = ReetuSpacing.minTouchTarget,
-                            minHeight = ReetuSpacing.minTouchTarget,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.History,
-                            contentDescription = "Chat history",
-                            tint = ReetuColors.textPrimary,
-                        )
+                    if (onOpenOrb != null) {
+                        IconButton(
+                            onClick = onOpenOrb,
+                            modifier = Modifier.sizeIn(
+                                minWidth = ReetuSpacing.minTouchTarget,
+                                minHeight = ReetuSpacing.minTouchTarget,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.GraphicEq,
+                                contentDescription = "Voice Orb & Jarvis HUD",
+                                tint = ReetuColors.accent,
+                            )
+                        }
+                    }
+                    if (onOpenTeams != null) {
+                        IconButton(
+                            onClick = onOpenTeams,
+                            modifier = Modifier.sizeIn(
+                                minWidth = ReetuSpacing.minTouchTarget,
+                                minHeight = ReetuSpacing.minTouchTarget,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Groups,
+                                contentDescription = "AI Teams",
+                                tint = ReetuColors.textPrimary,
+                            )
+                        }
+                    }
+                    if (onOpenDrawer == null) {
+                        IconButton(
+                            onClick = { showHistorySheet = true },
+                            modifier = Modifier.sizeIn(
+                                minWidth = ReetuSpacing.minTouchTarget,
+                                minHeight = ReetuSpacing.minTouchTarget,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.History,
+                                contentDescription = "Chat history",
+                                tint = ReetuColors.textPrimary,
+                            )
+                        }
                     }
                     IconButton(
                         onClick = { viewModel.newChat() },
@@ -496,12 +589,39 @@ fun ChatScreen(
                                     onFeedback = { target, value -> viewModel.setFeedback(target, value) },
                                     onSpeak = { viewModel.speakMessage(it) },
                                     onStopSpeaking = { viewModel.stopSpeaking() },
+                                    onReadAloud = { msg -> readAloudText = msg.content },
                                     liveSteps = liveSteps,
                                     revealedStepKeys = revealedStepKeys,
                                 )
                             }
                         }
-                        item { Spacer(Modifier.height(16.dp)) }
+                        item { Spacer(Modifier.height(24.dp)) }
+                    }
+                    AnimatedVisibility(
+                        visible = showJumpToBottom,
+                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 10.dp),
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                scope.launch {
+                                    if (state.messages.isNotEmpty()) {
+                                        runCatching { listState.animateScrollToItem(state.messages.lastIndex) }
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            containerColor = ReetuColors.surface2.copy(alpha = 0.94f),
+                            contentColor = ReetuColors.accent,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Jump to bottom",
+                            )
+                        }
                     }
                 }
             }
@@ -527,12 +647,42 @@ fun ChatScreen(
                 )
             }
 
+            MessageQueueTray(
+                queued = state.queuedMessages,
+                paused = state.queuePaused,
+                onTogglePaused = viewModel::toggleQueuePaused,
+                onSendNow = viewModel::sendQueuedNow,
+                onMoveUp = viewModel::moveQueuedMessageUp,
+                onRemove = viewModel::removeQueuedMessage,
+                modifier = Modifier.padding(horizontal = ReetuSpacing.md),
+            )
+
+            SlashCommandOverlay(
+                draft = state.draft,
+                onSelectCommand = { spec ->
+                    viewModel.setDraft("")
+                    when (spec.command) {
+                        "/plan" -> viewModel.togglePlanMode()
+                        "/orb" -> onOpenOrb?.invoke() ?: onBack()
+                        "/teams" -> onOpenTeams?.invoke()
+                        "/terminal" -> onOpenTerminal?.invoke()
+                        "/model" -> showModelPicker = true
+                        "/new" -> viewModel.newChat()
+                        "/memory" -> onOpenMemory?.invoke()
+                        "/settings" -> onOpenSettings()
+                        "/help" -> viewModel.notify("Commands: /plan /orb /teams /terminal /model /new /memory /settings")
+                    }
+                },
+                modifier = Modifier.padding(horizontal = ReetuSpacing.md),
+            )
+
             ChatComposer(
                 draft = state.draft,
                 attachments = state.pendingAttachments,
                 isStreaming = state.isStreaming,
                 speaking = state.speaking,
                 webSearchEnabled = state.webSearchOn,
+                planModeEnabled = state.planModeEnabled,
                 modelLabel = activeModelShort,
                 supportsImages = state.activeModel?.supportsImages ?: true,
                 transcriptionConfigured = state.transcriptionConfigured,
@@ -545,6 +695,7 @@ fun ChatScreen(
                 onStop = viewModel::stop,
                 onStopSpeaking = viewModel::stopSpeaking,
                 onToggleWebSearch = viewModel::toggleWebSearch,
+                onTogglePlanMode = viewModel::togglePlanMode,
                 onOpenModelPicker = { showModelPicker = true },
                 onAttachmentsPicked = viewModel::addAttachments,
                 onToggleMic = {
@@ -594,18 +745,30 @@ fun ChatScreen(
     }
 
     if (showModelPicker) {
-        ModelPickerSheet(
+        AntiGemModelSelectorSheet(
             models = state.models,
             activeKey = state.activeModelKey,
+            thinkingLevel = state.thinkingLevel,
+            thinkingBudget = state.thinkingBudget,
             onSelect = { key ->
                 viewModel.selectModel(key)
                 showModelPicker = false
             },
+            onThinkingLevel = viewModel::setThinkingLevel,
+            onThinkingBudget = viewModel::setThinkingBudget,
             onOpenSettings = {
                 showModelPicker = false
                 onOpenSettings()
             },
             onDismiss = { showModelPicker = false },
+        )
+    }
+
+    readAloudText?.let { textToRead ->
+        ReadAloudReaderDialog(
+            text = textToRead,
+            languageTag = state.speechLanguage,
+            onDismiss = { readAloudText = null },
         )
     }
 
@@ -769,16 +932,39 @@ private fun MinimalEmptyChat(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ModelPickerSheet(
     models: List<ModelSpec>,
     activeKey: String,
+    thinkingLevel: ThinkingLevel,
+    thinkingBudget: Int,
     onSelect: (String) -> Unit,
+    onThinkingLevel: (ThinkingLevel) -> Unit,
+    onThinkingBudget: (Int) -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val type = LocalReetuTypography.current
+    val preference = remember(thinkingLevel, thinkingBudget) {
+        ThinkingPreference(level = thinkingLevel, customTokens = thinkingBudget)
+    }
+    var query by remember { mutableStateOf("") }
+    var providerFilter by remember { mutableStateOf("All") }
+    var thinkingExpanded by remember { mutableStateOf(false) }
+    var customBudget by remember(thinkingBudget) { mutableStateOf(thinkingBudget.toString()) }
+    val providers = remember(models) { listOf("All") + models.map { it.providerLabel }.distinct().sorted() }
+    val visibleModels = remember(models, query, providerFilter) {
+        val q = query.trim().lowercase()
+        models.filter { model ->
+            (providerFilter == "All" || model.providerLabel == providerFilter) &&
+                (q.isBlank() || model.label.lowercase().contains(q) ||
+                    model.id.lowercase().contains(q) ||
+                    model.description.lowercase().contains(q) ||
+                    model.providerLabel.lowercase().contains(q))
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = ReetuColors.surface1,
@@ -787,17 +973,209 @@ private fun ModelPickerSheet(
     ) {
         Column(
             modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.9f)
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = ReetuSpacing.lg, vertical = ReetuSpacing.xs),
         ) {
-            Text("Choose model", style = type.title, color = ReetuColors.textPrimary)
-            Text(
-                "Replies use only providers enabled in Settings.",
-                style = type.bodySmall,
-                color = ReetuColors.textSecondary,
-                modifier = Modifier.padding(top = 2.dp, bottom = ReetuSpacing.sm),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Choose model", style = type.title, color = ReetuColors.textPrimary)
+                    Text(
+                        "${models.size} models ready · ${providers.size - 1} providers",
+                        style = type.bodySmall,
+                        color = ReetuColors.textSecondary,
+                    )
+                }
+                TextButton(onClick = onOpenSettings) {
+                    Text("Providers", color = ReetuColors.accent)
+                }
+            }
+
+            // Thinking effort selector (AntiGem-style cards + custom budget)
+            Surface(
+                shape = RoundedCornerShape(ReetuRadius.md),
+                color = ReetuColors.surface2,
+                border = BorderStroke(1.dp, ReetuColors.hairline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = ReetuSpacing.sm),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { thinkingExpanded = !thinkingExpanded }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Thinking", style = type.label, color = ReetuColors.textPrimary)
+                            Text(
+                                "Reasoning depth · ${preference.displaySummary}",
+                                style = type.bodySmall,
+                                color = ReetuColors.textSecondary,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (thinkingExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (thinkingExpanded) "Collapse thinking" else "Expand thinking",
+                            tint = ReetuColors.textSecondary,
+                        )
+                    }
+                    AnimatedVisibility(visible = thinkingExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ThinkingLevel.entries.forEach { level ->
+                                val selected = thinkingLevel == level
+                                Surface(
+                                    onClick = {
+                                        onThinkingLevel(level)
+                                        if (level != ThinkingLevel.CUSTOM) thinkingExpanded = false
+                                    },
+                                    shape = RoundedCornerShape(ReetuRadius.sm),
+                                    color = if (selected) ReetuColors.accent.copy(alpha = 0.12f) else ReetuColors.surface1,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) ReetuColors.accent else ReetuColors.hairline,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    level.label,
+                                                    style = type.label,
+                                                    color = if (selected) ReetuColors.accent else ReetuColors.textPrimary,
+                                                )
+                                                if (level == ThinkingLevel.MEDIUM) {
+                                                    Text(
+                                                        "Default",
+                                                        style = type.meta,
+                                                        color = ReetuColors.textSecondary,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                level.description,
+                                                style = type.bodySmall,
+                                                color = ReetuColors.textSecondary,
+                                            )
+                                        }
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = "Selected",
+                                                tint = ReetuColors.accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (thinkingLevel == ThinkingLevel.CUSTOM) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = customBudget,
+                                        onValueChange = { value ->
+                                            customBudget = value.filter { it.isDigit() }.take(5)
+                                        },
+                                        label = { Text("Token budget") },
+                                        supportingText = {
+                                            val n = customBudget.toIntOrNull()?.coerceIn(1, 32768) ?: 0
+                                            Text("1–32768 · approx. ${n * 4} chars")
+                                        },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        textStyle = type.body.copy(color = ReetuColors.textPrimary),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = ReetuColors.accent,
+                                            unfocusedBorderColor = ReetuColors.hairline,
+                                            cursorColor = ReetuColors.accent,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            val budget = customBudget.toIntOrNull()?.coerceIn(1, 32768)
+                                            if (budget != null) {
+                                                onThinkingBudget(budget)
+                                                thinkingExpanded = false
+                                            }
+                                        },
+                                    ) {
+                                        Text("Apply", color = ReetuColors.accent)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(ReetuSpacing.xs))
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search models or providers", color = ReetuColors.textMuted) },
+                leadingIcon = {
+                    Icon(Icons.Outlined.Search, contentDescription = null, tint = ReetuColors.textSecondary)
+                },
+                singleLine = true,
+                textStyle = type.body.copy(color = ReetuColors.textPrimary),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = ReetuColors.accent,
+                    unfocusedBorderColor = ReetuColors.hairline,
+                    cursorColor = ReetuColors.accent,
+                    focusedContainerColor = ReetuColors.surface2,
+                    unfocusedContainerColor = ReetuColors.surface2,
+                ),
+                shape = RoundedCornerShape(ReetuRadius.md),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = ReetuSpacing.sm),
             )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = ReetuSpacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                providers.forEach { provider ->
+                    val selected = providerFilter == provider
+                    Surface(
+                        onClick = { providerFilter = provider },
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) ReetuColors.accent.copy(alpha = 0.16f) else ReetuColors.surface2,
+                        border = BorderStroke(1.dp, if (selected) ReetuColors.accent else ReetuColors.hairline),
+                    ) {
+                        Text(
+                            text = provider,
+                            style = type.label,
+                            color = if (selected) ReetuColors.accent else ReetuColors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+
             if (models.isEmpty()) {
                 Column(modifier = Modifier.padding(vertical = ReetuSpacing.md)) {
                     Text("No model ready.", style = type.body, color = ReetuColors.textPrimary)
@@ -811,45 +1189,83 @@ private fun ModelPickerSheet(
                         Text("Open AI providers", color = ReetuColors.accent)
                     }
                 }
+            } else if (visibleModels.isEmpty()) {
+                Text(
+                    "No models match your search.",
+                    style = type.bodySmall,
+                    color = ReetuColors.textSecondary,
+                    modifier = Modifier.padding(vertical = ReetuSpacing.md),
+                )
             } else {
-                models.groupBy { it.providerLabel }.forEach { (provider, providerModels) ->
-                    SectionHeader(provider, modifier = Modifier.padding(top = 8.dp))
-                    providerModels.forEach { model ->
-                        val selected = model.key == activeKey
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .sizeIn(minHeight = ReetuSpacing.minTouchTarget)
-                                .clip(RoundedCornerShape(ReetuRadius.sm))
-                                .clickable { onSelect(model.key) }
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = selected,
+                visibleModels.groupBy { it.providerLabel }.forEach { (provider, providerModels) ->
+                    Text(
+                        text = "$provider · ${providerModels.size}",
+                        style = type.label,
+                        color = ReetuColors.textSecondary,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        providerModels.forEach { model ->
+                            val selected = model.key == activeKey
+                            Surface(
                                 onClick = { onSelect(model.key) },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = ReetuColors.accent,
-                                    unselectedColor = ReetuColors.textSecondary,
+                                shape = RoundedCornerShape(ReetuRadius.md),
+                                color = if (selected) ReetuColors.accent.copy(alpha = 0.1f) else ReetuColors.surface2,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) ReetuColors.accent else ReetuColors.hairline,
                                 ),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    model.label,
-                                    style = type.body.copy(
-                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                    ),
-                                    color = ReetuColors.textPrimary,
-                                )
-                                Text(
-                                    model.description,
-                                    style = type.bodySmall,
-                                    color = ReetuColors.textSecondary,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (model.supportsImages) StatusPill("vision", tone = StatusTone.ACCENT)
-                                if (model.supportsFiles) StatusPill("docs", tone = StatusTone.NEUTRAL)
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                model.label,
+                                                style = type.body.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                ),
+                                                color = ReetuColors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Check,
+                                                    contentDescription = "Selected model",
+                                                    tint = ReetuColors.accent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            model.description,
+                                            style = type.bodySmall,
+                                            color = ReetuColors.textSecondary,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (model.supportsThinking) ModelCapabilityTag("reasoning")
+                                            if (model.supportsToolCalling) ModelCapabilityTag("tools")
+                                            if (model.supportsImages) ModelCapabilityTag("vision")
+                                            if (model.supportsAudioInput) ModelCapabilityTag("audio")
+                                            if (model.id.endsWith(":free") || model.id == "openrouter/free") {
+                                                ModelCapabilityTag("free")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -857,6 +1273,23 @@ private fun ModelPickerSheet(
             }
             Spacer(Modifier.height(ReetuSpacing.lg))
         }
+    }
+}
+
+@Composable
+private fun ModelCapabilityTag(label: String) {
+    val type = LocalReetuTypography.current
+    Surface(
+        shape = RoundedCornerShape(ReetuRadius.sm),
+        color = ReetuColors.surface3,
+        border = BorderStroke(1.dp, ReetuColors.hairline),
+    ) {
+        Text(
+            text = label,
+            style = type.meta,
+            color = ReetuColors.textSecondary,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
     }
 }
 

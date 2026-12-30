@@ -110,6 +110,8 @@ object AgentLoopRunner {
         val spokenSummary: String,
         val shouldSpeakFinal: Boolean,
         val earlySpoken: Boolean,
+        val usage: TokenUsage = TokenUsage(),
+        val reasoning: String = "",
     )
 
     data class StreamRoundResult(
@@ -120,6 +122,8 @@ object AgentLoopRunner {
         val sources: List<SearchResult> = emptyList(),
         val searchNote: String = "",
         val toolCalls: List<PhoneActionCall> = emptyList(),
+        val usage: TokenUsage = TokenUsage(),
+        val reasoning: String = "",
     )
 
     suspend fun run(
@@ -190,6 +194,10 @@ object AgentLoopRunner {
             (speakOverride && settings.speakInlineVoiceReplies && !voiceMuted)
 
         var finalResult: StreamRoundResult? = null
+        var totalTokensIn = 0L
+        var totalTokensOut = 0L
+        var totalReasoningTokens = 0L
+        val reasoningParts = mutableListOf<String>()
         var latestVisibleText = ""
         var pendingFromLoop: PendingConfirmation? = null
         var earlySpoken = false
@@ -297,6 +305,10 @@ object AgentLoopRunner {
                 streamRound(workingTurns, screenSnapshot, onDelta)
             }
             finalResult = result
+            totalTokensIn += result.usage.input
+            totalTokensOut += result.usage.output
+            totalReasoningTokens += result.usage.reasoning
+            if (result.reasoning.isNotBlank()) reasoningParts.add(result.reasoning.trim())
             if (stepIndex == 0 && result.ok && firstRoundRawText.isEmpty()) {
                 firstRoundRawText = buffer.toString().ifBlank { result.text }
             }
@@ -934,6 +946,12 @@ object AgentLoopRunner {
             spokenSummary = spokenSummary,
             shouldSpeakFinal = shouldSpeakFinal,
             earlySpoken = earlySpoken,
+            usage = TokenUsage(
+                input = totalTokensIn,
+                output = totalTokensOut,
+                reasoning = totalReasoningTokens,
+            ),
+            reasoning = reasoningParts.joinToString("\n\n"),
         )
     }
 

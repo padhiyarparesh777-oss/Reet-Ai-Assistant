@@ -68,7 +68,11 @@ class ReetDatabase(context: Context) :
                 model_label TEXT NOT NULL DEFAULT '',
                 feedback INTEGER NOT NULL DEFAULT 0,
                 is_error INTEGER NOT NULL DEFAULT 0,
-                action_steps_json TEXT NOT NULL DEFAULT ''
+                action_steps_json TEXT NOT NULL DEFAULT '',
+                reasoning_text TEXT NOT NULL DEFAULT '',
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                tokens_reasoning INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -311,6 +315,20 @@ class ReetDatabase(context: Context) :
                 )
             }
         }
+        if (oldVersion < 8) {
+            runCatching {
+                db.execSQL("ALTER TABLE messages ADD COLUMN reasoning_text TEXT NOT NULL DEFAULT ''")
+            }
+            runCatching {
+                db.execSQL("ALTER TABLE messages ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0")
+            }
+            runCatching {
+                db.execSQL("ALTER TABLE messages ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0")
+            }
+            runCatching {
+                db.execSQL("ALTER TABLE messages ADD COLUMN tokens_reasoning INTEGER NOT NULL DEFAULT 0")
+            }
+        }
     }
 
     // -- conversations ----------------------------------------------------
@@ -481,6 +499,10 @@ class ReetDatabase(context: Context) :
             put("feedback", message.feedback)
             put("is_error", if (message.isError) 1 else 0)
             put("action_steps_json", encodeActionSteps(message.actionSteps))
+            put("reasoning_text", message.reasoningText)
+            put("tokens_in", message.tokensIn)
+            put("tokens_out", message.tokensOut)
+            put("tokens_reasoning", message.tokensReasoning)
         }
         val id = writableDatabase.insert("messages", null, values)
         message.attachments.forEach { attachment ->
@@ -500,12 +522,20 @@ class ReetDatabase(context: Context) :
         modelLabel: String,
         isError: Boolean,
         actionSteps: List<ActionStep> = emptyList(),
+        reasoningText: String = "",
+        tokensIn: Long = 0L,
+        tokensOut: Long = 0L,
+        tokensReasoning: Long = 0L,
     ) {
         val values = ContentValues().apply {
             put("content", content)
             put("model_label", modelLabel)
             put("is_error", if (isError) 1 else 0)
             put("action_steps_json", encodeActionSteps(actionSteps))
+            put("reasoning_text", reasoningText)
+            put("tokens_in", tokensIn)
+            put("tokens_out", tokensOut)
+            put("tokens_reasoning", tokensReasoning)
         }
         writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString()))
     }
@@ -912,7 +942,7 @@ class ReetDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "reet_ai.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
     }
 }
 
@@ -979,6 +1009,22 @@ private fun Cursor.toMessage(): Message = Message(
             if (idx < 0 || isNull(idx)) "" else getString(idx).orEmpty()
         },
     ),
+    reasoningText = run {
+        val idx = getColumnIndex("reasoning_text")
+        if (idx < 0 || isNull(idx)) "" else getString(idx).orEmpty()
+    },
+    tokensIn = run {
+        val idx = getColumnIndex("tokens_in")
+        if (idx < 0 || isNull(idx)) 0L else getLong(idx)
+    },
+    tokensOut = run {
+        val idx = getColumnIndex("tokens_out")
+        if (idx < 0 || isNull(idx)) 0L else getLong(idx)
+    },
+    tokensReasoning = run {
+        val idx = getColumnIndex("tokens_reasoning")
+        if (idx < 0 || isNull(idx)) 0L else getLong(idx)
+    },
 )
 
 private fun Cursor.toNoteItem(): NoteItem = NoteItem(

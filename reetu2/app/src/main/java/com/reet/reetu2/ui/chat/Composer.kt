@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -97,6 +98,7 @@ fun ChatComposer(
     isStreaming: Boolean,
     speaking: Boolean = false,
     webSearchEnabled: Boolean,
+    planModeEnabled: Boolean = false,
     modelLabel: String = "Model",
     supportsImages: Boolean = true,
     transcriptionConfigured: Boolean = false,
@@ -109,6 +111,7 @@ fun ChatComposer(
     onStop: () -> Unit,
     onStopSpeaking: () -> Unit = {},
     onToggleWebSearch: () -> Unit,
+    onTogglePlanMode: (() -> Unit)? = null,
     onOpenModelPicker: () -> Unit = {},
     onAttachmentsPicked: (List<Uri>) -> Unit,
     onToggleMic: () -> Unit,
@@ -412,6 +415,10 @@ fun ChatComposer(
                     }
 
                     WebSearchChip(enabled = webSearchEnabled, onClick = onToggleWebSearch)
+                    if (onTogglePlanMode != null) {
+                        Spacer(Modifier.width(6.dp))
+                        PlanModeChip(enabled = planModeEnabled, onClick = onTogglePlanMode)
+                    }
                     Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier.weight(1f),
@@ -474,6 +481,23 @@ fun ChatComposer(
                             )
                         }
                     } else {
+                        if (canSend) {
+                            FilledIconButton(
+                                onClick = onSend,
+                                modifier = Modifier.size(48.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = ReetuColors.accentSoft,
+                                    contentColor = ReetuColors.accent,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Send,
+                                    contentDescription = "Queue follow-up message",
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
                         FilledIconButton(
                             onClick = onStop,
                             modifier = Modifier.size(48.dp),
@@ -491,6 +515,39 @@ fun ChatComposer(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PlanModeChip(enabled: Boolean, onClick: () -> Unit) {
+    val type = LocalReetuTypography.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(ReetuRadius.pill),
+        color = if (enabled) ReetuColors.accentSoft else ReetuColors.surface2,
+        border = BorderStroke(
+            1.dp,
+            if (enabled) ReetuColors.accent.copy(alpha = 0.5f) else ReetuColors.hairline,
+        ),
+        modifier = Modifier.sizeIn(minHeight = 48.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Checklist,
+                contentDescription = "Toggle plan mode",
+                modifier = Modifier.size(14.dp),
+                tint = if (enabled) ReetuColors.accent else ReetuColors.textSecondary,
+            )
+            Text(
+                text = "Plan",
+                style = type.meta,
+                color = if (enabled) ReetuColors.accent else ReetuColors.textSecondary,
+            )
         }
     }
 }

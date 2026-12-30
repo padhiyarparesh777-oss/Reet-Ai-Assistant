@@ -38,9 +38,11 @@ class OpenAiCompatibleProvider(
             if (!failure.message.contains("(400)")) return result
             val switchMaxCompletion = !useMaxCompletionTokens &&
                 failure.message.contains("max_tokens", ignoreCase = true)
+            val hasReasoningEffort = request.reasoningEffort?.isNotBlank() == true ||
+                defaultReasoningEffort(request.model) != null
             val dropReasoningEffort = !switchMaxCompletion &&
                 !omitReasoningEffort &&
-                defaultReasoningEffort(request.model) != null &&
+                hasReasoningEffort &&
                 failure.message.contains("reasoning_effort", ignoreCase = true)
             val dropTemperature = !switchMaxCompletion &&
                 !omitTemperature &&
@@ -98,6 +100,7 @@ class OpenAiCompatibleProvider(
         )
 
         val builder = StringBuilder()
+        val reasoningBuilder = StringBuilder()
         val toolAccumulators = linkedMapOf<Int, MutableToolBuffer>()
         var lastFinishReason = ""
         var usagePrompt: Long? = null
@@ -123,6 +126,12 @@ class OpenAiCompatibleProvider(
                 if (text.isNotEmpty()) {
                     builder.append(text)
                     onDelta(text)
+                }
+                // OpenRouter / DeepSeek-style gateways stream hidden reasoning separately.
+                val reasoningDelta = delta?.nonNullString("reasoning").orEmpty()
+                    .ifEmpty { delta?.nonNullString("reasoning_content").orEmpty() }
+                if (reasoningDelta.isNotEmpty()) {
+                    reasoningBuilder.append(reasoningDelta)
                 }
                 val tcArr = delta?.optJSONArray("tool_calls")
                 if (tcArr != null) {
@@ -182,6 +191,7 @@ class OpenAiCompatibleProvider(
                 reasoning = usageReasoning,
             ),
             toolCalls = toolCalls,
+            reasoning = reasoningBuilder.toString().trim(),
         )
     }
 
@@ -286,7 +296,12 @@ class OpenAiCompatibleProvider(
                 body.put("temperature", request.temperature)
             }
             if (includeReasoningEffort) {
-                defaultReasoningEffort(request.model)?.let { effort ->
+                val effort = request.reasoningEffort
+                    ?.trim()
+                    ?.lowercase(Locale.ROOT)
+                    ?.takeIf { it in setOf("low", "medium", "high") }
+                    ?: defaultReasoningEffort(request.model)
+                if (effort != null) {
                     body.put("reasoning_effort", effort)
                 }
             }

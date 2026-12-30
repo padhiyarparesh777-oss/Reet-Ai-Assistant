@@ -45,8 +45,11 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
@@ -133,6 +136,7 @@ fun MessageRow(
     onFeedback: (Message, Int) -> Unit,
     onSpeak: (Message) -> Unit,
     onStopSpeaking: () -> Unit,
+    onReadAloud: ((Message) -> Unit)? = null,
     liveSteps: List<ActionStep> = emptyList(),
     revealedStepKeys: MutableMap<String, Boolean>? = null,
 ) {
@@ -146,6 +150,7 @@ fun MessageRow(
     var editing by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var previewingImage by remember { mutableStateOf<String?>(null) }
+    var reasoningOpen by remember(message.id) { mutableStateOf(false) }
 
     var entered by remember(message.id) { mutableStateOf(!animationsEnabled) }
     LaunchedEffect(message.id, animationsEnabled) { entered = true }
@@ -436,6 +441,51 @@ fun MessageRow(
 
                 Spacer(Modifier.height(6.dp))
 
+                if (message.reasoningText.isNotBlank()) {
+                    Surface(
+                        onClick = { reasoningOpen = !reasoningOpen },
+                        shape = RoundedCornerShape(ReetuRadius.md),
+                        color = ReetuColors.surface2,
+                        border = BorderStroke(1.dp, ReetuColors.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Thought process",
+                                    style = type.label,
+                                    color = ReetuColors.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = if (reasoningOpen) "Hide" else "Show",
+                                    style = type.meta,
+                                    color = ReetuColors.textMuted,
+                                )
+                                Icon(
+                                    imageVector = if (reasoningOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (reasoningOpen) "Hide thought process" else "Show thought process",
+                                    tint = ReetuColors.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            AnimatedVisibility(visible = reasoningOpen) {
+                                Text(
+                                    text = message.reasoningText,
+                                    style = type.bodySmall,
+                                    color = ReetuColors.textSecondary,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
                 if (isStreaming && parsed.prose.isBlank() && parsed.steps.isEmpty()) {
                     TypingDots(modifier = Modifier.padding(vertical = 6.dp))
                 }
@@ -513,17 +563,42 @@ fun MessageRow(
                         )
                         MessageActionIcon(
                             icon = if (isSpeakingTarget && speaking) Icons.Outlined.StopCircle else Icons.Outlined.VolumeUp,
-                            description = if (isSpeakingTarget && speaking) "Stop reading" else "Read aloud",
+                            description = if (isSpeakingTarget && speaking) "Stop reading" else "Speak",
                             tint = if (isSpeakingTarget && speaking) ReetuColors.accent else ReetuColors.textSecondary,
                             onClick = {
                                 if (isSpeakingTarget && speaking) onStopSpeaking() else onSpeak(message)
                             },
                         )
+                        if (onReadAloud != null && copyableText.isNotBlank()) {
+                            MessageActionIcon(
+                                icon = Icons.Outlined.MenuBook,
+                                description = "Read aloud fullscreen",
+                                onClick = { onReadAloud(message) },
+                            )
+                        }
                         MessageActionIcon(
                             icon = Icons.Outlined.Refresh,
                             description = "Retry",
                             onClick = { onRegenerate(message) },
                         )
+                        if (message.tokensIn > 0L || message.tokensOut > 0L || message.tokensReasoning > 0L) {
+                            Surface(
+                                shape = RoundedCornerShape(ReetuRadius.pill),
+                                color = ReetuColors.surface2.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            ) {
+                                val usageLabel = buildString {
+                                    append("${message.tokensIn}↗ ${message.tokensOut}↘")
+                                    if (message.tokensReasoning > 0L) append(" · 🧠${message.tokensReasoning}")
+                                }
+                                Text(
+                                    text = usageLabel,
+                                    style = type.meta,
+                                    color = ReetuColors.textMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
                         Box {
                             MessageActionIcon(
                                 icon = Icons.Outlined.MoreHoriz,

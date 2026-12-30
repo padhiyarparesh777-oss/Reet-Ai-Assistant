@@ -48,9 +48,19 @@ class OpenRouterTests {
         assertTrue(gemma.supportsImages)
         assertTrue(gemma.supportsToolCalling)
         assertTrue(gemma.supportsStreaming)
+        assertTrue(gemma.supportsThinking)
         assertFalse(gemma.supportsAudioInput)
         assertTrue(models.any { it.id == "google/gemma-4-26b-a4b-it:free" })
         assertTrue(models.any { it.id == "openrouter/free" })
+        assertTrue(models.size >= 15)
+        assertTrue(models.all { it.id.endsWith(":free") || it.id == "openrouter/free" })
+        val audioModel = models.first { it.id == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free" }
+        assertTrue(audioModel.supportsAudioInput)
+        assertTrue(audioModel.supportsImages)
+        assertTrue(audioModel.supportsToolCalling)
+        val toolOnly = models.first { it.id == "scaledown/toolcall:free" }
+        assertTrue(toolOnly.supportsToolCalling)
+        assertFalse(toolOnly.supportsThinking)
         assertEquals(
             "openrouter::google/gemma-4-26b-a4b-it:free",
             ModelCatalog.modelsFor(config)
@@ -113,6 +123,26 @@ class OpenRouterTests {
         assertEquals("get_battery", body.getJSONArray("tools").getJSONObject(0).getJSONObject("function").getString("name"))
         assertFalse(body.has("reasoning_effort"))
         assertEquals("system", body.getJSONArray("messages").getJSONObject(0).getString("role"))
+
+        val withReasoning = OpenAiCompatibleProvider.buildRequestBody(
+            request = request.copy(reasoningEffort = "high"),
+            includeTools = true,
+            includeTemperature = true,
+            includeReasoningEffort = true,
+            useMaxCompletionTokens = false,
+            includeStreamUsage = true,
+        )
+        assertEquals("high", withReasoning.getString("reasoning_effort"))
+
+        val invalidReasoning = OpenAiCompatibleProvider.buildRequestBody(
+            request = request.copy(reasoningEffort = "extreme"),
+            includeTools = false,
+            includeTemperature = true,
+            includeReasoningEffort = true,
+            useMaxCompletionTokens = false,
+            includeStreamUsage = false,
+        )
+        assertFalse(invalidReasoning.has("reasoning_effort"))
         assertEquals("user", body.getJSONArray("messages").getJSONObject(1).getString("role"))
 
         val withoutUsage = OpenAiCompatibleProvider.buildRequestBody(

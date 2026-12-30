@@ -24,11 +24,16 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -78,6 +83,11 @@ fun SidebarContent(
     onOpenProjects: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHelp: () -> Unit,
+    onOpenOrb: (() -> Unit)? = null,
+    onOpenTeams: (() -> Unit)? = null,
+    onOpenTerminal: (() -> Unit)? = null,
+    onOpenMemory: (() -> Unit)? = null,
+    onOpenPermissions: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -122,9 +132,24 @@ fun SidebarContent(
             highlighted = true,
             onClick = onNewChat,
         )
+        if (onOpenOrb != null) {
+            SidebarAction(label = "Voice Orb / Jarvis HUD", icon = Icons.Outlined.GraphicEq, onClick = onOpenOrb)
+        }
+        if (onOpenTeams != null) {
+            SidebarAction(label = "AI Teams", icon = Icons.Outlined.Groups, onClick = onOpenTeams)
+        }
+        if (onOpenTerminal != null) {
+            SidebarAction(label = "Termux Terminal", icon = Icons.Outlined.Terminal, onClick = onOpenTerminal)
+        }
+        SidebarAction(label = "Projects", icon = Icons.Outlined.Folder, onClick = onOpenProjects)
         SidebarAction(label = "Library", icon = Icons.Outlined.FolderOpen, onClick = onOpenLibrary)
         SidebarAction(label = "Explore assistants", icon = Icons.Outlined.Explore, onClick = onOpenExplore)
-        SidebarAction(label = "Projects", icon = Icons.Outlined.Folder, onClick = onOpenProjects)
+        if (onOpenMemory != null) {
+            SidebarAction(label = "Agent Memory", icon = Icons.Outlined.Psychology, onClick = onOpenMemory)
+        }
+        if (onOpenPermissions != null) {
+            SidebarAction(label = "Permissions", icon = Icons.Outlined.Security, onClick = onOpenPermissions)
+        }
 
         HorizontalDivider(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

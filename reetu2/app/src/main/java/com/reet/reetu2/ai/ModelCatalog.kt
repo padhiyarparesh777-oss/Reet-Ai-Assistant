@@ -75,6 +75,7 @@ object ModelCatalog {
         val supportsStreaming: Boolean = true,
         val supportsToolCalling: Boolean = false,
         val supportsAudioInput: Boolean = false,
+        val supportsThinking: Boolean = false,
     )
 
     private val openAi = listOf(
@@ -82,7 +83,7 @@ object ModelCatalog {
         Entry("gpt-4o", "GPT-4o", "Strong general model with vision", supportsImages = true, supportsToolCalling = true),
         Entry("gpt-4.1-mini", "GPT-4.1 mini", "Balanced speed and quality", supportsImages = true, supportsToolCalling = true),
         Entry("gpt-4.1", "GPT-4.1", "Deep reasoning and long context", supportsImages = true, supportsToolCalling = true),
-        Entry("o4-mini", "o4-mini", "Reasoning-focused, slower", supportsImages = false, supportsToolCalling = true),
+        Entry("o4-mini", "o4-mini", "Reasoning-focused, slower", supportsImages = false, supportsToolCalling = true, supportsThinking = true),
     )
 
     private val gemini = listOf(
@@ -103,8 +104,8 @@ object ModelCatalog {
     )
 
     private val groq = listOf(
-        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Fast open-weights reasoning", supportsImages = false, supportsToolCalling = true),
-        Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", supportsImages = false, supportsToolCalling = true),
+        Entry("openai/gpt-oss-20b", "GPT-OSS 20B", "Fast open-weights reasoning", supportsImages = false, supportsToolCalling = true, supportsThinking = true),
+        Entry("openai/gpt-oss-120b", "GPT-OSS 120B", "High-capacity reasoning & coding", supportsImages = false, supportsToolCalling = true, supportsThinking = true),
         Entry("qwen/qwen3.8-27b", "Qwen 3.8 27B", "Fast multilingual & coding (Hindi/Hinglish)", supportsImages = false, supportsToolCalling = true),
         Entry("llama-3.3-70b-versatile", "Llama 3.3 70B", "Fast flagship open-weights generalist", supportsImages = false, supportsToolCalling = true),
         Entry("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Ultra-fast, low latency everyday chat", supportsImages = false, supportsToolCalling = true),
@@ -112,30 +113,119 @@ object ModelCatalog {
         Entry("qwen/qwen3-32b", "Qwen 3 32B", "Strong multilingual & coding", supportsImages = false, supportsToolCalling = true),
     )
 
+    // Snapshot of OpenRouter's live :free tool-capable catalog (2026). Every entry is
+    // zero-cost; Guardian additionally enforces that only :free models run on OpenRouter.
     private val openRouter = listOf(
         Entry(
             "google/gemma-4-31b-it:free",
             "Gemma 4 31B (Free)",
-            "OpenRouter free flagship · streaming, reasoning tokens, images & tools",
+            "OpenRouter free flagship · 262K ctx · reasoning, tools, image & video input",
             supportsImages = true,
             supportsToolCalling = true,
-            supportsAudioInput = false,
+            supportsThinking = true,
         ),
         Entry(
             "google/gemma-4-26b-a4b-it:free",
             "Gemma 4 26B A4B (Free)",
-            "OpenRouter free MoE · streaming, reasoning tokens, images & tools",
+            "OpenRouter free MoE · 262K ctx · reasoning, tools, image & video input",
             supportsImages = true,
             supportsToolCalling = true,
-            supportsAudioInput = false,
+            supportsThinking = true,
+        ),
+        Entry(
+            "prime-intellect/intellect-4:free",
+            "INTRLLECT-4 (Free)",
+            "Prime Intellect INTELLECT-4 · 1M ctx · reasoning effort, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "~recursive/flint-latest:free",
+            "Flint Latest (Free)",
+            "Recursive Flint Latest · 262K ctx · reasoning, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "recursive/flint-v1.1:free",
+            "Flint 1.1 (Free)",
+            "Recursive Flint 1.1 · 262K ctx · reasoning, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "scaledown/toolcall:free",
+            "ScaleDown Toolcall (Free)",
+            "Tool-calling specialist · 1M ctx · fast function calling",
+            supportsToolCalling = true,
+        ),
+        Entry(
+            "liquid/lfm-3-1.7b:free",
+            "LFM3 1.7B (Free)",
+            "LiquidAI LFM3 1.7B · 262K ctx · reasoning, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "particle-ai/particle-1:free",
+            "Particle-1 (Free)",
+            "Particle AI Particle-1 · 1M ctx · vision, reasoning effort, tools",
+            supportsImages = true,
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "nvidia/nemotron-3.5-super-vl:free",
+            "Nemotron 3.5 Super VL (Free)",
+            "NVIDIA Nemotron 3.5 Super VL · 1M ctx · vision, video, reasoning, tools",
+            supportsImages = true,
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "~z-ai/glm-latest:free",
+            "GLM Latest (Free)",
+            "Z.ai GLM Latest · 1M ctx · reasoning effort, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "z-ai/glm-5.3:free",
+            "GLM 5.3 (Free)",
+            "Z.ai GLM 5.3 · 1M ctx · reasoning effort, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "nvidia/nemotron-3.5-lightning:free",
+            "Nemotron 3.5 Lightning (Free)",
+            "NVIDIA Nemotron 3.5 Lightning · 1M ctx · fast reasoning, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "Nemotron 3 Ultra (Free)",
+            "NVIDIA Nemotron 3 Ultra · 1M ctx · reasoning effort, tools",
+            supportsToolCalling = true,
+            supportsThinking = true,
+        ),
+        Entry(
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "Nemotron 3 Nano Omni (Free)",
+            "NVIDIA Nemotron 3 Nano Omni · 256K ctx · text, audio, image & video input",
+            supportsImages = true,
+            supportsToolCalling = true,
+            supportsAudioInput = true,
+            supportsThinking = true,
         ),
         Entry(
             "openrouter/free",
             "OpenRouter Free Auto",
-            "Auto-picks available OpenRouter free models with reasoning",
-            supportsImages = false,
+            "Auto-picks any available OpenRouter free model with reasoning & tools",
+            supportsImages = true,
             supportsToolCalling = true,
-            supportsAudioInput = false,
+            supportsThinking = true,
         ),
     )
 
@@ -188,6 +278,7 @@ object ModelCatalog {
                 supportsStreaming = entry.supportsStreaming,
                 supportsToolCalling = entry.supportsToolCalling,
                 supportsAudioInput = entry.supportsAudioInput,
+                supportsThinking = entry.supportsThinking,
             )
         }
         if (config.model.isBlank()) return catalog

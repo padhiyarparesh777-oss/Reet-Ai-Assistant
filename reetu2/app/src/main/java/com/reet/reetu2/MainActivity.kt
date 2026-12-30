@@ -37,8 +37,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +94,9 @@ import com.reet.reetu2.ui.permissions.PermissionsScreen
 import com.reet.reetu2.ui.projects.ProjectsScreen
 import com.reet.reetu2.ui.settings.SettingsScreen
 import com.reet.reetu2.ui.settings.SettingsStartPage
+import com.reet.reetu2.ui.settings.TermuxTerminalScreen
+import com.reet.reetu2.ui.sidebar.SidebarContent
+import com.reet.reetu2.ui.teams.TeamsScreen
 import com.reet.reetu2.ui.theme.LocalAnimationsEnabled
 import com.reet.reetu2.ui.theme.LocalReetuTypography
 import com.reet.reetu2.ui.theme.ReetuColors
@@ -102,7 +110,9 @@ import com.reet.reetu2.vm.ImageViewModel
 import com.reet.reetu2.vm.LibraryViewModel
 import com.reet.reetu2.vm.ProjectsViewModel
 import com.reet.reetu2.vm.SettingsViewModel
+import com.reet.reetu2.vm.TeamsViewModel
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private var voiceTriggerSeq by mutableIntStateOf(0)
@@ -208,8 +218,10 @@ class MainActivity : FragmentActivity() {
 }
 
 private enum class Screen {
-    HUD,
     CHAT,
+    HUD,
+    TEAMS,
+    TERMINAL,
     PERMISSIONS,
     SETTINGS,
     MEMORY,
@@ -264,12 +276,15 @@ private fun ReetuAppShell(
     val projectsViewModel: ProjectsViewModel = viewModel()
     val settingsViewModel: SettingsViewModel = viewModel()
     val imageViewModel: ImageViewModel = viewModel()
+    val teamsViewModel: TeamsViewModel = viewModel()
+    val drawerScope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
 
-    var backStackRaw by rememberSaveable { mutableStateOf(Screen.HUD.name) }
+    var backStackRaw by rememberSaveable { mutableStateOf(Screen.CHAT.name) }
     val backStack = remember(backStackRaw) {
         backStackRaw.split(',')
             .mapNotNull { name -> runCatching { Screen.valueOf(name) }.getOrNull() }
-            .ifEmpty { listOf(Screen.HUD) }
+            .ifEmpty { listOf(Screen.CHAT) }
     }
     val screen = backStack.last()
 
@@ -292,9 +307,9 @@ private fun ReetuAppShell(
     var navForward by remember { mutableStateOf(true) }
 
     fun navigate(target: Screen) {
-        if (target == Screen.HUD) {
+        if (target == Screen.CHAT) {
             navForward = false
-            backStackRaw = Screen.HUD.name
+            backStackRaw = Screen.CHAT.name
             return
         }
         if (backStack.lastOrNull() == target) return
@@ -312,7 +327,7 @@ private fun ReetuAppShell(
     LaunchedEffect(voiceTriggerSeq) {
         if (voiceTriggerSeq > handledVoiceNavSeq) {
             handledVoiceNavSeq = voiceTriggerSeq
-            backStackRaw = Screen.HUD.name
+            backStackRaw = listOf(Screen.CHAT.name, Screen.HUD.name).joinToString(",")
         }
     }
 
@@ -328,7 +343,7 @@ private fun ReetuAppShell(
         if (openConversationSeq > handledOpenConversationSeq && openConversationId > 0L) {
             handledOpenConversationSeq = openConversationSeq
             chatViewModel.openConversation(openConversationId)
-            backStackRaw = listOf(Screen.HUD.name, Screen.CHAT.name).joinToString(",")
+            backStackRaw = Screen.CHAT.name
         }
     }
 
@@ -454,6 +469,7 @@ private fun ReetuAppShell(
             Screen.LIBRARY -> libraryViewModel.refresh()
             Screen.EXPLORE -> exploreViewModel.refresh()
             Screen.PROJECTS -> projectsViewModel.refresh()
+            Screen.TEAMS -> teamsViewModel.refresh()
             Screen.IMAGE -> imageViewModel.refreshConfig()
             else -> Unit
         }
@@ -554,7 +570,8 @@ private fun ReetuAppShell(
         fontScale = settings.fontScale,
         animations = settings.animations,
         pinkTheme = settings.cutePinkThemeEnabled,
-        jarvisCyberTheme = settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD || settings.jarvisModeEnabled,
+        jarvisCyberTheme = (screen == Screen.HUD) &&
+            (settings.hudDashboardMode == HudDashboardMode.JARVIS_DASHBOARD || settings.jarvisModeEnabled),
         activeAgent = activeAgent,
     ) {
         val animationsEnabled = LocalAnimationsEnabled.current
@@ -639,14 +656,109 @@ private fun ReetuAppShell(
                         label = "screen",
                     ) { target ->
                         when (target) {
-                            Screen.CHAT -> ChatScreen(
-                                viewModel = chatViewModel,
+                            Screen.CHAT -> {
+                                BackHandler(enabled = drawerState.isOpen) {
+                                    drawerScope.launch { drawerState.close() }
+                                }
+                                ModalNavigationDrawer(
+                                    drawerState = drawerState,
+                                    drawerContent = {
+                                        ModalDrawerSheet(
+                                            drawerContainerColor = ReetuColors.surface1,
+                                            drawerContentColor = ReetuColors.textPrimary,
+                                        ) {
+                                            SidebarContent(
+                                                conversations = chatState.conversations,
+                                                archivedConversations = chatState.archivedConversations,
+                                                searchResults = chatState.searchResults,
+                                                searchQuery = chatState.searchQuery,
+                                                activeConversationId = chatState.activeConversationId,
+                                                userName = settings.userName,
+                                                onSearchQueryChange = chatViewModel::searchConversations,
+                                                onNewChat = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    chatViewModel.newChat()
+                                                },
+                                                onOpenConversation = { cid ->
+                                                    drawerScope.launch { drawerState.close() }
+                                                    chatViewModel.openConversation(cid)
+                                                },
+                                                onRename = { conv ->
+                                                    chatViewModel.renameConversation(conv.id, conv.title)
+                                                },
+                                                onDelete = { conv -> chatViewModel.deleteConversation(conv.id) },
+                                                onPin = { conv -> chatViewModel.togglePin(conv.id) },
+                                                onArchive = { conv -> chatViewModel.archiveConversation(conv.id) },
+                                                onUnarchive = { conv -> chatViewModel.unarchiveConversation(conv.id) },
+                                                onOpenLibrary = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.LIBRARY)
+                                                },
+                                                onOpenExplore = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.EXPLORE)
+                                                },
+                                                onOpenProjects = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.PROJECTS)
+                                                },
+                                                onOpenSettings = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    settingsStart = SettingsStartPage.ROOT
+                                                    navigate(Screen.SETTINGS)
+                                                },
+                                                onOpenHelp = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.HELP)
+                                                },
+                                                onOpenOrb = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.HUD)
+                                                },
+                                                onOpenTeams = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.TEAMS)
+                                                },
+                                                onOpenTerminal = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.TERMINAL)
+                                                },
+                                                onOpenMemory = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.MEMORY)
+                                                },
+                                                onOpenPermissions = {
+                                                    drawerScope.launch { drawerState.close() }
+                                                    navigate(Screen.PERMISSIONS)
+                                                },
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    ChatScreen(
+                                        viewModel = chatViewModel,
+                                        onBack = { popBack() },
+                                        onOpenSettings = {
+                                            settingsStart = SettingsStartPage.ROOT
+                                            navigate(Screen.SETTINGS)
+                                        },
+                                        onOpenProjects = { navigate(Screen.PROJECTS) },
+                                        onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                                        onOpenOrb = { navigate(Screen.HUD) },
+                                        onOpenTeams = { navigate(Screen.TEAMS) },
+                                        onOpenTerminal = { navigate(Screen.TERMINAL) },
+                                        onOpenMemory = { navigate(Screen.MEMORY) },
+                                    )
+                                }
+                            }
+
+                            Screen.TEAMS -> TeamsScreen(
+                                viewModel = teamsViewModel,
                                 onBack = { popBack() },
-                                onOpenSettings = {
-                                    settingsStart = SettingsStartPage.ROOT
-                                    navigate(Screen.SETTINGS)
-                                },
-                                onOpenProjects = { navigate(Screen.PROJECTS) },
+                            )
+
+                            Screen.TERMINAL -> TermuxTerminalScreen(
+                                onBack = { popBack() },
                             )
 
                             Screen.PERMISSIONS -> PermissionsScreen(

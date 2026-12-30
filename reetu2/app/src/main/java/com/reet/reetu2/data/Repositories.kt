@@ -90,8 +90,22 @@ class ChatRepository(private val db: ReetDatabase) {
         modelLabel: String,
         isError: Boolean,
         actionSteps: List<ActionStep> = emptyList(),
+        reasoningText: String = "",
+        tokensIn: Long = 0L,
+        tokensOut: Long = 0L,
+        tokensReasoning: Long = 0L,
     ) {
-        db.updateMessageResult(id, content, modelLabel, isError, actionSteps)
+        db.updateMessageResult(
+            id,
+            content,
+            modelLabel,
+            isError,
+            actionSteps,
+            reasoningText,
+            tokensIn,
+            tokensOut,
+            tokensReasoning,
+        )
         ChatSyncBus.notifyChanged()
     }
 

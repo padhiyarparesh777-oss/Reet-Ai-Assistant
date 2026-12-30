@@ -66,6 +66,7 @@ import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
@@ -493,6 +494,31 @@ private fun SettingsRoot(
         ) {
             TopBar(title = "Settings", onBack = onBack)
 
+            var settingsQuery by rememberSaveable { mutableStateOf("") }
+            val searchableItems = remember {
+                listOf(
+                    Triple("Account & Profile", "Google sign-in, name, email", SettingsPage.ACCOUNT),
+                    Triple("AI Agents", "Reet AI / Jarvis AI personality, modes, auto-switch", SettingsPage.PERSONA_AGENT),
+                    Triple("Voice & Gemini Live", "Live voice engine, barge-in, speech language", SettingsPage.VOICE),
+                    Triple("AI Models & Providers", "Groq, OpenRouter, Gemini, DeepSeek, Ollama, LM Studio", SettingsPage.PROVIDERS),
+                    Triple("Theme & HUD", "Emerald dark, Pink cute, Jarvis cyber, font scale, animations", SettingsPage.DISPLAY),
+                    Triple("Web Search & Images", "Web search endpoint, image generation provider", SettingsPage.WEB_IMAGE),
+                    Triple("Data & Usage", "Exports, token usage, local storage", SettingsPage.DATA),
+                    Triple("Security & Lock", "Biometric lock, screen privacy", SettingsPage.SECURITY),
+                    Triple("System Guardian & Logs", "Real-time AI bug hunter & error diagnostics", SettingsPage.GUARDIAN),
+                    Triple("Termux Terminal", "Local HTTP API & RUN_COMMAND Linux bridge", SettingsPage.TERMINAL),
+                    Triple("Developer Tools", "Diagnostics, Guardian, Termux Terminal", SettingsPage.DEVELOPER),
+                    Triple("Labs & Automation", "Experimental controls & background features", SettingsPage.LABS),
+                )
+            }
+            val cleanQuery = settingsQuery.trim().lowercase()
+            val searchMatches = remember(cleanQuery, searchableItems) {
+                if (cleanQuery.isEmpty()) emptyList()
+                else searchableItems.filter { (t, d, _) ->
+                    t.lowercase().contains(cleanQuery) || d.lowercase().contains(cleanQuery)
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -502,6 +528,44 @@ private fun SettingsRoot(
                     .padding(horizontal = ReetuSpacing.screenMarginList, vertical = ReetuSpacing.sm),
                 verticalArrangement = Arrangement.spacedBy(ReetuSpacing.sm),
             ) {
+                OutlinedTextField(
+                    value = settingsQuery,
+                    onValueChange = { settingsQuery = it },
+                    placeholder = { Text("Search settings…") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(ReetuRadius.md),
+                    colors = reetuTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (cleanQuery.isNotEmpty()) {
+                    SectionHeader("Search results (${searchMatches.size})")
+                    if (searchMatches.isEmpty()) {
+                        Text(
+                            text = "No matching settings.",
+                            style = type.bodySmall,
+                            color = ReetuColors.textSecondary,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        SettingsGroup {
+                            searchMatches.forEachIndexed { idx, (title, subtitle, targetPage) ->
+                                if (idx > 0) HorizontalDivider(color = ReetuColors.hairline)
+                                SettingRow(
+                                    title = title,
+                                    subtitle = subtitle,
+                                    onClick = {
+                                        settingsQuery = ""
+                                        onPage(targetPage)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    return@Column
+                }
+
                 state.message?.let { message ->
                     InlineBanner(
                         message = message,

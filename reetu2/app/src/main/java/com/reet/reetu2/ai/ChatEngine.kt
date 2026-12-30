@@ -14,6 +14,7 @@ import com.reet.reetu2.core.ProviderConfig
 import com.reet.reetu2.core.ProviderType
 import com.reet.reetu2.core.ReetuStyle
 import com.reet.reetu2.core.SearchResult
+import com.reet.reetu2.core.ThinkingPreference
 import com.reet.reetu2.data.ProviderRepository
 import com.reet.reetu2.data.UsageRepository
 import com.reet.reetu2.monitor.GuardianComponent
@@ -38,6 +39,7 @@ class ChatEngine(
         val modelLabel: String = "",
         val error: String = "",
         val usage: TokenUsage = TokenUsage(),
+        val reasoning: String = "",
         val sources: List<SearchResult> = emptyList(),
         val searchNote: String = "",
         val toolCalls: List<PhoneActionCall> = emptyList(),
@@ -166,6 +168,10 @@ class ChatEngine(
                     temperature = temperature,
                     maxTokens = if (isVoiceTurn) 480 else 2048,
                     tools = if (candidate.model.supportsToolCalling) toolSpecs else emptyList(),
+                    reasoningEffort = reasoningEffortFor(
+                        settings = routedSettings,
+                        supportsThinking = candidate.model.supportsThinking,
+                    ),
                 )
             },
             providerFor = { candidate ->
@@ -201,6 +207,7 @@ class ChatEngine(
                 text = chainResult.text,
                 modelLabel = displayLabel,
                 usage = chainResult.usage,
+                reasoning = chainResult.reasoning,
                 sources = sources,
                 searchNote = listOf(searchNote, visionNote, failoverNote)
                     .filter { it.isNotBlank() }
@@ -252,6 +259,15 @@ class ChatEngine(
     }
 
     companion object {
+
+        /** Maps the saved thinking preference to a provider reasoning effort, only for models that advertise it. */
+        fun reasoningEffortFor(settings: AppSettings, supportsThinking: Boolean): String? {
+            if (!supportsThinking) return null
+            return ThinkingPreference(
+                level = settings.thinkingLevel,
+                customTokens = settings.thinkingBudget,
+            ).reasoningEffort
+        }
 
         /**
          * Avoids ~4s slow default endpoint hops during interactive voice turns when
