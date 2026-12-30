@@ -84,6 +84,8 @@ class GeminiLiveSession(
     private val onError: ((String) -> Unit)? = null,
 ) {
 
+    enum class TurnDecision { COMPLETE, RETRY_EMPTY, FAIL_EMPTY }
+
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -157,6 +159,10 @@ class GeminiLiveSession(
 
     @Volatile
     private var lastRequestedPrompt = ""
+
+    /** Preserved user utterance across an empty-turn retry so history/captions keep the original text. */
+    @Volatile
+    private var pendingTurnUserText = ""
 
     private data class PlaybackChunk(
         val seq: Long,
@@ -322,10 +328,12 @@ class GeminiLiveSession(
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                         if (!isCurrentSeq(seq)) return
                         runCatching { webSocket.close(1000, null) }
-                        val error = if (code != 1000) {
-                            "Gemini Live closed ($code)${if (reason.isNotBlank()) ": $reason" else ""}"
-                        } else {
-                            null
+                        val error = when {
+                            code != 1000 ->
+                                "Gemini Live closed ($code)${if (reason.isNotBlank()) ": $reason" else ""}"
+                            !setupCompletedForSeq.get() ->
+                                "Gemini Live closed before setup completed ($code)"
+                            else -> null
                         }
                         terminateTransport(seq, error)
                     }
@@ -348,14 +356,37 @@ class GeminiLiveSession(
                 },
             )
             webSocket = ws
+            armSetupWatchdog(seq)
         }
     }
 
+    /**
+     * Requests an ordered text turn. Gemini Live requires waiting for `setupComplete`
+     * before sending any client message, so early calls are queued and flushed on setup.
+     */
     fun sendText(prompt: String) {
-        val ws = webSocket ?: return
         val clean = prompt.trim()
         if (clean.isEmpty()) return
-        ws.send(buildTextTurnJson(clean))
+        val seq = activeSessionSeq.get()
+        var queued = false
+        var wsToUse: WebSocket? = null
+        synchronized(sessionLock) {
+            if (webSocket == null || !isCurrentSeq(seq)) return
+            if (!setupCompletedForSeq.get()) {
+                while (pendingClientTurns.size >= 4) pendingClientTurns.removeFirst()
+                pendingClientTurns.addLast(clean)
+                queued = true
+            } else {
+                wsToUse = webSocket
+            }
+        }
+        if (queued) {
+            _state.update { it.copy(phase = GeminiLivePhase.THINKING, statusDetail = "Queued for Live…") }
+            OrbCaptionBus.publishStatus("Live ready hone ka wait…")
+            return
+        }
+        val ws = wsToUse ?: return
+        dispatchTextTurn(ws, seq, clean)
     }
 
     fun stop() {
@@ -384,6 +415,10 @@ class GeminiLiveSession(
     private fun closeActiveLocked() {
         val ws = webSocket
         webSocket = null
+        disarmSetupWatchdog()
+        disarmResponseWatchdog()
+        pendingClientTurns.clear()
+        resetTurnTracking()
         clearPlaybackQueue()
         runCatching { ws?.send(buildAudioStreamEndJson()) }
         runCatching { ws?.close(1000, "Session ended") }
@@ -392,7 +427,12 @@ class GeminiLiveSession(
     }
 
     /** Handles server-initiated close/failure exactly once and releases mic, playback and audio state. */
-    private fun terminateTransport(seq: Long, errorMessage: String?) {
+    private fun terminateTransport(
+        seq: Long,
+        errorMessage: String?,
+        fallbackPrompt: String? = null,
+        allowModelFallback: Boolean? = null,
+    ) {
         var retryModelId: String? = null
         var retrySettings: AppSettings? = null
         var retryAgent: AgentId = activeAgent
@@ -405,14 +445,19 @@ class GeminiLiveSession(
             if (!isCurrentSeq(seq)) return
             // Invalidate the session seq first so the mic loop exits and stale playback skips.
             activeSessionSeq.incrementAndGet()
+            disarmSetupWatchdog()
+            disarmResponseWatchdog()
+            pendingClientTurns.clear()
+            resetTurnTracking()
             val quotaError = errorMessage != null && com.reet.reetu2.ai.GeminiKeyPool.isQuotaFailure(errorMessage)
             if (quotaError && lastApiKey.isNotBlank()) {
                 com.reet.reetu2.ai.GeminiKeyPool.markQuotaExhausted(lastApiKey, errorMessage)
             }
+            val canModelFallback = allowModelFallback ?: !setupCompletedForSeq.get()
             val fallbackId = if (
                 errorMessage != null &&
                 !quotaError &&
-                !setupCompletedForSeq.get() &&
+                canModelFallback &&
                 lastWsUrlOverride == null
             ) {
                 GeminiVoiceCatalog.fallbackLiveModelId(activeModelId, triedModelsForSession)
@@ -423,7 +468,7 @@ class GeminiLiveSession(
                 retryModelId = fallbackId
                 retrySettings = lastSettingsForRetry
                 retryAgent = activeAgent
-                retryPrompt = pendingInitialPrompt
+                retryPrompt = fallbackPrompt?.trim()?.takeIf { it.isNotEmpty() } ?: pendingInitialPrompt
                 retryKey = lastApiKey
                 retryTools = lastToolsForRetry
                 retrySummary = lastSummaryForRetry
@@ -500,10 +545,15 @@ class GeminiLiveSession(
         val event = runCatching { parseServerEvent(raw) }.getOrNull() ?: return
         if (!isCurrentSeq(seq)) return
 
-        if (event.setupComplete) {
-            setupCompletedForSeq.set(true)
-            val queuedPrompt = pendingInitialPrompt?.trim()?.takeIf { it.isNotEmpty() }
-            pendingInitialPrompt = null
+        if (event.setupComplete && setupCompletedForSeq.compareAndSet(false, true)) {
+            disarmSetupWatchdog()
+            val queuedPrompt = synchronized(sessionLock) {
+                val lastQueued = pendingClientTurns.lastOrNull()
+                pendingClientTurns.clear()
+                val initial = pendingInitialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+                pendingInitialPrompt = null
+                lastQueued ?: initial
+            }
             _state.update {
                 it.copy(
                     phase = if (queuedPrompt != null) GeminiLivePhase.THINKING else GeminiLivePhase.LISTENING,
@@ -512,7 +562,7 @@ class GeminiLiveSession(
             }
             OrbCaptionBus.publishStatus("Live · Speak anytime")
             if (queuedPrompt != null) {
-                ws.send(buildTextTurnJson(queuedPrompt))
+                dispatchTextTurn(ws, seq, queuedPrompt)
                 scope.launch {
                     kotlinx.coroutines.delay(450L)
                     if (isCurrentSeq(seq)) startMicStreaming(ws, seq)
@@ -526,6 +576,8 @@ class GeminiLiveSession(
             playbackEpoch++
             audioQueue.clear()
             pendingTurnEnd = false
+            disarmResponseWatchdog()
+            turnAwaitingResponse = false
             flushAudioTrack()
             OrbAudioBus.clearSpeaking()
             _state.update { state ->
@@ -546,16 +598,31 @@ class GeminiLiveSession(
             val txt = userTranscriptBuf.toString().trim()
             _state.update { it.copy(userTranscript = txt) }
             OrbCaptionBus.publishUtterance(txt, final = false)
+            if (!turnAwaitingResponse) {
+                turnAwaitingResponse = true
+                turnReceivedAudio = false
+                turnReceivedAssistantText = false
+                turnHadToolCall = false
+                emptyTurnRetryUsed = false
+                lastRequestedPrompt = ""
+            }
+            if (!turnReceivedAudio && !turnReceivedAssistantText) {
+                armResponseWatchdog(seq, RESPONSE_TIMEOUT_MS)
+            }
         }
 
         if (event.outputTranscript.isNotBlank()) {
             assistantTranscriptBuf.append(event.outputTranscript)
             val txt = assistantTranscriptBuf.toString().trim()
+            turnReceivedAssistantText = true
+            disarmResponseWatchdog()
             _state.update { it.copy(assistantTranscript = txt) }
             OrbCaptionBus.publishReply(txt)
         }
 
         if (event.audioChunksBase64.isNotEmpty()) {
+            turnReceivedAudio = true
+            disarmResponseWatchdog()
             OrbAudioBus.clearListening()
             _state.update { state ->
                 if (state.phase != GeminiLivePhase.SPEAKING) state.copy(phase = GeminiLivePhase.SPEAKING) else state
@@ -568,6 +635,9 @@ class GeminiLiveSession(
         }
 
         if (event.toolCalls.isNotEmpty()) {
+            turnHadToolCall = true
+            turnAwaitingResponse = false
+            disarmResponseWatchdog()
             OrbAudioBus.clearListening()
             _state.update { it.copy(phase = GeminiLivePhase.THINKING) }
             val calls = event.toolCalls
@@ -590,7 +660,17 @@ class GeminiLiveSession(
                     responses.put(response)
                 }
                 if (isCurrentSeq(seq) && responses.length() > 0) {
-                    ws.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                    val sent = ws.send(
+                        JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString(),
+                    )
+                    if (!sent) {
+                        terminateTransport(seq, "Gemini Live tool response send failed.")
+                        return@launch
+                    }
+                    turnAwaitingResponse = true
+                    turnReceivedAudio = false
+                    turnReceivedAssistantText = false
+                    armResponseWatchdog(seq, RESPONSE_TIMEOUT_MS)
                 }
             }
         }
@@ -604,22 +684,184 @@ class GeminiLiveSession(
 
         // Extended-thinking filler turns can send turnComplete while interactionStatus stays
         // IN_PROGRESS; only finalize the transcript/phase when the interaction actually ends.
-        val turnFinished = (event.turnComplete && event.interactionStatus != "IN_PROGRESS") ||
-            event.interactionStatus == "IDLE"
+        // Proactive-audio models can instead stay silent and emit waitingForInput/IDLE.
+        val proactiveIdle = event.waitingForInput &&
+            event.interactionStatus.equals("IDLE", ignoreCase = true) &&
+            !event.turnComplete
+        val turnFinished = (event.turnComplete && event.interactionStatus != "IN_PROGRESS") || proactiveIdle
         if (turnFinished) {
-            val userText = userTranscriptBuf.toString().trim()
-            val assistantText = assistantTranscriptBuf.toString().trim()
+            handleTurnFinished(ws, seq)
+        }
+    }
+
+    private fun handleTurnFinished(ws: WebSocket, seq: Long) {
+        if (!isCurrentSeq(seq)) return
+        val userText = userTranscriptBuf.toString().trim()
+        val assistantText = assistantTranscriptBuf.toString().trim()
+        val expectedReply = turnAwaitingResponse || userText.isNotBlank() || lastRequestedPrompt.isNotBlank()
+        val hadAudio = turnReceivedAudio
+        val hadAssistantText = turnReceivedAssistantText || assistantText.isNotBlank()
+        val hadTool = turnHadToolCall
+
+        val turnUserText = userText
+            .ifBlank { pendingTurnUserText }
+            .ifBlank { lastRequestedPrompt }
+        val retryBase = turnUserText
+        when (
+            decideTurnCompletion(
+                expectedReply = expectedReply,
+                hadAudio = hadAudio,
+                hadAssistantText = hadAssistantText,
+                hadTool = hadTool,
+                retryUsed = emptyTurnRetryUsed,
+                retryBaseAvailable = retryBase.isNotBlank(),
+            )
+        ) {
+            TurnDecision.RETRY_EMPTY -> {
+                // Proactive audio can silently drop a turn; retry once with an explicit instruction.
+                emptyTurnRetryUsed = true
+                pendingTurnUserText = retryBase
+                turnAwaitingResponse = true
+                turnReceivedAudio = false
+                turnReceivedAssistantText = false
+                turnHadToolCall = false
+                userTranscriptBuf.setLength(0)
+                assistantTranscriptBuf.setLength(0)
+                _state.update {
+                    it.copy(phase = GeminiLivePhase.THINKING, statusDetail = "Live reply retry…")
+                }
+                OrbCaptionBus.publishStatus("Live reply retry…")
+                val sent = ws.send(buildTextTurnJson(buildRetryPrompt(retryBase)))
+                if (!sent) {
+                    terminateTransport(seq, "Gemini Live reply send failed.", fallbackPrompt = retryBase)
+                } else {
+                    armResponseWatchdog(seq, RETRY_TIMEOUT_MS)
+                }
+                return
+            }
+            TurnDecision.FAIL_EMPTY -> {
+                terminateTransport(
+                    seq,
+                    "Gemini Live se koi spoken reply nahi aaya. Dobara bolein ya Live model badlein.",
+                    fallbackPrompt = retryBase,
+                    allowModelFallback = true,
+                )
+                return
+            }
+            TurnDecision.COMPLETE -> Unit
+        }
+
+        userTranscriptBuf.setLength(0)
+        assistantTranscriptBuf.setLength(0)
+        if (turnUserText.isNotBlank() || assistantText.isNotBlank()) {
+            onTurnCompleted?.invoke(activeAgent, turnUserText, assistantText, activeModelId)
+        }
+        disarmResponseWatchdog()
+        resetTurnTracking()
+        pendingTurnEnd = true
+        pendingTurnEndSeq = seq
+        // Phase switches back to LISTENING only after queued playback drains,
+        // so the orb never shows LISTENING while audio is still speaking.
+        scheduleAudioDrain()
+    }
+
+    private fun dispatchTextTurn(ws: WebSocket, seq: Long, text: String) {
+        if (!isCurrentSeq(seq)) return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val sent = ws.send(buildTextTurnJson(clean))
+        if (!sent) {
+            terminateTransport(seq, "Gemini Live message send failed.")
+            return
+        }
+        userTranscriptBuf.setLength(0)
+        assistantTranscriptBuf.setLength(0)
+        lastRequestedPrompt = clean
+        pendingTurnUserText = clean
+        turnAwaitingResponse = true
+        turnReceivedAudio = false
+        turnReceivedAssistantText = false
+        turnHadToolCall = false
+        emptyTurnRetryUsed = false
+        OrbAudioBus.clearListening()
+        _state.update { it.copy(phase = GeminiLivePhase.THINKING, statusDetail = "Soch raha hoon…") }
+        armResponseWatchdog(seq, RESPONSE_TIMEOUT_MS)
+    }
+
+    private fun handleResponseTimeout(seq: Long) {
+        if (!isCurrentSeq(seq)) return
+        if (!turnAwaitingResponse) return
+        if (turnReceivedAudio || turnReceivedAssistantText || turnHadToolCall) return
+        val phase = _state.value.phase
+        if (phase == GeminiLivePhase.ERROR || phase == GeminiLivePhase.DISCONNECTED) return
+        val ws = webSocket ?: return
+        val retryBase = userTranscriptBuf.toString().trim()
+            .ifBlank { pendingTurnUserText }
+            .ifBlank { lastRequestedPrompt }
+        if (!emptyTurnRetryUsed && retryBase.isNotBlank()) {
+            emptyTurnRetryUsed = true
+            pendingTurnUserText = retryBase
             userTranscriptBuf.setLength(0)
             assistantTranscriptBuf.setLength(0)
-            if (userText.isNotBlank() || assistantText.isNotBlank()) {
-                onTurnCompleted?.invoke(activeAgent, userText, assistantText, activeModelId)
+            _state.update {
+                it.copy(phase = GeminiLivePhase.THINKING, statusDetail = "Live reply retry…")
             }
-            pendingTurnEnd = true
-            pendingTurnEndSeq = seq
-            // Phase switches back to LISTENING only after queued playback drains,
-            // so the orb never shows LISTENING while audio is still speaking.
-            scheduleAudioDrain()
+            OrbCaptionBus.publishStatus("Live reply retry…")
+            val sent = ws.send(buildTextTurnJson(buildRetryPrompt(retryBase)))
+            if (!sent) {
+                terminateTransport(seq, "Gemini Live reply send failed.", fallbackPrompt = retryBase)
+                return
+            }
+            armResponseWatchdog(seq, RETRY_TIMEOUT_MS)
+        } else {
+            terminateTransport(
+                seq,
+                "Gemini Live reply timeout — koi spoken reply nahi aaya. Network ya Live model check karein.",
+                fallbackPrompt = retryBase,
+                allowModelFallback = true,
+            )
         }
+    }
+
+    private fun armResponseWatchdog(seq: Long, delayMs: Long) {
+        responseWatchdogJob?.cancel()
+        val generation = watchdogGeneration.incrementAndGet()
+        responseWatchdogJob = scope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            if (!isCurrentSeq(seq) || generation != watchdogGeneration.get()) return@launch
+            handleResponseTimeout(seq)
+        }
+    }
+
+    private fun disarmResponseWatchdog() {
+        watchdogGeneration.incrementAndGet()
+        responseWatchdogJob?.cancel()
+        responseWatchdogJob = null
+    }
+
+    private fun armSetupWatchdog(seq: Long) {
+        setupWatchdogJob?.cancel()
+        setupWatchdogJob = scope.launch {
+            kotlinx.coroutines.delay(SETUP_TIMEOUT_MS)
+            if (isCurrentSeq(seq) && !setupCompletedForSeq.get()) {
+                terminateTransport(seq, "Gemini Live setup timeout (${SETUP_TIMEOUT_MS / 1000}s).")
+            }
+        }
+    }
+
+    private fun disarmSetupWatchdog() {
+        setupWatchdogJob?.cancel()
+        setupWatchdogJob = null
+    }
+
+    private fun resetTurnTracking() {
+        turnAwaitingResponse = false
+        turnReceivedAudio = false
+        turnReceivedAssistantText = false
+        turnHadToolCall = false
+        emptyTurnRetryUsed = false
+        lastRequestedPrompt = ""
+        pendingTurnUserText = ""
     }
 
     private fun enqueueAudioChunk(seq: Long, samples: ShortArray) {
@@ -643,7 +885,12 @@ class GeminiLiveSession(
                 val chunk = audioQueue.poll()
                 if (chunk != null) {
                     if (isCurrentSeq(chunk.seq) && chunk.epoch == playbackEpoch) {
-                        playLivePcmChunk(chunk)
+                        val played = playLivePcmChunk(chunk)
+                        if (!played) {
+                            audioDrainScheduled.set(false)
+                            terminateTransport(chunk.seq, "Gemini Live audio playback failed on this device.")
+                            return
+                        }
                     }
                     continue
                 }
@@ -790,10 +1037,16 @@ class GeminiLiveSession(
         micJob = job
     }
 
-    /** Must be called while holding [audioLock]. */
-    private fun ensureOutputTrackLocked(): AudioTrack {
+    /** Must be called while holding [audioLock]. Returns null if the device cannot play audio. */
+    private fun ensureOutputTrackLocked(): AudioTrack? {
         val existing = audioTrack
-        if (existing != null) return existing
+        if (existing != null) {
+            if (existing.state == AudioTrack.STATE_INITIALIZED) return existing
+            runCatching { existing.release() }
+            audioTrack = null
+            VoiceSpeakerOutput.release(loudnessEnhancer)
+            loudnessEnhancer = null
+        }
         val minBuf = AudioTrack.getMinBufferSize(
             GeminiVoiceCatalog.OUTPUT_SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -805,21 +1058,35 @@ class GeminiLiveSession(
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
-        val track = AudioTrack(
-            attrs,
-            fmt,
-            minBuf * 2,
-            AudioTrack.MODE_STREAM,
-            AudioManager.AUDIO_SESSION_ID_GENERATE,
-        )
+        val track = runCatching {
+            AudioTrack(
+                attrs,
+                fmt,
+                minBuf * 2,
+                AudioTrack.MODE_STREAM,
+                AudioManager.AUDIO_SESSION_ID_GENERATE,
+            )
+        }.getOrNull() ?: return null
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            return null
+        }
         // Route Live duplex voice to the main bottom speaker and keep AEC on the communication path.
         loudnessEnhancer = VoiceSpeakerOutput.routeLiveDuplexToLoudspeaker(appContext, track)
-        runCatching { track.play() }
+        val playStarted = runCatching { track.play() }.isSuccess &&
+            track.playState == AudioTrack.PLAYSTATE_PLAYING
+        if (!playStarted) {
+            VoiceSpeakerOutput.release(loudnessEnhancer)
+            loudnessEnhancer = null
+            runCatching { track.release() }
+            return null
+        }
         audioTrack = track
         return track
     }
 
-    private fun playLivePcmChunk(chunk: PlaybackChunk) {
+    /** Returns false when audio playback failed and the session should report an honest error. */
+    private fun playLivePcmChunk(chunk: PlaybackChunk): Boolean {
         val samples = WavAudioCodec.boostSpeechPcm16(
             chunk.samples,
             gain = VoiceSpeakerOutput.pcmBoostGain(appContext),
@@ -827,7 +1094,7 @@ class GeminiLiveSession(
         val sliceSize = 960 // 40 ms @ 24 kHz for fluid LiveMicWaveform & Core orb sync
         var pos = 0
         while (pos < samples.size) {
-            if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return
+            if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return true
             val n = min(sliceSize, samples.size - pos)
             val bands = CoreAudioAnalysis.bandsFromPcm16(
                 samples,
@@ -840,37 +1107,63 @@ class GeminiLiveSession(
             // Use non-blocking writes and never hold [audioLock] across a blocking write,
             // so stop()/barge-in teardown can never stall the main thread or wait for buffer space.
             var writtenTotal = 0
+            var fullBufferRetries = 0
             while (writtenTotal < n) {
-                if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return
+                if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return true
+                var trackMissing = false
                 val written = synchronized(audioLock) {
-                    if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return
+                    if (!isCurrentSeq(chunk.seq) || chunk.epoch != playbackEpoch) return true
                     val track = ensureOutputTrackLocked()
-                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        runCatching { track.play() }
+                    if (track == null) {
+                        trackMissing = true
+                        -1
+                    } else {
+                        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            val resumed = runCatching { track.play() }.isSuccess &&
+                                track.playState == AudioTrack.PLAYSTATE_PLAYING
+                            if (!resumed) {
+                                trackMissing = true
+                                -1
+                            } else {
+                                runCatching {
+                                    track.write(
+                                        samples,
+                                        pos + writtenTotal,
+                                        n - writtenTotal,
+                                        AudioTrack.WRITE_NON_BLOCKING,
+                                    )
+                                }.getOrDefault(-1)
+                            }
+                        } else {
+                            runCatching {
+                                track.write(
+                                    samples,
+                                    pos + writtenTotal,
+                                    n - writtenTotal,
+                                    AudioTrack.WRITE_NON_BLOCKING,
+                                )
+                            }.getOrDefault(-1)
+                        }
                     }
-                    runCatching {
-                        track.write(
-                            samples,
-                            pos + writtenTotal,
-                            n - writtenTotal,
-                            AudioTrack.WRITE_NON_BLOCKING,
-                        )
-                    }.getOrDefault(-1)
                 }
-                if (written < 0) return
+                if (trackMissing || written < 0) return false
                 if (written == 0) {
+                    fullBufferRetries++
+                    if (fullBufferRetries > 2_000) return false
                     // Output buffer is full — yield briefly outside the lock and retry.
                     try {
                         Thread.sleep(4L)
                     } catch (_: InterruptedException) {
-                        return
+                        return true
                     }
                     continue
                 }
+                fullBufferRetries = 0
                 writtenTotal += written
             }
             pos += n
         }
+        return true
     }
 
     private fun flushAudioTrack() {
@@ -909,12 +1202,40 @@ class GeminiLiveSession(
     }
 
     companion object {
+        private const val RESPONSE_TIMEOUT_MS = 15_000L
+        private const val RETRY_TIMEOUT_MS = 12_000L
+        private const val SETUP_TIMEOUT_MS = 15_000L
+
+        private fun buildRetryPrompt(userText: String): String =
+            "Your previous response was empty or missing. Respond now to the user with a short, " +
+                "natural spoken answer. Never stay silent. User said: $userText"
+
+        /**
+         * A turn that was expected to produce a spoken reply must never end silently.
+         * One explicit retry is allowed (proactive audio can drop a turn); a second
+         * empty turn is surfaced as an honest error instead of returning to Ready.
+         */
+        internal fun decideTurnCompletion(
+            expectedReply: Boolean,
+            hadAudio: Boolean,
+            hadAssistantText: Boolean,
+            hadTool: Boolean,
+            retryUsed: Boolean,
+            retryBaseAvailable: Boolean,
+        ): TurnDecision {
+            if (!expectedReply) return TurnDecision.COMPLETE
+            if (hadAudio || hadAssistantText || hadTool) return TurnDecision.COMPLETE
+            return if (!retryUsed && retryBaseAvailable) TurnDecision.RETRY_EMPTY else TurnDecision.FAIL_EMPTY
+        }
+
         data class ParsedToolCall(val id: String, val name: String, val args: Map<String, String>)
 
         data class ParsedServerEvent(
             val setupComplete: Boolean = false,
             val interrupted: Boolean = false,
             val turnComplete: Boolean = false,
+            val generationComplete: Boolean = false,
+            val waitingForInput: Boolean = false,
             val interactionStatus: String = "",
             val inputTranscript: String = "",
             val outputTranscript: String = "",
@@ -1005,9 +1326,29 @@ class GeminiLiveSession(
                 .put("realtimeInput", JSONObject().put("audioStreamEnd", true))
                 .toString()
 
+        /**
+         * Ordered client turn. Unlike concurrent `realtimeInput` streams, `clientContent`
+         * with `turnComplete=true` is ordered relative to audio and interrupts current
+         * generation, so the Live model reliably answers a text prompt.
+         */
         fun buildTextTurnJson(text: String): String =
             JSONObject()
-                .put("realtimeInput", JSONObject().put("text", text))
+                .put(
+                    "clientContent",
+                    JSONObject()
+                        .put(
+                            "turns",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put(
+                                        "parts",
+                                        JSONArray().put(JSONObject().put("text", text)),
+                                    ),
+                            ),
+                        )
+                        .put("turnComplete", true),
+                )
                 .toString()
 
         fun parseServerEvent(raw: String): ParsedServerEvent {
@@ -1016,6 +1357,8 @@ class GeminiLiveSession(
             val sc = root.optJSONObject("serverContent")
             val interrupted = sc?.optBoolean("interrupted", false) ?: false
             val turnComplete = sc?.optBoolean("turnComplete", false) ?: false
+            val generationComplete = sc?.optBoolean("generationComplete", false) ?: false
+            val waitingForInput = sc?.optBoolean("waitingForInput", false) ?: false
             val status = sc?.optString("interactionStatus")?.takeIf { it.isNotBlank() }
                 ?: root.optString("interactionStatus")
             val inTr = sc?.optJSONObject("inputTranscription")?.optString("text").orEmpty()
@@ -1069,6 +1412,8 @@ class GeminiLiveSession(
                 setupComplete = setupDone,
                 interrupted = interrupted,
                 turnComplete = turnComplete,
+                generationComplete = generationComplete,
+                waitingForInput = waitingForInput,
                 interactionStatus = status,
                 inputTranscript = inTr,
                 outputTranscript = outTr,

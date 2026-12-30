@@ -192,24 +192,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var memoriesSeededOnce = false
 
-    private val fallbackTts: AndroidFallbackTts by lazy {
-        AndroidFallbackTts(app) { active ->
-            _state.update { current ->
-                if (current.speaking == active && (!active || !current.speechPending)) {
-                    current
-                } else {
-                    current.copy(
-                        speaking = active,
-                        speechPending = if (active) false else current.speechPending,
-                    )
-                }
-            }
-        }
-    }
-
-    fun warmUpVoiceEngine() {
-        fallbackTts.warmUp()
-    }
+    /**
+     * Voice output is Gemini Live only. Reetu2.0 intentionally never uses Android's
+     * built-in default TTS; warm-up is a no-op kept for call sites.
+     */
+    fun warmUpVoiceEngine() = Unit
 
     fun isLiveStarting(): Boolean = liveStartJob?.isActive == true
 
@@ -2861,20 +2848,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             liveSession().sendText("Read this out clearly: ${AgentLoopRunner.conciseSpokenText(message.content)}")
             return
         }
-        speechJob?.cancel()
-        val current = settings
-        val agent = AgentConfigPolicy.activeAgent(current)
-        _state.update { it.copy(speechPending = true) }
-        speechJob = viewModelScope.launch {
-            val started = fallbackTts.speak(
-                text = AgentLoopRunner.conciseSpokenText(message.content),
-                agentId = agent,
-                languageTag = current.speechLanguage,
-                queueFlush = true,
+        _state.update {
+            it.copy(
+                banner = "Tap the orb for live voice via Gemini Live AI Agents.",
+                speechPending = false,
             )
-            if (!started) {
-                _state.update { it.copy(speechPending = false, speaking = false) }
-            }
         }
     }
 
@@ -2889,35 +2867,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
-        if (!ttsPlaybackAllowed || text.isBlank() || geminiLiveSession?.isActive() == true) return
-        val agent = AgentConfigPolicy.activeAgent(current)
-        fallbackTts.speak(
-            text = AgentLoopRunner.conciseSpokenText(text),
-            agentId = agent,
-            languageTag = current.speechLanguage,
-            queueFlush = false,
-        )
+        // Gemini Live handles spoken output; no Android default TTS fallback is allowed.
     }
 
     private suspend fun speakText(text: String, current: AppSettings) {
-        if (!ttsPlaybackAllowed || text.isBlank() || geminiLiveSession?.isActive() == true) return
-        val agent = AgentConfigPolicy.activeAgent(current)
-        _state.update { it.copy(speechPending = true) }
-        val started = fallbackTts.speak(
-            text = AgentLoopRunner.conciseSpokenText(text),
-            agentId = agent,
-            languageTag = current.speechLanguage,
-            queueFlush = true,
-        )
-        if (!started) {
-            _state.update { it.copy(speechPending = false, speaking = false) }
-        }
+        // Gemini Live handles spoken output; no Android default TTS fallback is allowed.
     }
 
     fun stopSpeaking() {
         speechJob?.cancel()
         speechJob = null
-        fallbackTts.stop()
         _state.update { current ->
             if (current.speechPending || current.speaking) current.copy(speechPending = false, speaking = false) else current
         }
@@ -2958,7 +2917,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (reportsForegroundTurnBus) ReetForegroundTurnBus.clear()
         reportsForegroundTurnBus = false
         speechJob?.cancel()
-        fallbackTts.shutdown()
         geminiLiveSession?.shutdown()
         requestGuard.cancelActive()
         streamingJob?.cancel()

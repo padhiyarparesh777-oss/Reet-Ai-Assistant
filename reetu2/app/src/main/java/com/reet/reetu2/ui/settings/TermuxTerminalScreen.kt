@@ -132,7 +132,7 @@ internal fun TermuxTerminalScreen(onBack: () -> Unit) {
         apiUrl = normalizedUrl
         apiToken = cleanToken
         if (cleanToken.isBlank()) {
-            secrets.clear(SecretsStore.KEY_TERMINAL_TOKEN)
+            secrets.remove(SecretsStore.KEY_TERMINAL_TOKEN)
         } else {
             secrets.put(SecretsStore.KEY_TERMINAL_TOKEN, cleanToken)
         }

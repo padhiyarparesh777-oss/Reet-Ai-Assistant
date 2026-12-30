@@ -201,6 +201,11 @@ object GeminiVoiceCatalog {
         val languageRule = "Understand Hindi, Hinglish (Hindi words in Latin script mixed with English), and English. " +
             "Always reply in the same language and style the user just used — if they speak Hindi or Hinglish, " +
             "answer in natural conversational Hindi/Hinglish with clear Indian pronunciation; never force English-only."
+        val responseRule = "CRITICAL live-voice rule: ALWAYS answer the user with a direct, audible spoken response. " +
+            "Never stay silent, never ignore the user, and never finish a turn without speaking. " +
+            "Some Live models have proactive audio enabled, so you must explicitly respond whenever the user speaks " +
+            "or sends a message. Even for short words (haan, nahi, ok, ruk, chalo) or after using a device tool, " +
+            "say a brief natural answer out loud. Never return empty audio or a text-only turn."
         val preferred = settings.language.trim()
         val speechPref = settings.speechLanguage.trim()
         val preferredRule = when {
@@ -215,6 +220,6 @@ object GeminiVoiceCatalog {
         val telemetryBlock = if (liveDeviceSummary.isNotBlank()) "\n\n$liveDeviceSummary" else ""
         val extra = settings.customInstructions.trim()
         val tail = if (extra.isNotBlank()) "\n\nCustom user instructions:\n$extra" else ""
-        return "$base\n$languageRule$preferredRule$telemetryBlock$tail"
+        return "$base\n$responseRule\n$languageRule$preferredRule$telemetryBlock$tail"
     }
 }

@@ -220,15 +220,39 @@ class GeminiVoiceAndLiveTests {
                 .getJSONObject("realtimeInput")
                 .getBoolean("audioStreamEnd"),
         )
+        val textTurn = JSONObject(GeminiLiveSession.buildTextTurnJson("hello live"))
+            .getJSONObject("clientContent")
+        assertTrue(textTurn.getBoolean("turnComplete"))
+        val turnObj = textTurn.getJSONArray("turns").getJSONObject(0)
+        assertEquals("user", turnObj.getString("role"))
         assertEquals(
             "hello live",
-            JSONObject(GeminiLiveSession.buildTextTurnJson("hello live"))
-                .getJSONObject("realtimeInput")
-                .getString("text"),
+            turnObj.getJSONArray("parts").getJSONObject(0).getString("text"),
+        )
+        assertFalse(
+            "Text prompts must use ordered clientContent instead of realtimeInput.text",
+            JSONObject(GeminiLiveSession.buildTextTurnJson("hello live")).has("realtimeInput"),
         )
 
         val setupEvent = GeminiLiveSession.parseServerEvent("""{"setupComplete":{}}""")
         assertTrue(setupEvent.setupComplete)
+
+        val idleEvent = GeminiLiveSession.parseServerEvent(
+            JSONObject()
+                .put(
+                    "serverContent",
+                    JSONObject()
+                        .put("turnComplete", true)
+                        .put("generationComplete", true)
+                        .put("waitingForInput", true)
+                        .put("interactionStatus", "IDLE"),
+                )
+                .toString(),
+        )
+        assertTrue(idleEvent.turnComplete)
+        assertTrue(idleEvent.generationComplete)
+        assertTrue(idleEvent.waitingForInput)
+        assertEquals("IDLE", idleEvent.interactionStatus)
 
         val audioB64 = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4))
         val richEvent = GeminiLiveSession.parseServerEvent(
@@ -349,6 +373,8 @@ class GeminiVoiceAndLiveTests {
             assertTrue(instruction.contains("Hindi"))
             assertTrue(instruction.contains("Hinglish"))
             assertTrue(instruction.contains("same language"))
+            assertTrue(instruction.contains("ALWAYS answer"))
+            assertTrue(instruction.contains("Never stay silent"))
         }
         val hinglishInstruction = GeminiVoiceCatalog.buildLiveSystemInstruction(
             agentId = AgentId.JARVIS,
@@ -433,6 +459,49 @@ class GeminiVoiceAndLiveTests {
             JSONObject().put("interactionStatus", "IDLE").toString(),
         )
         assertEquals("IDLE", rootStatus.interactionStatus)
+    }
+
+    @Test
+    fun emptyLiveTurnRetriesOnceThenFailsHonestly() {
+        // No expected reply -> normal completion (e.g. idle/server turnComplete).
+        assertEquals(
+            GeminiLiveSession.TurnDecision.COMPLETE,
+            GeminiLiveSession.decideTurnCompletion(
+                expectedReply = false,
+                hadAudio = false,
+                hadAssistantText = false,
+                hadTool = false,
+                retryUsed = false,
+                retryBaseAvailable = true,
+            ),
+        )
+        // Expected reply with audio/transcript/tool -> complete.
+        assertEquals(
+            GeminiLiveSession.TurnDecision.COMPLETE,
+            GeminiLiveSession.decideTurnCompletion(true, true, false, false, false, true),
+        )
+        assertEquals(
+            GeminiLiveSession.TurnDecision.COMPLETE,
+            GeminiLiveSession.decideTurnCompletion(true, false, true, false, false, true),
+        )
+        assertEquals(
+            GeminiLiveSession.TurnDecision.COMPLETE,
+            GeminiLiveSession.decideTurnCompletion(true, false, false, true, false, true),
+        )
+        // Empty turn with retry available -> retry once.
+        assertEquals(
+            GeminiLiveSession.TurnDecision.RETRY_EMPTY,
+            GeminiLiveSession.decideTurnCompletion(true, false, false, false, false, true),
+        )
+        // Retry already used or no prompt -> honest failure instead of silent Ready.
+        assertEquals(
+            GeminiLiveSession.TurnDecision.FAIL_EMPTY,
+            GeminiLiveSession.decideTurnCompletion(true, false, false, false, true, true),
+        )
+        assertEquals(
+            GeminiLiveSession.TurnDecision.FAIL_EMPTY,
+            GeminiLiveSession.decideTurnCompletion(true, false, false, false, false, false),
+        )
     }
 
     @Test
