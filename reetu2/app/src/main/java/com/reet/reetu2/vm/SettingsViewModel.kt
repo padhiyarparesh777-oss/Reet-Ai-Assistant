@@ -70,7 +70,8 @@ data class ProviderUiState(
         return if (config.type.requiresKey) {
             val hasPresetGroq = config.type == ProviderType.GROQ && BuildConfig.PRESET_GROQ_KEY.isNotBlank()
             val hasPresetGemini = config.type == ProviderType.GEMINI && BuildConfig.PRESET_GEMINI_KEY.isNotBlank()
-            config.baseUrl.isNotBlank() && (hasKey || hasPresetGroq || hasPresetGemini)
+            val hasPresetOpenRouter = config.type == ProviderType.OPENROUTER && BuildConfig.PRESET_OPENROUTER_KEY.isNotBlank()
+            config.baseUrl.isNotBlank() && (hasKey || hasPresetGroq || hasPresetGemini || hasPresetOpenRouter)
         } else {
             config.baseUrl.isNotBlank()
         }
@@ -376,6 +377,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val presetNote = when {
                 config.type == ProviderType.GROQ && hasKey -> " Built-in preset Groq key may still be used."
                 config.type == ProviderType.GEMINI && hasKey -> " Built-in preset Gemini key may still be used."
+                config.type == ProviderType.OPENROUTER && hasKey -> " Built-in preset OpenRouter key may still be used."
                 else -> ""
             }
             _state.update { current ->
@@ -983,15 +985,29 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         model = config.model.ifBlank { "test" },
                         systemPrompt = "You are a health check.",
                         turns = listOf(ChatTurn("user", "Reply with the single word OK.")),
-                        maxTokens = if (com.reet.reetu2.ai.OpenAiCompatibleProvider.isReasoningModel(config.model)) 160 else 16,
+                        maxTokens = if (
+                            com.reet.reetu2.ai.OpenAiCompatibleProvider.isReasoningModel(config.model) ||
+                            config.type == ProviderType.OPENROUTER
+                        ) {
+                            160
+                        } else {
+                            16
+                        },
                     ),
                 ) { }
             }
             val message = when (reply) {
-                is ProviderReply.Success -> if (config.type == ProviderType.GEMINI && keySlotCount > 1) {
-                    "Connected. ${config.label} answered ($keySlotCount keys pooled & auto-rotating)."
-                } else {
-                    "Connected. ${config.label} answered."
+                is ProviderReply.Success -> {
+                    val base = if (config.type == ProviderType.GEMINI && keySlotCount > 1) {
+                        "Connected. ${config.label} answered ($keySlotCount keys pooled & auto-rotating)."
+                    } else {
+                        "Connected. ${config.label} answered."
+                    }
+                    if (config.type == ProviderType.OPENROUTER && reply.usage.reasoning > 0) {
+                        "$base (${reply.usage.reasoning} reasoning tokens)"
+                    } else {
+                        base
+                    }
                 }
                 is ProviderReply.Failure -> reply.message
             }

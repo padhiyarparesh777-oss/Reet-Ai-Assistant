@@ -107,7 +107,7 @@ object ProviderRouter {
             visionSupported = false,
             switchedForVision = false,
             capabilityNotice = "Active model (${primary.label}) image/screen vision support nahi karta — " +
-                "Accessibility text context use kar rahi hoon. Live visual vision ke liye Gemini, OpenAI, Claude, ya Groq key configure karein.",
+                "Accessibility text context use kar rahi hoon. Live visual vision ke liye Gemini, OpenRouter, OpenAI, Claude, ya Groq key configure karein.",
         )
     }
 

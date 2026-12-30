@@ -559,6 +559,7 @@ class SystemGuardian(
             ProviderType.FREELLMAPI,
             ProviderType.GROQ,
             ProviderType.GEMINI,
+            ProviderType.OPENROUTER,
         )
         val candidates = runCatching {
             val settings = settingsRepository.current()
@@ -572,15 +573,22 @@ class SystemGuardian(
                 apiKeyFor = { providerRepository.apiKey(it) },
                 presetGroqKey = BuildConfig.PRESET_GROQ_KEY,
                 presetGeminiKey = BuildConfig.PRESET_GEMINI_KEY,
+                presetOpenRouterKey = BuildConfig.PRESET_OPENROUTER_KEY,
             )
-                .filter { !it.useProxy && it.config.type in freeTypes }
+                .filter {
+                    !it.useProxy &&
+                        it.config.type in freeTypes &&
+                        (it.config.type != ProviderType.OPENROUTER ||
+                            it.model.id.trim().endsWith(":free", ignoreCase = true))
+                }
                 .sortedBy {
                     when (it.config.type) {
                         ProviderType.FREELLMAPI -> 0
                         ProviderType.GROQ -> 1
                         ProviderType.GEMINI -> 2
-                        ProviderType.FREE -> 3
-                        else -> 4
+                        ProviderType.OPENROUTER -> 3
+                        ProviderType.FREE -> 4
+                        else -> 5
                     }
                 }
         }.getOrElse { emptyList() }

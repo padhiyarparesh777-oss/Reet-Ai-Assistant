@@ -35,6 +35,17 @@ object ProviderFactory {
             ProviderType.FREELLMAPI,
             -> OpenAiCompatibleProvider(config.baseUrl, apiKey, label = config.label)
 
+            ProviderType.OPENROUTER -> OpenAiCompatibleProvider(
+                baseUrl = config.baseUrl,
+                apiKey = apiKey,
+                extraHeaders = mapOf(
+                    "X-Title" to "Reetu2.0",
+                    "HTTP-Referer" to "https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant",
+                ),
+                label = config.label,
+                includeStreamUsage = true,
+            )
+
             ProviderType.FREE -> FreeAiProvider(config.baseUrl, apiKey, label = config.label)
 
             ProviderType.CUSTOM ->

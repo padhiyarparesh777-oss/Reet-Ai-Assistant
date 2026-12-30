@@ -128,6 +128,7 @@ enum class ProviderType(val label: String) {
     GEMINI("Google Gemini"),
     ANTHROPIC("Anthropic"),
     GROQ("Groq"),
+    OPENROUTER("OpenRouter"),
     FREE("Free (No Key)"),
     FREELLMAPI("FreeLLMAPI"),
     OPENAI_COMPATIBLE("OpenAI-compatible"),

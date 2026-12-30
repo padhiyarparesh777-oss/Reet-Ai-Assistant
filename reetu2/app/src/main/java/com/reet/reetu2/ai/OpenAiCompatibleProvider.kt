@@ -14,6 +14,7 @@ class OpenAiCompatibleProvider(
     private val apiKey: String,
     private val extraHeaders: Map<String, String> = emptyMap(),
     override val label: String = "OpenAI-compatible",
+    internal val includeStreamUsage: Boolean = false,
 ) : AiProvider {
 
     override suspend fun stream(
@@ -87,46 +88,30 @@ class OpenAiCompatibleProvider(
             putAll(extraHeaders)
         }
 
-        val messages = JSONArray()
-        if (request.systemPrompt.isNotBlank()) {
-            messages.put(JSONObject().put("role", "system").put("content", request.systemPrompt))
-        }
-        request.turns.forEach { turn ->
-            messages.put(
-                JSONObject()
-                    .put("role", turn.role)
-                    .put("content", turnContent(turn)),
-            )
-        }
-
-        val body = JSONObject()
-            .put("model", request.model)
-            .put("messages", messages)
-            .put("stream", true)
-            .put(if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens", request.maxTokens)
-        if (includeTemperature) {
-            body.put("temperature", request.temperature)
-        }
-        if (includeReasoningEffort) {
-            defaultReasoningEffort(request.model)?.let { effort ->
-                body.put("reasoning_effort", effort)
-            }
-        }
-
-        if (includeTools && request.tools.isNotEmpty()) {
-            val toolsArr = JSONArray()
-            ProviderRouter.buildOpenAiToolSchemas(request.tools).forEach { toolsArr.put(it) }
-            body.put("tools", toolsArr)
-            body.put("tool_choice", "auto")
-        }
+        val body = buildRequestBody(
+            request = request,
+            includeTools = includeTools,
+            includeTemperature = includeTemperature,
+            includeReasoningEffort = includeReasoningEffort,
+            useMaxCompletionTokens = useMaxCompletionTokens,
+            includeStreamUsage = includeStreamUsage,
+        )
 
         val builder = StringBuilder()
         val toolAccumulators = linkedMapOf<Int, MutableToolBuffer>()
         var lastFinishReason = ""
+        var usagePrompt: Long? = null
+        var usageCompletion: Long? = null
+        var usageReasoning: Long = 0L
         val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
             val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@postAndStream
             if (json.has("error") && !json.isNull("error")) {
                 throw IllegalStateException(streamErrorMessage(json))
+            }
+            parseStreamUsage(json)?.let { usage ->
+                usage.promptTokens?.let { usagePrompt = it }
+                usage.completionTokens?.let { usageCompletion = it }
+                usage.reasoningTokens?.let { if (it > usageReasoning) usageReasoning = it }
             }
             val choices = json.optJSONArray("choices")
             if (choices != null && choices.length() > 0) {
@@ -192,8 +177,9 @@ class OpenAiCompatibleProvider(
         return ProviderReply.Success(
             text = text,
             usage = TokenUsage(
-                input = HttpSse.estimateTokensFromChars(promptLength),
-                output = HttpSse.estimateTokens(text),
+                input = usagePrompt ?: HttpSse.estimateTokensFromChars(promptLength),
+                output = usageCompletion ?: HttpSse.estimateTokens(text),
+                reasoning = usageReasoning,
             ),
             toolCalls = toolCalls,
         )
@@ -261,23 +247,100 @@ class OpenAiCompatibleProvider(
         return "Provider reported a streaming error."
     }
 
-    private fun turnContent(turn: ChatTurn): Any {
-        if (turn.imageDataUris.isEmpty()) return turn.text
-        val parts = JSONArray()
-        if (turn.text.isNotBlank()) {
-            parts.put(JSONObject().put("type", "text").put("text", turn.text))
+    companion object {
+        internal data class StreamUsage(
+            val promptTokens: Long? = null,
+            val completionTokens: Long? = null,
+            val reasoningTokens: Long? = null,
+        )
+
+        internal fun buildRequestBody(
+            request: ChatRequest,
+            includeTools: Boolean,
+            includeTemperature: Boolean,
+            includeReasoningEffort: Boolean,
+            useMaxCompletionTokens: Boolean,
+            includeStreamUsage: Boolean,
+        ): JSONObject {
+            val messages = JSONArray()
+            if (request.systemPrompt.isNotBlank()) {
+                messages.put(JSONObject().put("role", "system").put("content", request.systemPrompt))
+            }
+            request.turns.forEach { turn ->
+                messages.put(
+                    JSONObject()
+                        .put("role", turn.role)
+                        .put("content", turnContent(turn)),
+                )
+            }
+
+            val body = JSONObject()
+                .put("model", request.model)
+                .put("messages", messages)
+                .put("stream", true)
+                .put(if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens", request.maxTokens)
+            if (includeStreamUsage) {
+                body.put("stream_options", JSONObject().put("include_usage", true))
+            }
+            if (includeTemperature) {
+                body.put("temperature", request.temperature)
+            }
+            if (includeReasoningEffort) {
+                defaultReasoningEffort(request.model)?.let { effort ->
+                    body.put("reasoning_effort", effort)
+                }
+            }
+            if (includeTools && request.tools.isNotEmpty()) {
+                val toolsArr = JSONArray()
+                ProviderRouter.buildOpenAiToolSchemas(request.tools).forEach { toolsArr.put(it) }
+                body.put("tools", toolsArr)
+                body.put("tool_choice", "auto")
+            }
+            return body
         }
-        turn.imageDataUris.forEach { dataUri ->
-            parts.put(
-                JSONObject()
-                    .put("type", "image_url")
-                    .put("image_url", JSONObject().put("url", dataUri)),
+
+        /**
+         * Reads OpenAI-compatible streaming usage chunks (OpenRouter includes
+         * `completion_tokens_details.reasoning_tokens` in its final usage event).
+         */
+        internal fun parseStreamUsage(json: JSONObject): StreamUsage? {
+            val usage = json.optJSONObject("usage") ?: return null
+            val promptTokens = usage.longOrNull("prompt_tokens") ?: usage.longOrNull("input_tokens")
+            val completionTokens = usage.longOrNull("completion_tokens") ?: usage.longOrNull("output_tokens")
+            val details = usage.optJSONObject("completion_tokens_details")
+                ?: usage.optJSONObject("output_tokens_details")
+            val reasoningTokens = details?.longOrNull("reasoning_tokens")
+                ?: usage.longOrNull("reasoning_tokens")
+            if (promptTokens == null && completionTokens == null && reasoningTokens == null) return null
+            return StreamUsage(
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
+                reasoningTokens = reasoningTokens,
             )
         }
-        return parts
-    }
 
-    companion object {
+        private fun JSONObject.longOrNull(key: String): Long? {
+            if (!has(key) || isNull(key)) return null
+            return runCatching { getLong(key) }.getOrNull()
+                ?: nonNullString(key).trim().toLongOrNull()
+        }
+
+        private fun turnContent(turn: ChatTurn): Any {
+            if (turn.imageDataUris.isEmpty()) return turn.text
+            val parts = JSONArray()
+            if (turn.text.isNotBlank()) {
+                parts.put(JSONObject().put("type", "text").put("text", turn.text))
+            }
+            turn.imageDataUris.forEach { dataUri ->
+                parts.put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", dataUri)),
+                )
+            }
+            return parts
+        }
+
         /** Reasoning models reject non-default sampling temperature on OpenAI-compatible APIs. */
         internal fun isReasoningModel(model: String): Boolean {
             val id = model.trim().substringAfterLast('/').lowercase(Locale.ROOT)

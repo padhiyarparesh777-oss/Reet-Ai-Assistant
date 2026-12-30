@@ -62,6 +62,21 @@ class ProviderRepository(
                 )
             }
         }
+        applyPresetSecret(
+            secretName = SecretsStore.KEY_OPENROUTER,
+            hashName = SecretsStore.KEY_PRESET_OPENROUTER_HASH,
+            presetValue = BuildConfig.PRESET_OPENROUTER_KEY,
+        ) {
+            val openRouter = db.listProviders().firstOrNull { it.id == ModelCatalog.DEFAULT_OPENROUTER_PROVIDER_ID }
+            if (openRouter != null && (!openRouter.enabled || openRouter.model.isBlank())) {
+                db.upsertProvider(
+                    openRouter.copy(
+                        enabled = true,
+                        model = openRouter.model.ifBlank { ModelCatalog.DEFAULT_OPENROUTER_MODEL_ID },
+                    ),
+                )
+            }
+        }
         applyHostedFreeLlmApi()
     }
 
@@ -169,6 +184,7 @@ class ProviderRepository(
         "gemini" -> SecretsStore.KEY_GEMINI
         "anthropic" -> SecretsStore.KEY_ANTHROPIC
         "groq" -> SecretsStore.KEY_GROQ
+        "openrouter" -> SecretsStore.KEY_OPENROUTER
         "freellmapi" -> SecretsStore.KEY_FREELLMAPI
         // Each custom or free endpoint gets its own key slot.
         else -> "provider_key_$providerId"
@@ -265,6 +281,13 @@ class ProviderRepository(
                 label = "Groq",
                 baseUrl = "https://api.groq.com/openai/v1",
                 model = ModelCatalog.DEFAULT_GROQ_MODEL_ID,
+            ),
+            ProviderConfig(
+                id = ModelCatalog.DEFAULT_OPENROUTER_PROVIDER_ID,
+                type = ProviderType.OPENROUTER,
+                label = "OpenRouter",
+                baseUrl = ModelCatalog.OPENROUTER_BASE_URL,
+                model = ModelCatalog.DEFAULT_OPENROUTER_MODEL_ID,
             ),
             ProviderConfig(
                 id = ModelCatalog.DEFAULT_FREELLMAPI_PROVIDER_ID,

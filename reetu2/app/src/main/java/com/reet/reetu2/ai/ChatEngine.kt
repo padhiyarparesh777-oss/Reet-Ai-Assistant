@@ -75,6 +75,7 @@ class ChatEngine(
             apiKeyFor = { providers.apiKey(it) },
             presetGroqKey = BuildConfig.PRESET_GROQ_KEY,
             presetGeminiKey = BuildConfig.PRESET_GEMINI_KEY,
+            presetOpenRouterKey = BuildConfig.PRESET_OPENROUTER_KEY,
         )
 
         if (rawCandidates.isEmpty()) {
@@ -243,7 +244,8 @@ class ChatEngine(
             val hasUserKey = providers.apiKey(config).isNotBlank()
             val hasPresetGroq = config.type == ProviderType.GROQ && BuildConfig.PRESET_GROQ_KEY.isNotBlank()
             val hasPresetGemini = config.type == ProviderType.GEMINI && BuildConfig.PRESET_GEMINI_KEY.isNotBlank()
-            config.baseUrl.isNotBlank() && (hasUserKey || hasPresetGroq || hasPresetGemini)
+            val hasPresetOpenRouter = config.type == ProviderType.OPENROUTER && BuildConfig.PRESET_OPENROUTER_KEY.isNotBlank()
+            config.baseUrl.isNotBlank() && (hasUserKey || hasPresetGroq || hasPresetGemini || hasPresetOpenRouter)
         } else {
             config.baseUrl.isNotBlank()
         }

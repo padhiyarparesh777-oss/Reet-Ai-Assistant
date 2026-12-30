@@ -122,6 +122,7 @@ object ProviderChain {
         apiKeyFor: (ProviderConfig) -> String,
         presetGroqKey: String = "",
         presetGeminiKey: String = "",
+        presetOpenRouterKey: String = "",
         dailyBudgetPerKey: Long = settings.geminiDailyTokenBudgetPerKey,
     ): List<Candidate> {
         val enabled = configs.filter { it.enabled }
@@ -150,6 +151,9 @@ object ProviderChain {
             }
             if (cfg.type == ProviderType.GEMINI && presetGeminiKey.isNotBlank()) {
                 return presetGeminiKey.trim()
+            }
+            if (cfg.type == ProviderType.OPENROUTER && presetOpenRouterKey.isNotBlank()) {
+                return presetOpenRouterKey.trim()
             }
             return ""
         }

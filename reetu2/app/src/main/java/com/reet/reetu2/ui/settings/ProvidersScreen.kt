@@ -525,6 +525,7 @@ fun ProviderEditorDialog(
                                 ProviderType.GEMINI -> "https://generativelanguage.googleapis.com/v1beta"
                                 ProviderType.ANTHROPIC -> "https://api.anthropic.com/v1"
                                 ProviderType.GROQ -> "https://api.groq.com/openai/v1"
+                                ProviderType.OPENROUTER -> ModelCatalog.OPENROUTER_BASE_URL
                                 ProviderType.FREE -> "https://text.pollinations.ai/openai"
                                 ProviderType.FREELLMAPI -> "https://your-freellmapi.onrender.com/v1 (or local http://127.0.0.1:3001/v1)"
                                 else -> "https://api.openai.com/v1"
@@ -545,6 +546,7 @@ fun ProviderEditorDialog(
                         Text(
                             when (provider.config.type) {
                                 ProviderType.GROQ -> "e.g. openai/gpt-oss-20b"
+                                ProviderType.OPENROUTER -> "e.g. ${ModelCatalog.DEFAULT_OPENROUTER_MODEL_ID}"
                                 ProviderType.FREE -> "e.g. openai-fast"
                                 ProviderType.FREELLMAPI -> "auto (or auto:fast, auto:smart, auto:cheap, auto:reliable, auto:balanced)"
                                 ProviderType.GEMINI -> "e.g. gemini-3.5-flash-lite"
@@ -580,6 +582,7 @@ fun ProviderEditorDialog(
                                 provider.hasKey -> "Key saved in Keystore"
                                 provider.config.type == ProviderType.FREE -> "Not required"
                                 provider.config.type == ProviderType.FREELLMAPI -> "Paste unified key from FreeLLMAPI dashboard"
+                                provider.config.type == ProviderType.OPENROUTER -> "Paste your OpenRouter API key (sk-or-v1...)"
                                 else -> "Paste API key"
                             },
                         )
@@ -622,6 +625,13 @@ fun ProviderEditorDialog(
                         }
                     }
                 }
+                if (provider.config.type == ProviderType.OPENROUTER) {
+                    Text(
+                        text = "OpenRouter streams replies from ${ModelCatalog.OPENROUTER_BASE_URL} and requests include_usage so the final usage chunk reports input/output plus reasoning tokens (used in Test connection). Default ${ModelCatalog.DEFAULT_OPENROUTER_MODEL_ID} is free; free models share rate limits and may return 429/503 — the failover chain switches automatically. After saving the key, choose OpenRouter under Active model above.",
+                        style = type.meta,
+                        color = ReetuColors.textSecondary,
+                    )
+                }
                 if (provider.config.type == ProviderType.FREELLMAPI) {
                     Text(
                         text = if (hostedFreeLlmApi != null) {
@@ -654,6 +664,13 @@ fun ProviderEditorDialog(
                         if (provider.config.type == ProviderType.GROQ) {
                             Text(
                                 text = "A built-in preset Groq key may still work after clearing your saved key.",
+                                style = type.meta,
+                                color = ReetuColors.textSecondary,
+                            )
+                        }
+                        if (provider.config.type == ProviderType.OPENROUTER) {
+                            Text(
+                                text = "A built-in preset OpenRouter key may still work after clearing your saved key.",
                                 style = type.meta,
                                 color = ReetuColors.textSecondary,
                             )

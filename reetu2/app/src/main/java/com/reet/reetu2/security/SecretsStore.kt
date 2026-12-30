@@ -93,6 +93,8 @@ class SecretsStore(context: Context) {
         const val KEY_ANTHROPIC = "anthropic_api_key"
         const val KEY_GROQ = "groq_api_key"
         const val KEY_PRESET_GROQ_HASH = "preset_groq_key_hash"
+        const val KEY_OPENROUTER = "openrouter_api_key"
+        const val KEY_PRESET_OPENROUTER_HASH = "preset_openrouter_key_hash"
         const val KEY_CUSTOM = "custom_api_key"
         const val KEY_SEARCH = "search_api_key"
         const val KEY_IMAGE = "image_api_key"

@@ -28,7 +28,12 @@ data class ChatRequest(
     val tools: List<ToolSpec> = emptyList(),
 )
 
-data class TokenUsage(val input: Long = 0L, val output: Long = 0L)
+data class TokenUsage(
+    val input: Long = 0L,
+    val output: Long = 0L,
+    /** Subset of output tokens spent on hidden reasoning by reasoning-capable models. */
+    val reasoning: Long = 0L,
+)
 
 sealed class ProviderReply {
     data class Success(
