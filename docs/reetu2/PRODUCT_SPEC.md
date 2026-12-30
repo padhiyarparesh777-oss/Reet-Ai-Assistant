@@ -240,7 +240,7 @@ Replace the single `fallbackModelKey` retry in `ChatEngine.reply` with an explic
 
 1. **Free AI, no key** — `ProviderType.FREE` (`FreeAiProvider`: Pollinations `openai-fast` → Hugging Face `Llama 3.2 3B` / `Gemma 2 2B` with cooldown; respects 1-request concurrency).
 2. **Preset Groq** — `GROQ` with `BuildConfig.PRESET_GROQ_KEY` or user-saved Groq key from `SecretsStore`, model `openai/gpt-oss-20b` or `llama-3.3-70b-versatile`.
-3. **User providers** — Gemini (`GEMINI`), OpenRouter / other `OPENAI_COMPATIBLE` base URL, OpenAI, or custom endpoint, in the order the user arranges in Settings.
+3. **User providers** — Gemini (`GEMINI`), OpenRouter (`OPENROUTER`, default `google/gemma-4-31b-it:free`), other `OPENAI_COMPATIBLE` base URL, OpenAI, or custom endpoint, in the order the user arranges in Settings.
 4. **Optional backend proxy** (`backend/reet_proxy.py`, existing `ProxyConfig`) when enabled.
 5. **Clear error** — "AI jawab nahi de pa raha. Settings → AI providers me key/connection test karo." Fast-path phone commands still execute.
 

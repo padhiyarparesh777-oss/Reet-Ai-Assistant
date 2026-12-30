@@ -61,8 +61,9 @@ To add your own keys or endpoints, open **Settings → AI providers & models**.
 | Google Gemini | API key. Base URL defaults to `https://generativelanguage.googleapis.com/v1beta`. |
 | Anthropic | API key. Base URL defaults to `https://api.anthropic.com/v1`. |
 | Groq | API key (`gsk_...`). Base URL defaults to `https://api.groq.com/openai/v1` (Llama 3.3 70B, Llama 3.1 8B, GPT-OSS 120B/20B, Llama 4 Scout vision, Qwen 3 32B). |
+| OpenRouter | API key (`sk-or-v1...`). Base URL defaults to `https://openrouter.ai/api/v1`; default model `google/gemma-4-31b-it:free` (free, streaming, reasoning tokens, images & tools; also `google/gemma-4-26b-a4b-it:free` and `openrouter/free`). Streaming requests `include_usage`; Test connection reports reasoning tokens when returned. Free models share rate limits and fail over automatically. |
 | FreeLLMAPI (Local) | **Unified API Key** from a local FreeLLMAPI server (`http://127.0.0.1:3001/v1`; models `auto`, `auto:fast`, `auto:smart`, `auto:cheap`, `auto:reliable`, `auto:balanced`). Setup below / [docs/reetu2/FREELLMAPI.md](../docs/reetu2/FREELLMAPI.md). |
-| OpenAI-compatible | Base URL of the service + optional key (OpenRouter, Together, llama.cpp server, vLLM, LM Studio…). |
+| OpenAI-compatible | Base URL of the service + optional key (Together, llama.cpp server, vLLM, LM Studio…). |
 | Custom endpoint | Any OpenAI-compatible base URL + optional key. |
 
 Every provider row also accepts a free-text **Model id**, so new or self-hosted models work without an app update.
