@@ -255,7 +255,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startGeminiLive() {
+    fun startGeminiLive(initialPrompt: String? = null) {
         stop()
         stopSpeaking()
         liveStartJob?.cancel()
@@ -277,6 +277,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val agent = AgentConfigPolicy.activeAgent(current)
+            val cleanPrompt = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+            val existing = geminiLiveSession
+            if (cleanPrompt != null && existing?.isActive() == true && _geminiLiveState.value.agentId == agent) {
+                existing.sendText(cleanPrompt)
+                return@launch
+            }
             val profile = AgentConfigPolicy.profileFor(current, agent)
             app.guardian.updateRuntime(
                 agent = agent.displayName,
@@ -304,6 +310,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 settings = current,
                 tools = allowedTools,
                 liveDeviceSummary = liveDeviceSummary,
+                initialPrompt = cleanPrompt,
             )
         }
         liveStartJob = job

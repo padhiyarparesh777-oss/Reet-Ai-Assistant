@@ -1598,9 +1598,24 @@ class ReetFloatingPetService : Service() {
                 wakeResult.strippedCommand.isBlank() -> {
                     val woken = wakeResult.detectedAgent
                     lastWakeActiveElapsedMs = nowElapsed
+                    consecutiveSpeechErrors = 0
+                    listenNotBeforeElapsed = 0L
                     serviceScope.launch {
-                        woken?.let { runCatching { headlessViewModel().switchAgentFromWakeWord(it) } }
+                        val vm = headlessViewModel()
+                        woken?.let { runCatching { vm.switchAgentFromWakeWord(it) } }
                         val activeNow = woken ?: FloatingOverlayVisualPolicy.resolveAgentId(lastSettings)
+                        if (lastSettings.geminiLiveDuplexEnabled && vm.hasGeminiKeyForLive()) {
+                            backgroundVoiceArmed = false
+                            stopHeadlessListening()
+                            VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
+                            val liveMsg = if (activeNow == AgentId.JARVIS) "Jarvis Live active…" else "Reet Live sun rahi hai…"
+                            OrbCaptionBus.publishStatus(liveMsg)
+                            lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
+                            refreshCaptionOverlay()
+                            publishHeadlessOrbState()
+                            vm.startGeminiLive()
+                            return@launch
+                        }
                         val petName = lastSettings.petNameForUser.trim().ifBlank { "Babyyy" }
                         val prompt = if (activeNow == AgentId.JARVIS) {
                             "Yes, Jarvis listening."
@@ -1614,30 +1629,49 @@ class ReetFloatingPetService : Service() {
                         lastCaptionVisibleElapsed = SystemClock.elapsedRealtime()
                         refreshCaptionOverlay()
                         refreshThoughtBubbleOverlay(forceTextRefresh = true)
-                    }
-                    consecutiveSpeechErrors = 0
-                    listenNotBeforeElapsed = 0L
-                    val canSilentContinue = !voiceSessionPausedByUser &&
-                        lastSettings.backgroundListeningEnabled &&
-                        !ReetForegroundBus.isForeground.value &&
-                        !stopping &&
-                        SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
-                    backgroundVoiceArmed = canSilentContinue
-                    publishHeadlessOrbState()
-                    if (canSilentContinue) {
-                        VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
-                        mainHandler.removeCallbacks(resumeListeningRunnable)
-                        mainHandler.postDelayed(resumeListeningRunnable, 40L)
-                    } else {
-                        VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                        val canSilentContinue = !voiceSessionPausedByUser &&
+                            lastSettings.backgroundListeningEnabled &&
+                            !ReetForegroundBus.isForeground.value &&
+                            !stopping &&
+                            SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
+                        backgroundVoiceArmed = canSilentContinue
+                        publishHeadlessOrbState()
+                        if (canSilentContinue) {
+                            VoiceSessionBus.publish(VoiceSessionState.LISTENING_AGAIN, sessionActive = true)
+                            mainHandler.removeCallbacks(resumeListeningRunnable)
+                            mainHandler.postDelayed(resumeListeningRunnable, 40L)
+                        } else {
+                            VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                        }
                     }
                 }
                 else -> {
                     lastWakeActiveElapsedMs = nowElapsed
-                    backgroundVoiceArmed = !voiceSessionPausedByUser &&
-                        lastSettings.backgroundListeningEnabled &&
-                        SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
-                    dispatchHeadlessCommand(wakeResult.strippedCommand, wokenAgent = wakeResult.detectedAgent)
+                    val cmd = wakeResult.strippedCommand
+                    if (lastSettings.geminiLiveDuplexEnabled && !VoiceInterruptPolicy.isExplicitStopCommand(cmd)) {
+                        serviceScope.launch {
+                            val vm = headlessViewModel()
+                            if (vm.hasGeminiKeyForLive()) {
+                                wakeResult.detectedAgent?.let { runCatching { vm.switchAgentFromWakeWord(it) } }
+                                backgroundVoiceArmed = false
+                                stopHeadlessListening()
+                                OrbCaptionBus.publishUtterance(cmd, final = true)
+                                OrbCaptionBus.beginTurn(cmd)
+                                VoiceSessionBus.publish(VoiceSessionState.LISTENING, sessionActive = true)
+                                vm.startGeminiLive(initialPrompt = cmd)
+                            } else {
+                                backgroundVoiceArmed = !voiceSessionPausedByUser &&
+                                    lastSettings.backgroundListeningEnabled &&
+                                    SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
+                                dispatchHeadlessCommand(cmd, wokenAgent = wakeResult.detectedAgent)
+                            }
+                        }
+                    } else {
+                        backgroundVoiceArmed = !voiceSessionPausedByUser &&
+                            lastSettings.backgroundListeningEnabled &&
+                            SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)
+                        dispatchHeadlessCommand(cmd, wokenAgent = wakeResult.detectedAgent)
+                    }
                 }
             }
         }

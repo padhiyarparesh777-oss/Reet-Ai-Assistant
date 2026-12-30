@@ -154,6 +154,26 @@ class GeminiLiveSession(
     @Volatile
     private var lastApiKey: String = ""
 
+    @Volatile
+    private var pendingInitialPrompt: String? = null
+
+    private val setupCompletedForSeq = AtomicBoolean(false)
+
+    @Volatile
+    private var fallbackAttemptedForSession: Boolean = false
+
+    @Volatile
+    private var lastSettingsForRetry: AppSettings? = null
+
+    @Volatile
+    private var lastToolsForRetry: List<ToolSpec> = emptyList()
+
+    @Volatile
+    private var lastSummaryForRetry: String = ""
+
+    @Volatile
+    private var lastWsUrlOverride: String? = null
+
     private val userTranscriptBuf = StringBuilder()
     private val assistantTranscriptBuf = StringBuilder()
 
@@ -174,6 +194,8 @@ class GeminiLiveSession(
         tools: List<ToolSpec> = emptyList(),
         liveDeviceSummary: String = "",
         wsUrlOverride: String? = null,
+        initialPrompt: String? = null,
+        isFallbackRetry: Boolean = false,
     ) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -207,6 +229,13 @@ class GeminiLiveSession(
         }
 
         lastApiKey = cleanKey
+        lastSettingsForRetry = settings
+        lastToolsForRetry = tools
+        lastSummaryForRetry = liveDeviceSummary
+        lastWsUrlOverride = wsUrlOverride
+        pendingInitialPrompt = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        fallbackAttemptedForSession = isFallbackRetry
+        setupCompletedForSeq.set(false)
         val modelSpec = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
         val enforcedVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agentId, settings.geminiVoiceName)
         val instruction = GeminiVoiceCatalog.buildLiveSystemInstruction(agentId, settings, liveDeviceSummary)
@@ -326,15 +355,43 @@ class GeminiLiveSession(
 
     /** Handles server-initiated close/failure exactly once and releases mic, playback and audio state. */
     private fun terminateTransport(seq: Long, errorMessage: String?) {
+        var retryModelId: String? = null
+        var retrySettings: AppSettings? = null
+        var retryAgent: AgentId = activeAgent
+        var retryPrompt: String? = null
+        var retryKey = ""
+        var retryTools: List<ToolSpec> = emptyList()
+        var retrySummary = ""
+
         synchronized(sessionLock) {
             if (!isCurrentSeq(seq)) return
             // Invalidate the session seq first so the mic loop exits and stale playback skips.
             activeSessionSeq.incrementAndGet()
-            if (errorMessage != null && lastApiKey.isNotBlank() &&
-                com.reet.reetu2.ai.GeminiKeyPool.isQuotaFailure(errorMessage)
-            ) {
+            val quotaError = errorMessage != null && com.reet.reetu2.ai.GeminiKeyPool.isQuotaFailure(errorMessage)
+            if (quotaError && lastApiKey.isNotBlank()) {
                 com.reet.reetu2.ai.GeminiKeyPool.markQuotaExhausted(lastApiKey, errorMessage)
             }
+            val fallbackId = if (
+                errorMessage != null &&
+                !quotaError &&
+                !setupCompletedForSeq.get() &&
+                !fallbackAttemptedForSession &&
+                lastWsUrlOverride == null
+            ) {
+                GeminiVoiceCatalog.fallbackLiveModelId(activeModelId)
+            } else {
+                null
+            }
+            if (fallbackId != null && lastSettingsForRetry != null && lastApiKey.isNotBlank()) {
+                retryModelId = fallbackId
+                retrySettings = lastSettingsForRetry
+                retryAgent = activeAgent
+                retryPrompt = pendingInitialPrompt
+                retryKey = lastApiKey
+                retryTools = lastToolsForRetry
+                retrySummary = lastSummaryForRetry
+            }
+
             val ws = webSocket
             webSocket = null
             if (errorMessage == null) runCatching { ws?.close(1000, "Closed") }
@@ -343,7 +400,9 @@ class GeminiLiveSession(
             stopCaptureAndPlayback()
             OrbAudioBus.clearListening()
             OrbAudioBus.clearSpeaking()
-            if (errorMessage != null) {
+            if (retryModelId != null) {
+                OrbCaptionBus.publishStatus("Switching Live model -> $retryModelId…")
+            } else if (errorMessage != null) {
                 _state.update {
                     it.copy(
                         phase = GeminiLivePhase.ERROR,
@@ -361,6 +420,30 @@ class GeminiLiveSession(
                 )
                 OrbCaptionBus.publishStatus("Live call ended.")
             }
+        }
+        val nextModel = retryModelId
+        val nextSettings = retrySettings
+        if (nextModel != null && nextSettings != null) {
+            GuardianLog.warning(
+                component = GuardianComponent.VOICE_ENGINE,
+                message = "Retrying Gemini Live on fallback model: $nextModel",
+                detail = "Primary model $activeModelId failed before setup: ${errorMessage.orEmpty()}",
+                agent = retryAgent.displayName,
+                voiceEngine = "Gemini Live",
+                model = nextModel,
+            )
+            scope.launch {
+                start(
+                    apiKey = retryKey,
+                    agentId = retryAgent,
+                    settings = nextSettings.copy(geminiLiveModel = nextModel),
+                    tools = retryTools,
+                    liveDeviceSummary = retrySummary,
+                    initialPrompt = retryPrompt,
+                    isFallbackRetry = true,
+                )
+            }
+            return
         }
         if (errorMessage != null) {
             val state = _state.value
@@ -381,14 +464,20 @@ class GeminiLiveSession(
         if (!isCurrentSeq(seq)) return
 
         if (event.setupComplete) {
+            setupCompletedForSeq.set(true)
+            val queuedPrompt = pendingInitialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+            pendingInitialPrompt = null
             _state.update {
                 it.copy(
-                    phase = GeminiLivePhase.LISTENING,
+                    phase = if (queuedPrompt != null) GeminiLivePhase.THINKING else GeminiLivePhase.LISTENING,
                     statusDetail = "${it.modelId} · ${it.voiceName} live",
                 )
             }
             OrbCaptionBus.publishStatus("Live · Speak anytime")
             startMicStreaming(ws, seq)
+            if (queuedPrompt != null) {
+                ws.send(buildTextTurnJson(queuedPrompt))
+            }
         }
 
         if (event.interrupted) {

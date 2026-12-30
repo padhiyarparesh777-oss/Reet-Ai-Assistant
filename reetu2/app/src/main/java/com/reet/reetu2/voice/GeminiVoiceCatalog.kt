@@ -15,6 +15,7 @@ import com.reet.reetu2.core.AppSettings
 object GeminiVoiceCatalog {
 
     const val DEFAULT_LIVE_MODEL_ID = "gemini-4-live"
+    const val STABLE_FALLBACK_LIVE_MODEL_ID = "gemini-2.5-flash-native-audio-latest"
     const val DEFAULT_REET_VOICE = "Aoede"
     const val DEFAULT_JARVIS_VOICE = "Charon"
     const val INPUT_SAMPLE_RATE = 16_000
@@ -115,6 +116,12 @@ object GeminiVoiceCatalog {
     fun liveModelSpec(requestedId: String?): LiveModelSpec {
         val clean = requestedId.orEmpty().trim().lowercase().removePrefix("models/")
         return liveById[clean] ?: LIVE_MODELS.first()
+    }
+
+    /** Verified native-audio fallback if the active live model rejects setup before responding. */
+    fun fallbackLiveModelId(failedModelId: String): String? {
+        val clean = liveModelSpec(failedModelId).id
+        return if (clean == STABLE_FALLBACK_LIVE_MODEL_ID) null else STABLE_FALLBACK_LIVE_MODEL_ID
     }
 
     fun liveModelOptions(): List<Pair<String, String>> =

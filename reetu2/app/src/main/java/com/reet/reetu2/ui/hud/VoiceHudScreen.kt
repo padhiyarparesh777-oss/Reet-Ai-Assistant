@@ -536,7 +536,17 @@ fun VoiceHudScreen(
                     lastManualOrWakeElapsedMs = nowElapsed
                     com.reet.reetu2.phone.ReetForegroundTurnBus.touchWakeGrace(nowElapsed)
                     OrbCaptionBus.publishUtterance(wake.strippedCommand, final = true)
-                    dispatchCommand(wake.strippedCommand, wokenAgent = wake.detectedAgent)
+                    if (useGeminiLiveDuplexLatest && !VoiceInterruptPolicy.isExplicitStopCommand(wake.strippedCommand)) {
+                        continuousVoiceMode = false
+                        scope.launch {
+                            woken?.let { chatViewModel.switchAgentFromWakeWord(it) }
+                            speech.stop()
+                            OrbCaptionBus.beginTurn(wake.strippedCommand)
+                            chatViewModel.startGeminiLive(initialPrompt = wake.strippedCommand)
+                        }
+                    } else {
+                        dispatchCommand(wake.strippedCommand, wokenAgent = wake.detectedAgent)
+                    }
                 }
             }
         }

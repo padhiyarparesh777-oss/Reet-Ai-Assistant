@@ -146,6 +146,11 @@ class GeminiVoiceAndLiveTests {
         )
         assertEquals("gemini-4-live", GeminiVoiceCatalog.liveModelSpec("unknown-live-model").id)
         assertEquals("gemini-2.5-flash-native-audio-latest", GeminiVoiceCatalog.liveModelSpec("models/gemini-2.5-flash-native-audio-latest").id)
+        assertEquals(
+            GeminiVoiceCatalog.STABLE_FALLBACK_LIVE_MODEL_ID,
+            GeminiVoiceCatalog.fallbackLiveModelId("gemini-4-live"),
+        )
+        assertNull(GeminiVoiceCatalog.fallbackLiveModelId(GeminiVoiceCatalog.STABLE_FALLBACK_LIVE_MODEL_ID))
     }
 
     @Test
