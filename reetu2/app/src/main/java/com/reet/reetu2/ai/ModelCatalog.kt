@@ -16,11 +16,6 @@ object ModelCatalog {
     const val DEFAULT_GROQ_MODEL_ID = "openai/gpt-oss-20b"
     const val DEFAULT_GROQ_MODEL_KEY = "$DEFAULT_GROQ_PROVIDER_ID::$DEFAULT_GROQ_MODEL_ID"
 
-    const val DEFAULT_OPENROUTER_PROVIDER_ID = "openrouter"
-    const val DEFAULT_OPENROUTER_MODEL_ID = "google/gemma-4-31b-it:free"
-    const val DEFAULT_OPENROUTER_MODEL_KEY = "$DEFAULT_OPENROUTER_PROVIDER_ID::$DEFAULT_OPENROUTER_MODEL_ID"
-    const val OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-
     const val DEFAULT_GEMINI_PROVIDER_ID = "gemini"
     const val DEFAULT_GEMINI_MODEL_ID = "gemini-3.5-flash-lite"
     const val DEFAULT_GEMINI_MODEL_KEY = "$DEFAULT_GEMINI_PROVIDER_ID::$DEFAULT_GEMINI_MODEL_ID"
@@ -134,6 +129,14 @@ object ModelCatalog {
             supportsToolCalling = true,
             supportsAudioInput = false,
         ),
+        Entry(
+            "openrouter/free",
+            "OpenRouter Free Auto",
+            "Auto-picks available OpenRouter free models with reasoning",
+            supportsImages = false,
+            supportsToolCalling = true,
+            supportsAudioInput = false,
+        ),
     )
 
     private val free = listOf(
@@ -152,8 +155,6 @@ object ModelCatalog {
     )
 
     private val compatible = listOf(
-        Entry("google/gemma-4-31b-it:free", "Gemma 4 31B IT (Free)", "OpenRouter free tier · strong reasoning & multimodal", supportsImages = true, supportsToolCalling = false),
-        Entry("openrouter/free", "OpenRouter Free Auto", "Auto-picks available free models with reasoning", supportsImages = false, supportsToolCalling = true),
         Entry("qwen/qwen3-32b", "Qwen3 32B", "Open-weights, strong multilingual", supportsImages = false, supportsToolCalling = true),
         Entry("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B", "Open-weights generalist", supportsImages = false, supportsToolCalling = true),
         Entry("mistralai/mistral-small-3.2-24b-instruct", "Mistral Small 3.2", "Fast open-weights model", supportsImages = false, supportsToolCalling = true),

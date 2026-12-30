@@ -303,7 +303,14 @@ class SettingsRepository(context: Context) {
                 )
             }
         },
-        fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(this[Keys.FALLBACK_MODEL].orEmpty()),
+        fallbackModelKey = ModelCatalog.migrateModelKeyIfRetired(this[Keys.FALLBACK_MODEL].orEmpty())
+            .ifBlank {
+                if (com.reet.reetu2.BuildConfig.PRESET_OPENROUTER_KEY.isNotBlank()) {
+                    ModelCatalog.DEFAULT_OPENROUTER_MODEL_KEY
+                } else {
+                    ""
+                }
+            },
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
         phoneControlEnabled = this[Keys.PHONE_CONTROL] ?: true,
         autoExecuteActions = this[Keys.AUTO_EXECUTE] ?: true,

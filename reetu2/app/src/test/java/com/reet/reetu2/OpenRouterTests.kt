@@ -50,6 +50,7 @@ class OpenRouterTests {
         assertTrue(gemma.supportsStreaming)
         assertFalse(gemma.supportsAudioInput)
         assertTrue(models.any { it.id == "google/gemma-4-26b-a4b-it:free" })
+        assertTrue(models.any { it.id == "openrouter/free" })
         assertEquals(
             "openrouter::google/gemma-4-26b-a4b-it:free",
             ModelCatalog.modelsFor(config)
