@@ -35,6 +35,24 @@ The `run_terminal` tool is exposed to the LLM tool loop and Gemini Live:
 
 **Settings → System Guardian → Developer Tools → Termux Terminal** has a manual command box, working-directory field, 30-second timeout, run button, and selectable output panel (`stdout`, `stderr`, exit code). Manual commands still pass the same safety policy.
 
+## Optional local HTTP Terminal API
+
+Reetu2.0 runs a dual-transport client (`terminal/TermuxTerminalClient.kt`):
+
+1. **Local HTTP Terminal API** (preferred in `auto` mode): `POST /v1/terminal/exec` and `GET /v1/terminal/info` served by `reetu2/backend/reet_proxy.py --terminal-only` on `127.0.0.1:8787`. This returns synchronous stdout/stderr/exit code, which is more reliable than waiting on Termux broadcasts.
+2. **Termux `RUN_COMMAND`** (fallback): used automatically when the HTTP API is offline/not configured, or always in `run_command` mode. In `http_api` mode an offline API is reported honestly with setup instructions.
+
+Start it inside Termux (or AntiGem):
+
+```bash
+REET_CLIENT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(16))')" bash scripts/start-termux-api.sh
+```
+
+- If no token is passed, the script generates a random 32-hex-character token per run and prints it once. The server refuses to start terminal routes without a non-empty bearer token.
+- The Android client only accepts `http://localhost`, `http://127.0.0.1` (or `https://` on those loopback hosts); any other URL is rejected so the bearer token never leaves the device.
+- Both client and server enforce the same safety policy (root/ADB/Shizuku/system tampering refused) and a server-side workdir allowlist (`~`, Termux home, Termux tmp, `/sdcard`, `/storage/emulated/0`), with real-path resolution to block traversal/symlink escapes.
+- The token is stored encrypted via `SecretsStore` (`KEY_TERMINAL_TOKEN`) and typed into **Settings → System Guardian → Developer Tools → Termux Terminal**.
+
 ## Implementation
 
 | File | Purpose |

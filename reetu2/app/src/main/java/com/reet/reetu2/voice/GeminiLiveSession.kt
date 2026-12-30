@@ -670,6 +670,16 @@ class GeminiLiveSession(
                     turnAwaitingResponse = true
                     turnReceivedAudio = false
                     turnReceivedAssistantText = false
+                    // The earlier tool-call turn is not a spoken answer for the post-tool
+                    // follow-up; require real audio/text or retry/fail honestly.
+                    turnHadToolCall = false
+                    _state.update {
+                        if (it.phase == GeminiLivePhase.ERROR || it.phase == GeminiLivePhase.DISCONNECTED) {
+                            it
+                        } else {
+                            it.copy(phase = GeminiLivePhase.THINKING, statusDetail = "Tool result bhej diya…")
+                        }
+                    }
                     armResponseWatchdog(seq, RESPONSE_TIMEOUT_MS)
                 }
             }
@@ -751,6 +761,7 @@ class GeminiLiveSession(
             TurnDecision.COMPLETE -> Unit
         }
 
+        val preservePromptForToolContinuation = hadTool && assistantText.isBlank() && !hadAudio
         userTranscriptBuf.setLength(0)
         assistantTranscriptBuf.setLength(0)
         if (turnUserText.isNotBlank() || assistantText.isNotBlank()) {
@@ -758,6 +769,11 @@ class GeminiLiveSession(
         }
         disarmResponseWatchdog()
         resetTurnTracking()
+        if (preservePromptForToolContinuation && turnUserText.isNotBlank()) {
+            // Keep the original user request across a tool-only turn so an empty post-tool
+            // follow-up can retry with context (or surface an honest error) instead of Ready.
+            pendingTurnUserText = turnUserText
+        }
         pendingTurnEnd = true
         pendingTurnEndSeq = seq
         // Phase switches back to LISTENING only after queued playback drains,
