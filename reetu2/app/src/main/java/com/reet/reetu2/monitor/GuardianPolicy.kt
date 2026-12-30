@@ -31,6 +31,23 @@ object GuardianPolicy {
     const val WATCHDOG_INTERVAL_MS = 2_000L
     const val REFRESH_DEBOUNCE_MS = 120L
 
+    /**
+     * Only report a main-thread stall while the user can actually see the app.
+     * Background/foreground-service processes can be frozen by OEM app standby or Doze;
+     * those scheduling gaps are not UI freezes and must not be reported as ANR errors.
+     */
+    fun shouldReportMainThreadStall(
+        activityForeground: Boolean,
+        screenInteractive: Boolean,
+        deviceIdle: Boolean,
+        keyguardLocked: Boolean,
+    ): Boolean = activityForeground && screenInteractive && !deviceIdle && !keyguardLocked
+
+    fun mainThreadStallLagMs(nowUptimeMs: Long, probePostedAtUptimeMs: Long): Long =
+        (nowUptimeMs - probePostedAtUptimeMs).coerceAtLeast(0L)
+
+    fun isMainThreadStall(lagMs: Long): Boolean = lagMs >= MAIN_THREAD_FREEZE_THRESHOLD_MS
+
     val MONITOR_INTERVAL_OPTIONS_MS = listOf(5_000L, 15_000L, 30_000L, 60_000L)
     val ANALYSIS_INTERVAL_OPTIONS_MS = listOf(30_000L, 60_000L, 120_000L, 300_000L)
     val RETENTION_OPTIONS_DAYS = listOf(3, 7, 14)

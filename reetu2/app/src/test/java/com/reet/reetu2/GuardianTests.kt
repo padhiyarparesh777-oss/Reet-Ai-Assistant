@@ -313,6 +313,56 @@ class GuardianTests {
     }
 
     @Test
+    fun mainThreadWatchdogIgnoresBackgroundFreezesAndUsesProbeLag() {
+        // Only a visible, interactive, unlocked, non-idle foreground app can report an ANR.
+        assertTrue(
+            GuardianPolicy.shouldReportMainThreadStall(
+                activityForeground = true,
+                screenInteractive = true,
+                deviceIdle = false,
+                keyguardLocked = false,
+            ),
+        )
+        assertFalse(
+            GuardianPolicy.shouldReportMainThreadStall(
+                activityForeground = false,
+                screenInteractive = true,
+                deviceIdle = false,
+                keyguardLocked = false,
+            ),
+        )
+        assertFalse(
+            GuardianPolicy.shouldReportMainThreadStall(
+                activityForeground = true,
+                screenInteractive = false,
+                deviceIdle = false,
+                keyguardLocked = false,
+            ),
+        )
+        assertFalse(
+            GuardianPolicy.shouldReportMainThreadStall(
+                activityForeground = true,
+                screenInteractive = true,
+                deviceIdle = true,
+                keyguardLocked = false,
+            ),
+        )
+        assertFalse(
+            GuardianPolicy.shouldReportMainThreadStall(
+                activityForeground = true,
+                screenInteractive = true,
+                deviceIdle = false,
+                keyguardLocked = true,
+            ),
+        )
+
+        assertEquals(0L, GuardianPolicy.mainThreadStallLagMs(1_000L, 2_000L))
+        assertEquals(4_000L, GuardianPolicy.mainThreadStallLagMs(10_000L, 6_000L))
+        assertFalse(GuardianPolicy.isMainThreadStall(GuardianPolicy.MAIN_THREAD_FREEZE_THRESHOLD_MS - 1L))
+        assertTrue(GuardianPolicy.isMainThreadStall(GuardianPolicy.MAIN_THREAD_FREEZE_THRESHOLD_MS))
+    }
+
+    @Test
     fun reportFormatterIncludesRequiredSectionsAndValidJson() {
         val events = listOf(
             sampleEvent(),

@@ -2,6 +2,7 @@ package com.reet.reetu2.monitor
 
 import android.app.ActivityManager
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -12,6 +13,7 @@ import android.os.Build
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import com.reet.reetu2.BuildConfig
@@ -44,6 +46,7 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -111,9 +114,19 @@ class SystemGuardian(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val watchdogScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(
+        object : ThreadFactory {
+            override fun newThread(r: Runnable): Thread =
+                Thread(r, "reet-guardian-watchdog").apply { isDaemon = true }
+        },
+    )
+    private val watchdogLock = Any()
+    private var watchdogProbeSeq = 0L
+    private var watchdogPendingSeq = 0L
+    private var watchdogPostedAtUptime = 0L
+    private var watchdogStallLogged = false
     private var started = false
     private var crashHandlerInstalled = false
-    private var lastWatchdogTick = 0L
     private var lastCpuPercent: Float? = null
     private var prevCpuTotal = 0L
     private var prevCpuIdle = 0L
@@ -122,56 +135,32 @@ class SystemGuardian(
     private var lastBatteryWarnAt = 0L
     private var lastNetworkWarnAt = 0L
 
-    private val watchdogRunnable = object : Runnable {
-        override fun run() {
-            if (!started) return
-            runCatching {
-                val now = SystemClock.uptimeMillis()
-                if (lastWatchdogTick > 0L) {
-                    val lag = now - lastWatchdogTick - GuardianPolicy.WATCHDOG_INTERVAL_MS
-                    if (lag >= GuardianPolicy.MAIN_THREAD_FREEZE_THRESHOLD_MS) {
-                        val mainThread = Looper.getMainLooper().thread
-                        val mainStack = runCatching {
-                            mainThread.stackTrace.joinToString("\n") { "at $it" }
-                        }.getOrDefault("")
-                        val frame = runCatching {
-                            app.getSystemService(ActivityManager::class.java)
-                                ?.let { am ->
-                                    val pids = intArrayOf(Process.myPid())
-                                    am.runningAppProcesses
-                                        ?.firstOrNull { it.pid == pids[0] }
-                                        ?.importance
-                                }
-                        }.getOrNull()
-                        val visible = ReetForegroundBus.isForeground.value ||
-                            (frame != null && frame <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE)
-                        if (visible) {
-                            logRecord(
-                                GuardianLogRecord(
-                                    severity = GuardianSeverity.ERROR,
-                                    component = GuardianComponent.ANR,
-                                    message = "Main thread stalled for ${lag} ms",
-                                    detail = "UI thread did not respond for ${GuardianPolicy.formatDuration(lag)}; possible ANR/freeze indicator.",
-                                    stackTrace = GuardianSanitizer.sanitizeText(mainStack, GuardianSanitizer.DEFAULT_MAX_STACK),
-                                ),
-                            )
-                        }
-                    }
-                }
-                lastWatchdogTick = now
-            }
-            mainHandler.postDelayed(this, GuardianPolicy.WATCHDOG_INTERVAL_MS)
-        }
-    }
-
     fun start() {
         if (started) return
         started = true
         GuardianLog.sink = { record -> runCatching { logRecord(record) } }
         installCrashHandler()
+        scope.launch(Dispatchers.IO) {
+            val cleaned = runCatching { store.purgeLegacySelfWatchdogAnr() }.getOrDefault(0)
+            if (cleaned > 0) {
+                logRecord(
+                    GuardianLogRecord(
+                        severity = GuardianSeverity.INFO,
+                        component = GuardianComponent.MONITOR,
+                        message = "Cleared $cleaned legacy watchdog false-positive ANR entries",
+                        detail = "Old background-freeze reports captured after the main thread resumed and only showed the watchdog frame; replaced by foreground probe + in-stall stack capture.",
+                    ),
+                )
+            }
+            scheduleRefresh()
+        }
         runCatching {
-            lastWatchdogTick = SystemClock.uptimeMillis()
-            mainHandler.postDelayed(watchdogRunnable, GuardianPolicy.WATCHDOG_INTERVAL_MS)
+            watchdogScheduler.scheduleWithFixedDelay(
+                { runCatching { watchdogTick() } },
+                GuardianPolicy.WATCHDOG_INTERVAL_MS,
+                GuardianPolicy.WATCHDOG_INTERVAL_MS,
+                TimeUnit.MILLISECONDS,
+            )
         }
         scope.launch { sampleMetricsAndRefresh() }
         scope.launch { monitorLoop() }
@@ -189,8 +178,84 @@ class SystemGuardian(
 
     fun stop() {
         started = false
-        runCatching { mainHandler.removeCallbacks(watchdogRunnable) }
+        synchronized(watchdogLock) {
+            watchdogPendingSeq = 0L
+            watchdogStallLogged = false
+        }
+        runCatching { mainHandler.removeCallbacksAndMessages(null) }
+        runCatching { watchdogScheduler.shutdownNow() }
         scope.cancel()
+    }
+
+    /**
+     * Background-thread probe: posts a tiny task to the main Looper and measures how long
+     * the main thread takes to run it. Only active while the Activity is visible and the
+     * screen is unlocked/interactive, so OS background freezing/Doze never produces a
+     * false ANR. If the probe is still pending past the threshold, the main-thread stack
+     * is captured from this watchdog thread *while it is actually blocked*.
+     */
+    private fun watchdogTick() {
+        if (!started) return
+        if (!isMainThreadStallContext()) {
+            synchronized(watchdogLock) {
+                watchdogPendingSeq = 0L
+                watchdogStallLogged = false
+            }
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val stallLag: Long? = synchronized(watchdogLock) {
+            if (watchdogPendingSeq == 0L) {
+                val seq = ++watchdogProbeSeq
+                watchdogPendingSeq = seq
+                watchdogPostedAtUptime = now
+                watchdogStallLogged = false
+                mainHandler.post {
+                    synchronized(watchdogLock) {
+                        if (watchdogPendingSeq == seq) {
+                            watchdogPendingSeq = 0L
+                            watchdogStallLogged = false
+                        }
+                    }
+                }
+                null
+            } else {
+                val lag = GuardianPolicy.mainThreadStallLagMs(now, watchdogPostedAtUptime)
+                if (!watchdogStallLogged && GuardianPolicy.isMainThreadStall(lag)) {
+                    watchdogStallLogged = true
+                    lag
+                } else {
+                    null
+                }
+            }
+        }
+        val lag = stallLag ?: return
+        val mainStack = runCatching {
+            Looper.getMainLooper().thread.stackTrace.joinToString("\n") { "at $it" }
+        }.getOrDefault("")
+        logRecord(
+            GuardianLogRecord(
+                severity = GuardianSeverity.ERROR,
+                component = GuardianComponent.ANR,
+                message = "UI thread unresponsive for ${lag} ms",
+                detail = "Foreground main thread did not respond to a watchdog probe for ${GuardianPolicy.formatDuration(lag)}; stack captured while blocked (screen interactive, app visible).",
+                stackTrace = GuardianSanitizer.sanitizeText(mainStack, GuardianSanitizer.DEFAULT_MAX_STACK),
+            ),
+        )
+    }
+
+    private fun isMainThreadStallContext(): Boolean {
+        val power = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguard = app.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val screenInteractive = runCatching { power?.isInteractive == true }.getOrDefault(false)
+        val deviceIdle = runCatching { power?.isDeviceIdleMode == true }.getOrDefault(false)
+        val keyguardLocked = runCatching { keyguard?.isDeviceLocked == true }.getOrDefault(false)
+        return GuardianPolicy.shouldReportMainThreadStall(
+            activityForeground = ReetForegroundBus.isForeground.value,
+            screenInteractive = screenInteractive,
+            deviceIdle = deviceIdle,
+            keyguardLocked = keyguardLocked,
+        )
     }
 
     /** Updates which agent/provider/model/voice engine is currently in use. */

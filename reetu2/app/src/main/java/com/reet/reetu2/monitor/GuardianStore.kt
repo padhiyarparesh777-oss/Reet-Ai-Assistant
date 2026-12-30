@@ -264,6 +264,19 @@ class GuardianStore(private val database: ReetDatabase) {
         )
     }
 
+    /**
+     * Removes ANR records produced by the legacy main-thread self-tick watchdog.
+     * Those were captured after an OEM background freeze ended, so their stack trace
+     * only ever contained the watchdog frame itself and caused misleading AI analyses.
+     */
+    fun purgeLegacySelfWatchdogAnr(): Int {
+        val selector = "component = 'ANR' AND stack_trace LIKE ?"
+        val args = arrayOf("%SystemGuardian\$watchdogRunnable%")
+        val events = db.delete("guardian_events", selector, args)
+        val bugs = db.delete("guardian_bugs", selector, args)
+        return events + bugs
+    }
+
     fun clearAll() {
         db.delete("guardian_events", null, null)
         db.delete("guardian_bugs", null, null)
