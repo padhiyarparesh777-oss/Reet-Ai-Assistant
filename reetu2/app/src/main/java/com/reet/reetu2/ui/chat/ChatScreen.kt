@@ -597,30 +597,33 @@ fun ChatScreen(
                         }
                         item { Spacer(Modifier.height(24.dp)) }
                     }
-                    AnimatedVisibility(
-                        visible = showJumpToBottom,
-                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
-                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                    Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 14.dp, bottom = 10.dp),
                     ) {
-                        SmallFloatingActionButton(
-                            onClick = {
-                                scope.launch {
-                                    if (state.messages.isNotEmpty()) {
-                                        runCatching { listState.animateScrollToItem(state.messages.lastIndex) }
-                                    }
-                                }
-                            },
-                            shape = CircleShape,
-                            containerColor = ReetuColors.surface2.copy(alpha = 0.94f),
-                            contentColor = ReetuColors.accent,
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showJumpToBottom,
+                            enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                            exit = fadeOut() + scaleOut(targetScale = 0.9f),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = "Jump to bottom",
-                            )
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    scope.launch {
+                                        if (state.messages.isNotEmpty()) {
+                                            runCatching { listState.animateScrollToItem(state.messages.lastIndex) }
+                                        }
+                                    }
+                                },
+                                shape = CircleShape,
+                                containerColor = ReetuColors.surface2.copy(alpha = 0.94f),
+                                contentColor = ReetuColors.accent,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = "Jump to bottom",
+                                )
+                            }
                         }
                     }
                 }
