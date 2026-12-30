@@ -37,7 +37,7 @@ class ThinkingPreferenceTests {
         // Custom budgets are clamped to 1..32768 and bucketed into provider efforts.
         assertEquals(1, ThinkingPreference(ThinkingLevel.CUSTOM, customTokens = 0).activeTokens)
         assertEquals(32768, ThinkingPreference(ThinkingLevel.CUSTOM, customTokens = 999999).activeTokens)
-        assertEquals(32768, ThinkingPreference(ThinkingLevel.CUSTOM, customTokens = -5).activeTokens)
+        assertEquals(1, ThinkingPreference(ThinkingLevel.CUSTOM, customTokens = -5).activeTokens)
         assertEquals("low", ThinkingPreference(ThinkingLevel.CUSTOM, customTokens = 1500).reasoningEffort)
         assertEquals("medium", ThinkingPreference(ThinkingLevel.CUSTOM, customTokens = 5000).reasoningEffort)
         assertEquals("high", ThinkingPreference(ThinkingLevel.CUSTOM, customTokens = 12000).reasoningEffort)
