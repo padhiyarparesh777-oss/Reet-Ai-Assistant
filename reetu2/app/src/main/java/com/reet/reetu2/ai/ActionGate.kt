@@ -1,5 +1,6 @@
 package com.reet.reetu2.ai
 
+import com.reet.reetu2.terminal.TermuxCommandPolicy
 import java.util.Locale
 
 data class PendingConfirmation(
@@ -140,6 +141,19 @@ object ActionGate {
                 "Passwords, PIN, aur OTP memory ya notes me save nahi kar sakti.",
             )
         }
+        if (tool == "run_terminal") {
+            val command = args["command"].orEmpty()
+            val workdir = args["workdir"].orEmpty()
+            val timeout = args["timeout_sec"].orEmpty()
+            val policy = TermuxCommandPolicy.evaluate(
+                command = command,
+                workdir = workdir,
+                timeoutSec = timeout,
+            )
+            if (!policy.allowed) {
+                return GateDecision.Refuse(call, policy.reason)
+            }
+        }
         if (tool == "open_url") {
             val rawUrl = (args["url"] ?: args["query"]).orEmpty().trim()
             val lowerUrl = rawUrl.lowercase(Locale.ROOT)
@@ -270,6 +284,10 @@ object ActionGate {
                 val target = name.ifBlank { phone }.ifBlank { "is number" }
                 val detailTarget = if (name.isNotBlank() && phone.isNotBlank()) "$name ($phone)" else target
                 "$target ko call karun?" to "Direct phone call: $detailTarget"
+            }
+            "run_terminal" -> {
+                val cmd = args["command"].orEmpty().trim().replace('\n', ' ').take(160)
+                "\"$cmd\" Termux me chalau?" to "Termux command: $cmd"
             }
             "press_send" -> "Send button dabaaun?" to "Submit / tap Send on active screen"
             "type_text" -> {

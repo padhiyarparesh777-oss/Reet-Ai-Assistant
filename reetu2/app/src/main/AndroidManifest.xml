@@ -46,6 +46,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- Sanctioned Termux RUN_COMMAND API only; user must grant this in Android App Info permissions. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -146,6 +148,7 @@
         <package android:name="com.coloros.music" />
         <package android:name="com.heytap.music" />
         <package android:name="com.oplus.music" />
+        <package android:name="com.termux" />
     </queries>
 
     <application
@@ -192,6 +195,10 @@
             android:name=".assist.ReetVoiceInteractionSessionService"
             android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <receiver
+            android:name=".terminal.TermuxResultReceiver"
+            android:exported="false" />
 
         <service
             android:name=".assist.ReetRecognitionService"

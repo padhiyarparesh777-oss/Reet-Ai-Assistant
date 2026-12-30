@@ -165,6 +165,7 @@ private enum class SettingsPage {
     LABS,
     DEVELOPER,
     GUARDIAN,
+    TERMINAL,
 }
 
 enum class SettingsStartPage { ROOT, ACCOUNT, PROVIDERS, WEB_IMAGE, SPECIAL_FEATURES, SECURITY }
@@ -217,7 +218,7 @@ fun SettingsScreen(
     fun navigateBack() {
         when {
             page == SettingsPage.ROOT || page == deepLinkPage -> onBack()
-            page == SettingsPage.GUARDIAN -> navigateTo(SettingsPage.DEVELOPER)
+            page == SettingsPage.GUARDIAN || page == SettingsPage.TERMINAL -> navigateTo(SettingsPage.DEVELOPER)
             else -> navigateTo(SettingsPage.ROOT)
         }
     }
@@ -270,7 +271,8 @@ fun SettingsScreen(
         targetState = page,
         transitionSpec = {
             val isPopBack = targetState == SettingsPage.ROOT ||
-                (initialState == SettingsPage.GUARDIAN && targetState == SettingsPage.DEVELOPER)
+                ((initialState == SettingsPage.GUARDIAN || initialState == SettingsPage.TERMINAL) &&
+                    targetState == SettingsPage.DEVELOPER)
             if (!animations) {
                 fadeIn(tween(0)) togetherWith fadeOut(tween(0))
             } else if (!isPopBack) {
@@ -418,9 +420,14 @@ fun SettingsScreen(
             SettingsPage.DEVELOPER -> DeveloperToolsPage(
                 onBack = { navigateBack() },
                 onOpenGuardian = { navigateTo(SettingsPage.GUARDIAN) },
+                onOpenTerminal = { navigateTo(SettingsPage.TERMINAL) },
             )
 
             SettingsPage.GUARDIAN -> GuardianDashboardScreen(
+                onBack = { navigateBack() },
+            )
+
+            SettingsPage.TERMINAL -> TermuxTerminalScreen(
                 onBack = { navigateBack() },
             )
         }
@@ -1512,11 +1519,25 @@ private fun SecurityPage(
 private fun DeveloperToolsPage(
     onBack: () -> Unit,
     onOpenGuardian: () -> Unit,
+    onOpenTerminal: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val guardian = remember(context) { (context.applicationContext as com.reet.reetu2.ReetApp).guardian }
     val stats by guardian.stats.collectAsStateWithLifecycle()
     val config by guardian.config.collectAsStateWithLifecycle()
+    var termuxStatus by remember(context) {
+        mutableStateOf(com.reet.reetu2.terminal.TermuxCommandExecutor.checkStatus(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                termuxStatus = com.reet.reetu2.terminal.TermuxCommandExecutor.checkStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val statusLabel = when {
         !config.enabled -> "DISABLED"
         config.paused -> "PAUSED"
@@ -1532,6 +1553,17 @@ private fun DeveloperToolsPage(
                 icon = Icons.Outlined.BugReport,
                 showChevron = true,
                 onClick = onOpenGuardian,
+            )
+        }
+        SectionHeader("Terminal")
+        SettingsGroup {
+            SettingRow(
+                title = "Termux Terminal",
+                subtitle = "Sanctioned RUN_COMMAND API · ${termuxStatus.label.lowercase().replaceFirstChar { it.uppercase() }}",
+                value = termuxStatus.label,
+                icon = Icons.Outlined.Build,
+                showChevron = true,
+                onClick = onOpenTerminal,
             )
         }
     }

@@ -145,13 +145,29 @@ class GeminiVoiceAndLiveTests {
             ),
             GeminiVoiceCatalog.LIVE_MODELS.map { it.id }.toSet(),
         )
-        assertEquals("gemini-4-live", GeminiVoiceCatalog.liveModelSpec("unknown-live-model").id)
+        assertEquals("gemini-3.8-live", GeminiVoiceCatalog.liveModelSpec("unknown-live-model").id)
         assertEquals("gemini-2.5-flash-native-audio-latest", GeminiVoiceCatalog.liveModelSpec("models/gemini-2.5-flash-native-audio-latest").id)
         assertEquals(
-            GeminiVoiceCatalog.STABLE_FALLBACK_LIVE_MODEL_ID,
+            GeminiVoiceCatalog.DEFAULT_LIVE_MODEL_ID,
             GeminiVoiceCatalog.fallbackLiveModelId("gemini-4-live"),
         )
-        assertNull(GeminiVoiceCatalog.fallbackLiveModelId(GeminiVoiceCatalog.STABLE_FALLBACK_LIVE_MODEL_ID))
+        assertEquals(
+            GeminiVoiceCatalog.STABLE_FALLBACK_LIVE_MODEL_ID,
+            GeminiVoiceCatalog.fallbackLiveModelId(
+                "gemini-4-live",
+                alreadyTried = setOf("gemini-4-live", GeminiVoiceCatalog.DEFAULT_LIVE_MODEL_ID),
+            ),
+        )
+        assertNull(
+            GeminiVoiceCatalog.fallbackLiveModelId(
+                GeminiVoiceCatalog.STABLE_FALLBACK_LIVE_MODEL_ID,
+                alreadyTried = setOf(
+                    GeminiVoiceCatalog.DEFAULT_LIVE_MODEL_ID,
+                    GeminiVoiceCatalog.STABLE_FALLBACK_LIVE_MODEL_ID,
+                    "gemini-3.1-flash-live-preview",
+                ),
+            ),
+        )
     }
 
     @Test

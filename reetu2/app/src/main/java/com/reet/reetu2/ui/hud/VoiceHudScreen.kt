@@ -295,8 +295,15 @@ fun VoiceHudScreen(
                 continuousVoiceMode = false
                 startPending = false
                 speech.stop()
-                chatViewModel.stopGeminiLive()
-                VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                // Preserve an active Gemini Live session when automation launches another app or
+                // the floating companion service takes over background audio routing.
+                val keepLiveAcrossAppSwitch = chatViewModel.geminiLiveState.value.phase.let {
+                    it != GeminiLivePhase.DISCONNECTED && it != GeminiLivePhase.ERROR
+                } && (localActing || latestChatState.isStreaming || latestSettings.floatingPetEnabled)
+                if (!keepLiveAcrossAppSwitch) {
+                    chatViewModel.stopGeminiLive()
+                    VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                }
                 listening = false
                 transcribing = false
                 localActing = false
@@ -578,9 +585,13 @@ fun VoiceHudScreen(
                     } else {
                         continuousVoiceMode = false
                         VoiceSessionBus.publish(VoiceSessionState.STOPPED, sessionActive = false)
+                        OrbCaptionBus.publishStatus("Sunai nahi diya — dubara bolein.")
                     }
                 }
                 else -> {
+                    if (err.isNotBlank()) {
+                        OrbCaptionBus.publishStatus(err)
+                    }
                     if (speech.isSilentVadCapable() && !hudWakeStandbyPaused && continuousVoiceMode) {
                         vadRestartDelayMs = 1_500L
                         vadRestartTick += 1
@@ -693,6 +704,7 @@ fun VoiceHudScreen(
         if (!continuousVoiceMode || !silentVadReady) return@LaunchedEffect
         val allowWakeStandby = !useGeminiLiveDuplex || settings.wakeWordEnabled
         if (!allowWakeStandby) return@LaunchedEffect
+        if (chatViewModel.isLiveStarting()) return@LaunchedEffect
         if (liveState.phase != GeminiLivePhase.DISCONNECTED && liveState.phase != GeminiLivePhase.ERROR) return@LaunchedEffect
         if (chatState.speaking || chatState.speechPending) {
             prevSpeakingForVad = true
@@ -711,6 +723,7 @@ fun VoiceHudScreen(
         delay(maxOf(vadRestartDelayMs, extraEchoSettleMs))
         vadRestartDelayMs = 40L
         if (continuousVoiceMode && silentVadReady && !hudWakeStandbyPaused &&
+            !chatViewModel.isLiveStarting() &&
             !listening && !transcribing && !startPending && !speech.isBusyOrStarting() &&
             !chatState.speaking && !chatState.speechPending
         ) {

@@ -1072,7 +1072,7 @@ private fun LandscapeCockpitBody(
                         }
                     }
 
-                    if (captionActive && !caption.isEmpty) {
+                    if (!caption.isEmpty) {
                         OrbCaptionCard(
                             caption = caption,
                             active = captionActive,
@@ -1205,7 +1205,7 @@ private fun PortraitAdaptiveBody(
                 )
             }
 
-            if (captionActive && !caption.isEmpty) {
+            if (!caption.isEmpty) {
                 OrbCaptionCard(
                     caption = caption,
                     active = captionActive,

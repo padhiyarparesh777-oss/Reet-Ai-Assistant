@@ -129,6 +129,35 @@ class GeminiLiveSession(
     @Volatile
     private var pendingTurnEndSeq = 0L
 
+    @Volatile
+    private var responseWatchdogJob: Job? = null
+
+    @Volatile
+    private var setupWatchdogJob: Job? = null
+
+    private val watchdogGeneration = AtomicLong(0L)
+
+    /** Text turns sent while the WebSocket is still completing setup. Guarded by [sessionLock]. */
+    private val pendingClientTurns = ArrayDeque<String>()
+
+    @Volatile
+    private var turnAwaitingResponse = false
+
+    @Volatile
+    private var turnReceivedAudio = false
+
+    @Volatile
+    private var turnReceivedAssistantText = false
+
+    @Volatile
+    private var turnHadToolCall = false
+
+    @Volatile
+    private var emptyTurnRetryUsed = false
+
+    @Volatile
+    private var lastRequestedPrompt = ""
+
     private data class PlaybackChunk(
         val seq: Long,
         val epoch: Long,
@@ -160,7 +189,7 @@ class GeminiLiveSession(
     private val setupCompletedForSeq = AtomicBoolean(false)
 
     @Volatile
-    private var fallbackAttemptedForSession: Boolean = false
+    private var triedModelsForSession: Set<String> = emptySet()
 
     @Volatile
     private var lastSettingsForRetry: AppSettings? = null
@@ -228,14 +257,6 @@ class GeminiLiveSession(
             return
         }
 
-        lastApiKey = cleanKey
-        lastSettingsForRetry = settings
-        lastToolsForRetry = tools
-        lastSummaryForRetry = liveDeviceSummary
-        lastWsUrlOverride = wsUrlOverride
-        pendingInitialPrompt = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
-        fallbackAttemptedForSession = isFallbackRetry
-        setupCompletedForSeq.set(false)
         val modelSpec = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
         val enforcedVoice = GeminiVoiceCatalog.enforceVoiceForAgent(agentId, settings.geminiVoiceName)
         val instruction = GeminiVoiceCatalog.buildLiveSystemInstruction(agentId, settings, liveDeviceSummary)
@@ -252,6 +273,18 @@ class GeminiLiveSession(
             // Invalidate any previous session before tearing down its transport.
             val seq = activeSessionSeq.incrementAndGet()
             closeActiveLocked()
+            lastApiKey = cleanKey
+            lastSettingsForRetry = settings
+            lastToolsForRetry = tools
+            lastSummaryForRetry = liveDeviceSummary
+            lastWsUrlOverride = wsUrlOverride
+            pendingInitialPrompt = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+            triedModelsForSession = if (isFallbackRetry) {
+                triedModelsForSession + modelSpec.id
+            } else {
+                setOf(modelSpec.id)
+            }
+            setupCompletedForSeq.set(false)
             activeAgent = agentId
             activeModelId = modelSpec.id
             userTranscriptBuf.setLength(0)
@@ -299,7 +332,12 @@ class GeminiLiveSession(
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         if (!isCurrentSeq(seq)) return
-                        terminateTransport(seq, null)
+                        val err = when {
+                            code != 1000 -> "Gemini Live closed ($code)${if (reason.isNotBlank()) ": $reason" else ""}"
+                            !setupCompletedForSeq.get() -> "Gemini Live closed before setup completed ($code)"
+                            else -> null
+                        }
+                        terminateTransport(seq, err)
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -375,10 +413,9 @@ class GeminiLiveSession(
                 errorMessage != null &&
                 !quotaError &&
                 !setupCompletedForSeq.get() &&
-                !fallbackAttemptedForSession &&
                 lastWsUrlOverride == null
             ) {
-                GeminiVoiceCatalog.fallbackLiveModelId(activeModelId)
+                GeminiVoiceCatalog.fallbackLiveModelId(activeModelId, triedModelsForSession)
             } else {
                 null
             }
@@ -474,9 +511,14 @@ class GeminiLiveSession(
                 )
             }
             OrbCaptionBus.publishStatus("Live · Speak anytime")
-            startMicStreaming(ws, seq)
             if (queuedPrompt != null) {
                 ws.send(buildTextTurnJson(queuedPrompt))
+                scope.launch {
+                    kotlinx.coroutines.delay(450L)
+                    if (isCurrentSeq(seq)) startMicStreaming(ws, seq)
+                }
+            } else {
+                startMicStreaming(ws, seq)
             }
         }
 
@@ -487,7 +529,11 @@ class GeminiLiveSession(
             flushAudioTrack()
             OrbAudioBus.clearSpeaking()
             _state.update { state ->
-                if (state.phase == GeminiLivePhase.SPEAKING) state.copy(phase = GeminiLivePhase.LISTENING) else state
+                if (state.phase == GeminiLivePhase.SPEAKING || state.phase == GeminiLivePhase.THINKING) {
+                    state.copy(phase = GeminiLivePhase.LISTENING)
+                } else {
+                    state
+                }
             }
         }
 

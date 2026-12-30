@@ -14,7 +14,7 @@ import com.reet.reetu2.core.AppSettings
  */
 object GeminiVoiceCatalog {
 
-    const val DEFAULT_LIVE_MODEL_ID = "gemini-4-live"
+    const val DEFAULT_LIVE_MODEL_ID = "gemini-3.8-live"
     const val STABLE_FALLBACK_LIVE_MODEL_ID = "gemini-2.5-flash-native-audio-latest"
     const val DEFAULT_REET_VOICE = "Aoede"
     const val DEFAULT_JARVIS_VOICE = "Charon"
@@ -43,14 +43,9 @@ object GeminiVoiceCatalog {
 
     val LIVE_MODELS: List<LiveModelSpec> = listOf(
         LiveModelSpec(
-            id = "gemini-4-live",
-            displayName = "Gemini 4 Live",
-            description = "Default ultra-low-latency 4th-gen native audio live model",
-        ),
-        LiveModelSpec(
             id = "gemini-3.8-live",
             displayName = "Gemini 3.8 Live",
-            description = "Balanced low-latency native voice dialogue",
+            description = "Default low-latency native voice dialogue",
         ),
         LiveModelSpec(
             id = "gemini-3.8-live-extended-thinking",
@@ -68,6 +63,11 @@ object GeminiVoiceCatalog {
             id = "gemini-2.5-flash-native-audio-latest",
             displayName = "Gemini 2.5 Native Audio",
             description = "Verified stable native-audio Live fallback",
+        ),
+        LiveModelSpec(
+            id = "gemini-4-live",
+            displayName = "Gemini 4 Live",
+            description = "4th-gen native audio live model (auto-fallbacks if unavailable)",
         ),
     )
 
@@ -118,10 +118,20 @@ object GeminiVoiceCatalog {
         return liveById[clean] ?: LIVE_MODELS.first()
     }
 
-    /** Verified native-audio fallback if the active live model rejects setup before responding. */
-    fun fallbackLiveModelId(failedModelId: String): String? {
+    /** Verified multi-step native-audio fallback if the active live model rejects setup before responding. */
+    fun fallbackLiveModelId(
+        failedModelId: String,
+        alreadyTried: Set<String> = emptySet(),
+    ): String? {
         val clean = liveModelSpec(failedModelId).id
-        return if (clean == STABLE_FALLBACK_LIVE_MODEL_ID) null else STABLE_FALLBACK_LIVE_MODEL_ID
+        val order = listOf(
+            DEFAULT_LIVE_MODEL_ID,
+            STABLE_FALLBACK_LIVE_MODEL_ID,
+            "gemini-3.1-flash-live-preview",
+        )
+        return order.firstOrNull { candidate ->
+            candidate != clean && candidate !in alreadyTried
+        }
     }
 
     fun liveModelOptions(): List<Pair<String, String>> =

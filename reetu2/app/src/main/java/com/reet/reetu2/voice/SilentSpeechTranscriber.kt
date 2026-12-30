@@ -37,7 +37,7 @@ object SilentSpeechTranscriber {
     private const val GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
     private const val GROQ_STT_MODEL = "whisper-large-v3-turbo"
     private const val GEMINI_STT_PRIMARY_MODEL = "gemini-3.5-flash-lite"
-    private const val GEMINI_STT_FALLBACK_MODEL = "gemini-2.5-flash"
+    private const val GEMINI_STT_FALLBACK_MODEL = "gemini-3.5-flash"
 
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 18_000

@@ -1122,8 +1122,10 @@ class ReetFloatingPetService : Service() {
                     stopHeadlessListening()
                     runCatching { headlessVm?.stopGeminiLive() }
                 } else {
-                    if (hasMicPermission()) {
+                    if (!prev.backgroundListeningEnabled) {
                         voiceSessionPausedByUser = false
+                    }
+                    if (hasMicPermission() && !voiceSessionPausedByUser) {
                         if (!ReetForegroundBus.isForeground.value && SilentSpeechTranscriber.hasCloudSttCredentials(this@ReetFloatingPetService)) {
                             backgroundVoiceArmed = true
                         }
@@ -3775,7 +3777,7 @@ class ReetFloatingPetService : Service() {
         private const val SERVICE_TICK_MS = 350L
         private const val OPEN_FALLBACK_CHECK_MS = 1_500L
         private const val CHECKIN_NOTIFICATION_MS = 15_000L
-        private const val AWAITING_REPLY_TIMEOUT_MS = 3_000L
+        private const val AWAITING_REPLY_TIMEOUT_MS = 12_000L
         private const val START_WATCHDOG_MS = 6_000L
         private const val SPEECH_END_GRACE_MS = 220L
         private const val STOP_COOLDOWN_MS = 1_000L

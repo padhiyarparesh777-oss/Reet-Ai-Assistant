@@ -487,6 +487,99 @@ class ProxyHttpTests(unittest.TestCase):
         status, text = self.proxy.request("GET", "/v1/memories")
         self.assertEqual(json.loads(text)["memories"], [])
 
+    def test_terminal_disabled_returns_403(self) -> None:
+        status, text = self.proxy.request("GET", "/v1/terminal/info")
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(text)["error"]["type"], "permission_error")
+
+    def test_gemini_payload_preserves_images_and_tools(self) -> None:
+        payload = proxy.gemini_payload(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Inspect this"},
+                            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}},
+                        ],
+                    }
+                ],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "open_app",
+                            "description": "Open an app",
+                            "parameters": {"type": "object", "properties": {"app": {"type": "STRING"}}},
+                        },
+                    }
+                ],
+            }
+        )
+        parts = payload["contents"][0]["parts"]
+        self.assertEqual(parts[0]["text"], "Inspect this")
+        self.assertEqual(parts[1]["inlineData"]["mimeType"], "image/png")
+        self.assertEqual(payload["tools"][0]["functionDeclarations"][0]["name"], "open_app")
+
+    def test_translate_gemini_stream_forwards_upstream_error(self) -> None:
+        class _FakeResp:
+            def __iter__(self):
+                return iter([b'data: {"error": {"message": "Quota exceeded"}}\n', b"\n"])
+
+        out = b"".join(proxy.translate_gemini_stream(_FakeResp(), "gemini-test")).decode("utf-8")
+        self.assertIn("Quota exceeded", out)
+        self.assertNotIn('"finish_reason": "stop"', out)
+
+
+class TerminalApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        raw = {
+            "client_token": "term-secret",
+            "terminal_enabled": True,
+            "terminal_cwd": os.getcwd(),
+            "providers": {},
+        }
+        cls.config = proxy.ProxyConfig(raw, allow_empty_providers=True)
+        cls.proxy = ProxyHarness(cls.config).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.proxy.stop()
+
+    def test_terminal_requires_token(self) -> None:
+        status, _ = self.proxy.request("GET", "/v1/terminal/info")
+        self.assertEqual(status, 401)
+
+    def test_terminal_info_and_exec(self) -> None:
+        status, info_text = self.proxy.request("GET", "/v1/terminal/info", token="term-secret")
+        self.assertEqual(status, 200)
+        info = json.loads(info_text)
+        self.assertTrue(info["ok"])
+
+        status, exec_text = self.proxy.request(
+            "POST",
+            "/v1/terminal/exec",
+            {"command": "echo hello-reet-termux"},
+            token="term-secret",
+        )
+        self.assertEqual(status, 200)
+        res = json.loads(exec_text)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["exit_code"], 0)
+        self.assertIn("hello-reet-termux", res["stdout"])
+
+        status, err_text = self.proxy.request(
+            "POST",
+            "/v1/terminal/exec",
+            {"command": "exit 7"},
+            token="term-secret",
+        )
+        self.assertEqual(status, 200)
+        err_res = json.loads(err_text)
+        self.assertFalse(err_res["ok"])
+        self.assertEqual(err_res["exit_code"], 7)
+
 
 class AuthAndLimitTests(unittest.TestCase):
     @classmethod

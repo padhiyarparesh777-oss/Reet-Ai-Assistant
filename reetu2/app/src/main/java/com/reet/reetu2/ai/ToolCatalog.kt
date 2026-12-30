@@ -503,6 +503,14 @@ object ToolCatalog {
             riskTier = RiskTier.T0_AUTO,
         ),
         ToolSpec(
+            name = "run_terminal",
+            title = "Run Termux command",
+            description = "Run a shell command inside the Termux app sandbox through the official Termux RUN_COMMAND API and return exit code, stdout and stderr. Always requires user confirmation. Root/su, ADB, Shizuku and system tampering are refused. Needs Termux installed, Reetu2 RUN_COMMAND permission, and allow-external-apps=true in Termux.",
+            argsSchema = "{\"command\": \"ls -la\", \"workdir\": \"~\", \"timeout_sec\": \"30\"}",
+            argKeys = listOf("command", "workdir", "timeout_sec"),
+            riskTier = RiskTier.T2_CONFIRM,
+        ),
+        ToolSpec(
             name = "open_url",
             title = "Open URL or search",
             description = "Open a web URL or Google search in browser.",

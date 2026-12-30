@@ -22,25 +22,34 @@ class OpenAiCompatibleProvider(
     ): ProviderReply {
         var omitTemperature = isReasoningModel(request.model)
         var omitReasoningEffort = false
+        var useMaxCompletionTokens = false
         var includeTools = request.tools.isNotEmpty()
         var result = streamInternal(
             request = request,
             includeTools = includeTools,
             includeTemperature = !omitTemperature,
             includeReasoningEffort = !omitReasoningEffort,
+            useMaxCompletionTokens = useMaxCompletionTokens,
             onDelta = onDelta,
         )
-        repeat(3) {
+        repeat(4) {
             val failure = result as? ProviderReply.Failure ?: return result
             if (!failure.message.contains("(400)")) return result
-            val dropReasoningEffort = !omitReasoningEffort &&
+            val switchMaxCompletion = !useMaxCompletionTokens &&
+                failure.message.contains("max_tokens", ignoreCase = true)
+            val dropReasoningEffort = !switchMaxCompletion &&
+                !omitReasoningEffort &&
                 defaultReasoningEffort(request.model) != null &&
                 failure.message.contains("reasoning_effort", ignoreCase = true)
-            val dropTemperature = !omitTemperature &&
+            val dropTemperature = !switchMaxCompletion &&
+                !omitTemperature &&
                 !dropReasoningEffort &&
                 failure.message.contains("temperature", ignoreCase = true)
-            val dropTools = includeTools && !dropReasoningEffort && !dropTemperature
-            if (!dropReasoningEffort && !dropTemperature && !dropTools) return result
+            val dropTools = includeTools && !switchMaxCompletion && !dropReasoningEffort && !dropTemperature
+            if (!switchMaxCompletion && !dropReasoningEffort && !dropTemperature && !dropTools) return result
+            if (switchMaxCompletion) {
+                useMaxCompletionTokens = true
+            }
             if (dropReasoningEffort) {
                 omitReasoningEffort = true
             }
@@ -57,6 +66,7 @@ class OpenAiCompatibleProvider(
                 includeTools = includeTools,
                 includeTemperature = !omitTemperature,
                 includeReasoningEffort = !omitReasoningEffort,
+                useMaxCompletionTokens = useMaxCompletionTokens,
                 onDelta = onDelta,
             )
         }
@@ -68,6 +78,7 @@ class OpenAiCompatibleProvider(
         includeTools: Boolean,
         includeTemperature: Boolean,
         includeReasoningEffort: Boolean,
+        useMaxCompletionTokens: Boolean,
         onDelta: suspend (String) -> Unit,
     ): ProviderReply {
         val url = completionsUrl(baseUrl)
@@ -92,7 +103,7 @@ class OpenAiCompatibleProvider(
             .put("model", request.model)
             .put("messages", messages)
             .put("stream", true)
-            .put("max_tokens", request.maxTokens)
+            .put(if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens", request.maxTokens)
         if (includeTemperature) {
             body.put("temperature", request.temperature)
         }
@@ -111,6 +122,7 @@ class OpenAiCompatibleProvider(
 
         val builder = StringBuilder()
         val toolAccumulators = linkedMapOf<Int, MutableToolBuffer>()
+        var lastFinishReason = ""
         val result = HttpSse.postAndStream(url, headers, body.toString()) { payload ->
             val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@postAndStream
             if (json.has("error") && !json.isNull("error")) {
@@ -119,6 +131,8 @@ class OpenAiCompatibleProvider(
             val choices = json.optJSONArray("choices")
             if (choices != null && choices.length() > 0) {
                 val choice = choices.optJSONObject(0)
+                val finish = choice?.nonNullString("finish_reason").orEmpty().trim()
+                if (finish.isNotEmpty()) lastFinishReason = finish
                 val delta = choice?.optJSONObject("delta")
                 val text = delta?.nonNullString("content").orEmpty()
                 if (text.isNotEmpty()) {
@@ -164,10 +178,13 @@ class OpenAiCompatibleProvider(
         val malformedToolCall = toolAccumulators.values.any { it.malformedArgs }
         if (text.isBlank() && toolCalls.isEmpty()) {
             return ProviderReply.Failure(
-                if (malformedToolCall) {
-                    "$label returned a malformed tool call."
-                } else {
-                    "$label returned an empty response."
+                when {
+                    malformedToolCall -> "$label returned a malformed tool call."
+                    lastFinishReason.equals("content_filter", ignoreCase = true) ->
+                        "$label filtered the response (content_filter)."
+                    lastFinishReason.equals("length", ignoreCase = true) ->
+                        "$label hit the token limit before producing a reply (finish_reason=length)."
+                    else -> "$label returned an empty response."
                 },
             )
         }

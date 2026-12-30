@@ -43,6 +43,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -56,6 +58,9 @@ from typing import Any, Iterable
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 DEFAULT_TIMEOUT = 180
+MAX_TERMINAL_OUTPUT_BYTES = 64 * 1024
+DEFAULT_TERMINAL_TIMEOUT = 30
+MAX_TERMINAL_TIMEOUT = 120
 
 OPENAI_TYPES = {"openai", "groq", "free", "openai_compatible", "custom"}
 GEMINI_TYPES = {"gemini", "google"}
@@ -92,9 +97,15 @@ class Provider:
 
 
 class ProxyConfig:
-    def __init__(self, raw: dict[str, Any], token_override: str | None = None):
+    def __init__(
+        self,
+        raw: dict[str, Any],
+        token_override: str | None = None,
+        terminal_enabled_override: bool | None = None,
+        allow_empty_providers: bool = False,
+    ):
         providers_raw = raw.get("providers") or {}
-        if not isinstance(providers_raw, dict) or not providers_raw:
+        if not isinstance(providers_raw, dict) or (not providers_raw and not allow_empty_providers):
             raise ValueError("config must contain a non-empty 'providers' object")
         self.providers: dict[str, Provider] = {}
         for provider_id, entry in providers_raw.items():
@@ -107,6 +118,12 @@ class ProxyConfig:
         self.client_token = token.strip()
         self.rate_limit = int(raw.get("rate_limit_per_minute", 60))
         self.memory_file = str(raw.get("memory_file") or os.path.join(os.path.dirname(__file__), "reet_memories.json"))
+        self.terminal_enabled = (
+            bool(terminal_enabled_override)
+            if terminal_enabled_override is not None
+            else bool(raw.get("terminal_enabled", False))
+        )
+        self.terminal_cwd = str(raw.get("terminal_cwd") or os.path.expanduser("~"))
 
     def find(self, provider_id: str, provider_type: str) -> Provider | None:
         if provider_id:
@@ -303,12 +320,102 @@ def upstream_request(
 # Gemini translation
 # ---------------------------------------------------------------------------
 
+def resolve_terminal_shell() -> list[str]:
+    termux_bash = "/data/data/com.termux/files/usr/bin/bash"
+    if os.path.isfile(termux_bash) and os.access(termux_bash, os.X_OK):
+        return [termux_bash, "-lc"]
+    antigem_bash = "/data/user/0/ai.antigem/files/usr/bin/bash"
+    if os.path.isfile(antigem_bash) and os.access(antigem_bash, os.X_OK):
+        return [antigem_bash, "-lc"]
+    bash = shutil.which("bash")
+    if bash:
+        return [bash, "-lc"]
+    sh = shutil.which("sh") or "/bin/sh"
+    return [sh, "-c"]
+
+
+def _data_uri_parts(url: str) -> tuple[str, str] | None:
+    if not url.startswith("data:") or ";base64," not in url:
+        return None
+    header, b64_data = url.split(";base64,", 1)
+    mime = header[5:].strip() or "image/jpeg"
+    if not b64_data:
+        return None
+    return mime, b64_data
+
+
+def _openai_content_to_gemini_parts(content: Any) -> list[dict[str, Any]]:
+    if isinstance(content, str):
+        return [{"text": content}] if content else []
+    if not isinstance(content, list):
+        return []
+    parts: list[dict[str, Any]] = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text":
+            txt = str(item.get("text", ""))
+            if txt:
+                parts.append({"text": txt})
+        elif kind == "image_url":
+            img = item.get("image_url")
+            raw_url = str(img.get("url", "")) if isinstance(img, dict) else str(img or "")
+            parsed = _data_uri_parts(raw_url)
+            if parsed:
+                mime, b64_data = parsed
+                parts.append({"inlineData": {"mimeType": mime, "data": b64_data}})
+    return parts
+
+
+def _openai_content_to_anthropic_blocks(content: Any) -> list[dict[str, Any]]:
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}] if content else []
+    if not isinstance(content, list):
+        return []
+    blocks: list[dict[str, Any]] = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text":
+            txt = str(item.get("text", ""))
+            if txt:
+                blocks.append({"type": "text", "text": txt})
+        elif kind == "image_url":
+            img = item.get("image_url")
+            raw_url = str(img.get("url", "")) if isinstance(img, dict) else str(img or "")
+            parsed = _data_uri_parts(raw_url)
+            if parsed:
+                mime, b64_data = parsed
+                blocks.append(
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": mime, "data": b64_data},
+                    }
+                )
+    return blocks
+
+
 def gemini_payload(body: dict[str, Any]) -> dict[str, Any]:
-    system_prompt, turns = openai_to_text_messages(body.get("messages") or [])
-    contents = []
-    for turn in turns:
-        role = "model" if turn["role"] == "assistant" else "user"
-        contents.append({"role": role, "parts": [{"text": turn["text"]}]})
+    system_parts: list[str] = []
+    contents: list[dict[str, Any]] = []
+    for message in body.get("messages") or []:
+        role = str(message.get("role", "user"))
+        raw_content = message.get("content")
+        if role == "system":
+            text = join_text_parts(raw_content)
+            if text:
+                system_parts.append(text)
+            continue
+        gem_role = "model" if role == "assistant" else "user"
+        parts = _openai_content_to_gemini_parts(raw_content)
+        if not parts:
+            parts = [{"text": join_text_parts(raw_content)}]
+        if contents and contents[-1]["role"] == gem_role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": gem_role, "parts": parts})
     generation: dict[str, Any] = {}
     if isinstance(body.get("temperature"), (int, float)):
         generation["temperature"] = body["temperature"]
@@ -317,8 +424,25 @@ def gemini_payload(body: dict[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {"contents": contents}
     if generation:
         payload["generationConfig"] = generation
+    system_prompt = "\n\n".join(system_parts)
     if system_prompt:
         payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+    tools_raw = body.get("tools")
+    if isinstance(tools_raw, list) and tools_raw:
+        decls = []
+        for t in tools_raw:
+            fn = t.get("function") if isinstance(t, dict) else None
+            if not isinstance(fn, dict) or not fn.get("name"):
+                continue
+            decl: dict[str, Any] = {
+                "name": fn["name"],
+                "description": str(fn.get("description") or ""),
+            }
+            if isinstance(fn.get("parameters"), dict):
+                decl["parameters"] = fn["parameters"]
+            decls.append(decl)
+        if decls:
+            payload["tools"] = [{"functionDeclarations": decls}]
     return payload
 
 
@@ -332,6 +456,11 @@ def translate_gemini_stream(response: Any, model: str) -> Iterable[bytes]:
             event = json.loads(data)
         except json.JSONDecodeError:
             continue
+        if isinstance(event.get("error"), dict):
+            err_msg = str(event["error"].get("message") or "Upstream Gemini error")
+            yield sse_line({"error": {"message": err_msg, "type": "upstream_error"}})
+            yield sse_line("[DONE]")
+            return
         usage = event.get("usageMetadata") or {}
         prompt_tokens = int(usage.get("promptTokenCount") or prompt_tokens)
         output_tokens = int(usage.get("candidatesTokenCount") or output_tokens)
@@ -361,13 +490,26 @@ def translate_gemini_stream(response: Any, model: str) -> Iterable[bytes]:
 # ---------------------------------------------------------------------------
 
 def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
-    system_prompt, turns = openai_to_text_messages(body.get("messages") or [])
-    if turns and turns[0]["role"] == "assistant":
-        turns.insert(0, {"role": "user", "text": "(continue)"})
-    messages = [
-        {"role": turn["role"], "content": [{"type": "text", "text": turn["text"]}]}
-        for turn in turns
-    ]
+    system_parts: list[str] = []
+    messages: list[dict[str, Any]] = []
+    for message in body.get("messages") or []:
+        role = str(message.get("role", "user"))
+        raw_content = message.get("content")
+        if role == "system":
+            text = join_text_parts(raw_content)
+            if text:
+                system_parts.append(text)
+            continue
+        ant_role = "assistant" if role == "assistant" else "user"
+        blocks = _openai_content_to_anthropic_blocks(raw_content)
+        if not blocks:
+            blocks = [{"type": "text", "text": join_text_parts(raw_content)}]
+        if messages and messages[-1]["role"] == ant_role:
+            messages[-1]["content"].extend(blocks)
+        else:
+            messages.append({"role": ant_role, "content": blocks})
+    if messages and messages[0]["role"] == "assistant":
+        messages.insert(0, {"role": "user", "content": [{"type": "text", "text": "(continue)"}]})
     payload: dict[str, Any] = {
         "model": "",
         "max_tokens": int(body.get("max_tokens") or 2048),
@@ -376,8 +518,25 @@ def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
     }
     if isinstance(body.get("temperature"), (int, float)):
         payload["temperature"] = body["temperature"]
+    system_prompt = "\n\n".join(system_parts)
     if system_prompt:
         payload["system"] = system_prompt
+    tools_raw = body.get("tools")
+    if isinstance(tools_raw, list) and tools_raw:
+        ant_tools = []
+        for t in tools_raw:
+            fn = t.get("function") if isinstance(t, dict) else None
+            if not isinstance(fn, dict) or not fn.get("name"):
+                continue
+            ant_tools.append(
+                {
+                    "name": fn["name"],
+                    "description": str(fn.get("description") or ""),
+                    "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
+                }
+            )
+        if ant_tools:
+            payload["tools"] = ant_tools
     return payload
 
 
@@ -507,12 +666,104 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "service": "reet-ai-proxy",
+                    "terminal_enabled": self.config.terminal_enabled,
                     "providers": [
                         {"id": provider.id, "type": provider.type}
                         for provider in self.config.providers.values()
                     ],
                 },
             )
+            return
+        if path in {"/v1/terminal/info", "/terminal/info"}:
+            if not self.require_auth():
+                return
+            if not self.config.terminal_enabled:
+                self.send_error_json(403, "Termux Terminal API is disabled on this server.", "permission_error")
+                return
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "shell": resolve_terminal_shell()[0],
+                    "cwd": self.config.terminal_cwd,
+                    "timeout_default_s": DEFAULT_TERMINAL_TIMEOUT,
+                    "timeout_max_s": MAX_TERMINAL_TIMEOUT,
+                },
+            )
+            return
+        if path in {"/v1/terminal/exec", "/terminal/exec"}:
+            if not self.require_auth():
+                return
+            if not self.config.terminal_enabled:
+                self.send_error_json(403, "Termux Terminal API is disabled on this server.", "permission_error")
+                return
+            raw = self.read_body()
+            if raw is None:
+                return
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.send_error_json(400, "Request body must be valid JSON.")
+                return
+            if not isinstance(body, dict):
+                self.send_error_json(400, "Request body must be a JSON object.")
+                return
+            command = str(body.get("command") or "").strip()
+            if not command:
+                self.send_error_json(400, "`command` is required.")
+                return
+            requested_cwd = str(body.get("cwd") or self.config.terminal_cwd).strip()
+            resolved_cwd = os.path.abspath(os.path.expanduser(requested_cwd))
+            if not os.path.isdir(resolved_cwd):
+                self.send_error_json(400, f"Working directory does not exist: {resolved_cwd}")
+                return
+            try:
+                timeout_s = max(1, min(MAX_TERMINAL_TIMEOUT, int(body.get("timeout_seconds") or DEFAULT_TERMINAL_TIMEOUT)))
+            except (TypeError, ValueError):
+                timeout_s = DEFAULT_TERMINAL_TIMEOUT
+            shell_cmd = resolve_terminal_shell() + [command]
+            started = time.monotonic()
+            try:
+                proc = subprocess.run(
+                    shell_cmd,
+                    cwd=resolved_cwd,
+                    capture_output=True,
+                    timeout=timeout_s,
+                )
+                stdout_raw = proc.stdout or b""
+                stderr_raw = proc.stderr or b""
+                truncated = len(stdout_raw) > MAX_TERMINAL_OUTPUT_BYTES or len(stderr_raw) > MAX_TERMINAL_OUTPUT_BYTES
+                stdout_text = stdout_raw[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                stderr_text = stderr_raw[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                duration_ms = int((time.monotonic() - started) * 1000)
+                self.send_json(
+                    200,
+                    {
+                        "ok": proc.returncode == 0,
+                        "exit_code": proc.returncode,
+                        "stdout": stdout_text,
+                        "stderr": stderr_text,
+                        "cwd": resolved_cwd,
+                        "duration_ms": duration_ms,
+                        "truncated": truncated,
+                    },
+                )
+            except subprocess.TimeoutExpired as exc:
+                duration_ms = int((time.monotonic() - started) * 1000)
+                stdout_text = (exc.stdout or b"")[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                stderr_text = (exc.stderr or b"")[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                self.send_json(
+                    200,
+                    {
+                        "ok": False,
+                        "exit_code": 124,
+                        "stdout": stdout_text,
+                        "stderr": (stderr_text + f"\nCommand timed out after {timeout_s}s.").strip(),
+                        "cwd": resolved_cwd,
+                        "duration_ms": duration_ms,
+                        "truncated": False,
+                    },
+                )
             return
         if path in {"/v1/memories", "/memories"}:
             if not self.require_auth():
@@ -537,6 +788,80 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 (http.server API)
         path = self.path.split("?")[0].rstrip("/")
+        if path in {"/v1/terminal/exec", "/terminal/exec"}:
+            if not self.require_auth():
+                return
+            if not self.config.terminal_enabled:
+                self.send_error_json(403, "Termux Terminal API is disabled on this server.", "permission_error")
+                return
+            raw = self.read_body()
+            if raw is None:
+                return
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.send_error_json(400, "Request body must be valid JSON.")
+                return
+            if not isinstance(body, dict):
+                self.send_error_json(400, "Request body must be a JSON object.")
+                return
+            command = str(body.get("command") or "").strip()
+            if not command:
+                self.send_error_json(400, "`command` is required.")
+                return
+            requested_cwd = str(body.get("cwd") or self.config.terminal_cwd).strip()
+            resolved_cwd = os.path.abspath(os.path.expanduser(requested_cwd))
+            if not os.path.isdir(resolved_cwd):
+                self.send_error_json(400, f"Working directory does not exist: {resolved_cwd}")
+                return
+            try:
+                timeout_s = max(1, min(MAX_TERMINAL_TIMEOUT, int(body.get("timeout_seconds") or DEFAULT_TERMINAL_TIMEOUT)))
+            except (TypeError, ValueError):
+                timeout_s = DEFAULT_TERMINAL_TIMEOUT
+            shell_cmd = resolve_terminal_shell() + [command]
+            started = time.monotonic()
+            try:
+                proc = subprocess.run(
+                    shell_cmd,
+                    cwd=resolved_cwd,
+                    capture_output=True,
+                    timeout=timeout_s,
+                )
+                stdout_raw = proc.stdout or b""
+                stderr_raw = proc.stderr or b""
+                truncated = len(stdout_raw) > MAX_TERMINAL_OUTPUT_BYTES or len(stderr_raw) > MAX_TERMINAL_OUTPUT_BYTES
+                stdout_text = stdout_raw[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                stderr_text = stderr_raw[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                duration_ms = int((time.monotonic() - started) * 1000)
+                self.send_json(
+                    200,
+                    {
+                        "ok": proc.returncode == 0,
+                        "exit_code": proc.returncode,
+                        "stdout": stdout_text,
+                        "stderr": stderr_text,
+                        "cwd": resolved_cwd,
+                        "duration_ms": duration_ms,
+                        "truncated": truncated,
+                    },
+                )
+            except subprocess.TimeoutExpired as exc:
+                duration_ms = int((time.monotonic() - started) * 1000)
+                stdout_text = (exc.stdout or b"")[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                stderr_text = (exc.stderr or b"")[:MAX_TERMINAL_OUTPUT_BYTES].decode("utf-8", errors="replace")
+                self.send_json(
+                    200,
+                    {
+                        "ok": False,
+                        "exit_code": 124,
+                        "stdout": stdout_text,
+                        "stderr": (stderr_text + f"\nCommand timed out after {timeout_s}s.").strip(),
+                        "cwd": resolved_cwd,
+                        "duration_ms": duration_ms,
+                        "truncated": False,
+                    },
+                )
+            return
         if path in {"/v1/memories", "/memories"}:
             if not self.require_auth():
                 return
@@ -807,17 +1132,42 @@ def make_server(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Reet AI OpenAI-compatible proxy")
+    parser = argparse.ArgumentParser(description="Reet AI OpenAI-compatible & Termux Terminal API proxy")
     parser.add_argument("--host", default=os.environ.get("REET_PROXY_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("REET_PROXY_PORT", "8787")))
     parser.add_argument(
         "--config",
         default=os.environ.get("REET_PROXY_CONFIG", os.path.join(os.path.dirname(__file__), "providers.json")),
     )
+    parser.add_argument("--token", default=None, help="Override shared bearer token")
+    parser.add_argument(
+        "--enable-terminal",
+        action="store_true",
+        help="Enable /v1/terminal/exec and /v1/terminal/info API routes",
+    )
+    parser.add_argument(
+        "--terminal-only",
+        action="store_true",
+        help="Run local Termux Terminal API without requiring a providers.json file",
+    )
     args = parser.parse_args(argv)
 
     try:
-        config = load_config(args.config)
+        if args.terminal_only:
+            config = ProxyConfig(
+                raw={"providers": {}, "terminal_enabled": True},
+                token_override=args.token or os.environ.get("REET_CLIENT_TOKEN", ""),
+                terminal_enabled_override=True,
+                allow_empty_providers=True,
+            )
+        else:
+            with open(args.config, "r", encoding="utf-8") as handle:
+                raw_cfg = json.load(handle)
+            config = ProxyConfig(
+                raw_cfg,
+                token_override=args.token,
+                terminal_enabled_override=True if args.enable_terminal else None,
+            )
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"Could not load config: {error}", file=sys.stderr)
         return 2

@@ -98,6 +98,7 @@ class SecretsStore(context: Context) {
         const val KEY_IMAGE = "image_api_key"
         const val KEY_TRANSCRIPTION = "transcription_api_key"
         const val KEY_PROXY = "proxy_token"
+        const val KEY_TERMINAL_TOKEN = "termux_terminal_token"
         const val KEY_FREELLMAPI = "provider_key_freellmapi"
         const val KEY_PRESET_FREELLMAPI_HASH = "preset_freellmapi_key_hash"
         const val KEY_FIREBASE_API_KEY = "firebase_api_key"

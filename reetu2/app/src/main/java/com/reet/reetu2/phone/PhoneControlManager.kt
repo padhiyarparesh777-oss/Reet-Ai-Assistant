@@ -152,6 +152,7 @@ object PhoneControlManager {
         "read_clipboard",
         "device_status",
         "get_battery",
+        "run_terminal",
         "open_url",
         "find_files",
         "remember_fact",
@@ -628,6 +629,20 @@ object PhoneControlManager {
                 }
                 "get_battery" -> withContext(Dispatchers.IO) {
                     getBatteryInfo(context)
+                }
+                "run_terminal" -> {
+                    val terminalResult = com.reet.reetu2.terminal.TermuxTerminalClient.executeUnified(
+                        context = context,
+                        settings = settings,
+                        command = args["command"].orEmpty(),
+                        workdir = args["workdir"] ?: args["cwd"].orEmpty(),
+                        timeoutSec = args["timeout_sec"] ?: args["timeout"].orEmpty(),
+                    )
+                    ToolOutcome(
+                        ok = terminalResult.ok,
+                        message = com.reet.reetu2.terminal.TermuxResultFormatter.formatForTool(terminalResult),
+                        guided = terminalResult.setupRequired,
+                    )
                 }
                 "open_url" -> openUrlOrSearch(context, args["url"] ?: args["query"].orEmpty(), isFollowUpStep)
                 "find_files" -> withContext(Dispatchers.IO) {

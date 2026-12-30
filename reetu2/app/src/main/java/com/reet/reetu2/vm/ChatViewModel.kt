@@ -192,9 +192,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var memoriesSeededOnce = false
 
-    fun warmUpVoiceEngine() {
-        // Standalone TTS engines removed; Gemini Live connects on-demand via WebSocket.
+    private val fallbackTts: AndroidFallbackTts by lazy {
+        AndroidFallbackTts(app) { active ->
+            _state.update { current ->
+                if (current.speaking == active && (!active || !current.speechPending)) {
+                    current
+                } else {
+                    current.copy(
+                        speaking = active,
+                        speechPending = if (active) false else current.speechPending,
+                    )
+                }
+            }
+        }
     }
+
+    fun warmUpVoiceEngine() {
+        fallbackTts.warmUp()
+    }
+
+    fun isLiveStarting(): Boolean = liveStartJob?.isActive == true
 
     private var geminiLiveSession: GeminiLiveSession? = null
     private var liveStartJob: Job? = null
@@ -2840,11 +2857,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun speakMessage(message: Message) {
         if (!ttsPlaybackAllowed || message.content.isBlank()) return
-        _state.update {
-            it.copy(
-                banner = "Standalone TTS removed — tap the orb for live voice via Gemini Live AI Agents.",
-                speechPending = false,
+        if (geminiLiveSession?.isActive() == true) {
+            liveSession().sendText("Read this out clearly: ${AgentLoopRunner.conciseSpokenText(message.content)}")
+            return
+        }
+        speechJob?.cancel()
+        val current = settings
+        val agent = AgentConfigPolicy.activeAgent(current)
+        _state.update { it.copy(speechPending = true) }
+        speechJob = viewModelScope.launch {
+            val started = fallbackTts.speak(
+                text = AgentLoopRunner.conciseSpokenText(message.content),
+                agentId = agent,
+                languageTag = current.speechLanguage,
+                queueFlush = true,
             )
+            if (!started) {
+                _state.update { it.copy(speechPending = false, speaking = false) }
+            }
         }
     }
 
@@ -2859,18 +2889,37 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private suspend fun enqueueFollowUpSpeech(text: String, current: AppSettings) {
-        // Standalone TTS engines (Gemini TTS & VoxCPM2) removed; Gemini Live handles live speech.
+        if (!ttsPlaybackAllowed || text.isBlank() || geminiLiveSession?.isActive() == true) return
+        val agent = AgentConfigPolicy.activeAgent(current)
+        fallbackTts.speak(
+            text = AgentLoopRunner.conciseSpokenText(text),
+            agentId = agent,
+            languageTag = current.speechLanguage,
+            queueFlush = false,
+        )
     }
 
     private suspend fun speakText(text: String, current: AppSettings) {
-        // Standalone TTS engines (Gemini TTS & VoxCPM2) removed; Gemini Live handles live speech.
+        if (!ttsPlaybackAllowed || text.isBlank() || geminiLiveSession?.isActive() == true) return
+        val agent = AgentConfigPolicy.activeAgent(current)
+        _state.update { it.copy(speechPending = true) }
+        val started = fallbackTts.speak(
+            text = AgentLoopRunner.conciseSpokenText(text),
+            agentId = agent,
+            languageTag = current.speechLanguage,
+            queueFlush = true,
+        )
+        if (!started) {
+            _state.update { it.copy(speechPending = false, speaking = false) }
+        }
     }
 
     fun stopSpeaking() {
         speechJob?.cancel()
         speechJob = null
+        fallbackTts.stop()
         _state.update { current ->
-            if (current.speechPending) current.copy(speechPending = false) else current
+            if (current.speechPending || current.speaking) current.copy(speechPending = false, speaking = false) else current
         }
     }
 
@@ -2909,6 +2958,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (reportsForegroundTurnBus) ReetForegroundTurnBus.clear()
         reportsForegroundTurnBus = false
         speechJob?.cancel()
+        fallbackTts.shutdown()
         geminiLiveSession?.shutdown()
         requestGuard.cancelActive()
         streamingJob?.cancel()

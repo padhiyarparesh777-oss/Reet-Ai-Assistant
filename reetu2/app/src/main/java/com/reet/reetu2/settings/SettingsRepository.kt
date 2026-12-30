@@ -278,6 +278,8 @@ class SettingsRepository(context: Context) {
         speakInlineVoiceReplies = this[Keys.SPEAK_INLINE_VOICE] ?: true,
         proxyEnabled = this[Keys.PROXY_ENABLED] ?: false,
         proxyUrl = this[Keys.PROXY_URL].orEmpty(),
+        termuxApiUrl = this[Keys.TERMUX_API_URL].orEmpty().ifBlank { "http://127.0.0.1:8787" },
+        termuxRunMode = this[Keys.TERMUX_RUN_MODE].orEmpty().ifBlank { "auto" },
         activeModelKey = run {
             val hosted = HostedFreeLlmApi.current()
             if (hosted != null) {
@@ -439,6 +441,8 @@ class SettingsRepository(context: Context) {
         this[Keys.SPEAK_INLINE_VOICE] = settings.speakInlineVoiceReplies
         this[Keys.PROXY_ENABLED] = settings.proxyEnabled
         this[Keys.PROXY_URL] = settings.proxyUrl
+        this[Keys.TERMUX_API_URL] = settings.termuxApiUrl
+        this[Keys.TERMUX_RUN_MODE] = settings.termuxRunMode
         this[Keys.ACTIVE_MODEL] = settings.activeModelKey
         this[Keys.GROQ_OSS_20B_DEFAULT_MIGRATED] = true
         this[Keys.FREE_DEFAULT_MIGRATED] = true
@@ -563,6 +567,8 @@ class SettingsRepository(context: Context) {
         val SPEAK_INLINE_VOICE = booleanPreferencesKey("speak_inline_voice")
         val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
         val PROXY_URL = stringPreferencesKey("proxy_url")
+        val TERMUX_API_URL = stringPreferencesKey("termux_api_url")
+        val TERMUX_RUN_MODE = stringPreferencesKey("termux_run_mode")
         val ACTIVE_MODEL = stringPreferencesKey("active_model")
         val GROQ_OSS_20B_DEFAULT_MIGRATED = booleanPreferencesKey("groq_oss_20b_default_migrated")
         val FREE_DEFAULT_MIGRATED = booleanPreferencesKey("free_default_migrated")
