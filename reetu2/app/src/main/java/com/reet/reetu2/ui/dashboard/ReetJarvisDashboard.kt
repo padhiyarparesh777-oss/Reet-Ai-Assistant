@@ -781,7 +781,7 @@ private fun AgentTokenUsageBar(
                 )
                 Text(
                     text = "JARVIS ${formatHudTokens(jarvisUsed)} USED",
-                    color = Color(0xFF7DD3FC),
+                    color = Color(0xFF00FF88),
                     fontSize = 8.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,

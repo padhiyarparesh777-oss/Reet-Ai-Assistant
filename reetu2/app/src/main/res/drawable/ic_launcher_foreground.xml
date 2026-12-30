@@ -6,176 +6,61 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep cosmic radial backdrop glow (dual Sky Blue + REET Neon Pink energy) -->
-    <path android:pathData="M54,14 A40,40 0 1,0 54,94 A40,40 0 1,0 54,14 Z">
+    <!-- Subtle emerald-cyan ambient radial aura behind the mark (zero clutter) -->
+    <path android:pathData="M54,18 A36,36 0 1,0 54,90 A36,36 0 1,0 54,18 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
                 android:centerX="54"
                 android:centerY="54"
-                android:gradientRadius="40"
-                android:startColor="#6638BDF8"
-                android:centerColor="#28FF2E93"
-                android:endColor="#0002060D" />
+                android:gradientRadius="34"
+                android:startColor="#4000FF88"
+                android:centerColor="#1C00F0FF"
+                android:endColor="#00040A08" />
         </aapt:attr>
     </path>
 
-    <!-- Precision futuristic HUD outer reticle arcs (Sky Blue) -->
+    <!-- Single minimal precision ring (Gemini/OpenAI geometric style) -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#6638BDF8"
         android:strokeLineCap="round"
-        android:strokeWidth="1.2"
-        android:pathData="M54,20 A34,34 0 0,1 85.4,41 M85.4,67 A34,34 0 0,1 54,88 M54,88 A34,34 0 0,1 22.6,67 M22.6,41 A34,34 0 0,1 54,20" />
+        android:strokeWidth="2.1"
+        android:pathData="M54,28 A26,26 0 1,0 54,80 A26,26 0 1,0 54,28 Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="28"
+                android:endX="80"
+                android:endY="80"
+                android:startColor="#FF00F0FF"
+                android:centerColor="#FF00FF88"
+                android:endColor="#FF5EFFB2" />
+        </aapt:attr>
+    </path>
 
-    <!-- Outer cardinal + diagonal HUD telemetry ticks -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#CC7DD3FC"
-        android:strokeLineCap="round"
-        android:strokeWidth="1.4"
-        android:pathData="M54,17 L54,22 M54,86 L54,91 M17,54 L22,54 M86,54 L91,54" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#88FF4FA8"
-        android:strokeLineCap="round"
-        android:strokeWidth="1.1"
-        android:pathData="M29,29 L32,32 M79,29 L76,32 M29,79 L32,76 M79,79 L76,76" />
-
-    <!-- Primary 3D neural orbital ellipse #1 (+32 deg tilted, JARVIS Sky Blue gradient) -->
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:rotation="32">
-        <path
-            android:fillColor="#00000000"
-            android:strokeWidth="3.2"
-            android:strokeLineCap="round"
-            android:pathData="M24,54 A30,13.5 0 1,0 84,54 A30,13.5 0 1,0 24,54 Z"
-            android:strokeAlpha="0.28"
-            android:strokeColor="#38BDF8" />
-        <path
-            android:fillColor="#00000000"
-            android:strokeWidth="1.6"
-            android:strokeLineCap="round"
-            android:pathData="M24,54 A30,13.5 0 1,1 78,45.5">
-            <aapt:attr name="android:strokeColor">
-                <gradient
-                    android:type="linear"
-                    android:startX="24"
-                    android:startY="46"
-                    android:endX="84"
-                    android:endY="62"
-                    android:startColor="#FF7DD3FC"
-                    android:centerColor="#FF38BDF8"
-                    android:endColor="#FF0EA5E9" />
-            </aapt:attr>
-        </path>
-        <!-- Synaptic RF nodes on Sky Blue orbit -->
-        <path
-            android:fillColor="#FFE0F7FF"
-            android:pathData="M78,43.7 A1.8,1.8 0 1,0 78,47.3 A1.8,1.8 0 1,0 78,43.7 Z" />
-        <path
-            android:fillColor="#FF38BDF8"
-            android:pathData="M29,61 A1.4,1.4 0 1,0 29,63.8 A1.4,1.4 0 1,0 29,61 Z" />
-    </group>
-
-    <!-- Secondary 3D neural orbital ellipse #2 (-34 deg tilted, REET Neon Pink / Magenta) -->
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:rotation="-34">
-        <path
-            android:fillColor="#00000000"
-            android:strokeWidth="3.2"
-            android:strokeLineCap="round"
-            android:pathData="M24,54 A30,13.5 0 1,0 84,54 A30,13.5 0 1,0 24,54 Z"
-            android:strokeAlpha="0.28"
-            android:strokeColor="#FF2E93" />
-        <path
-            android:fillColor="#00000000"
-            android:strokeWidth="1.6"
-            android:strokeLineCap="round"
-            android:pathData="M84,54 A30,13.5 0 1,1 30,62.5">
-            <aapt:attr name="android:strokeColor">
-                <gradient
-                    android:type="linear"
-                    android:startX="24"
-                    android:startY="60"
-                    android:endX="84"
-                    android:endY="48"
-                    android:startColor="#FFFF80C4"
-                    android:centerColor="#FFFF2E93"
-                    android:endColor="#FFE879F9" />
-            </aapt:attr>
-        </path>
-        <!-- Synaptic RF nodes on Pink orbit -->
-        <path
-            android:fillColor="#FFFFE5F4"
-            android:pathData="M30,60.7 A1.8,1.8 0 1,0 30,64.3 A1.8,1.8 0 1,0 30,60.7 Z" />
-        <path
-            android:fillColor="#FFE879F9"
-            android:pathData="M79,44.4 A1.4,1.4 0 1,0 79,47.2 A1.4,1.4 0 1,0 79,44.4 Z" />
-    </group>
-
-    <!-- Tertiary near-vertical gyroscope filament ring (88 deg tilted, Ice Blue + Rose blend) -->
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:rotation="88">
-        <path
-            android:fillColor="#00000000"
-            android:strokeWidth="1.25"
-            android:strokeColor="#997DD3FC"
-            android:strokeLineCap="round"
-            android:pathData="M28,54 A26,10.5 0 1,0 80,54 A26,10.5 0 1,0 28,54 Z" />
-        <path
-            android:fillColor="#FF7DD3FC"
-            android:pathData="M54,42.3 A1.2,1.2 0 1,0 54,44.7 A1.2,1.2 0 1,0 54,42.3 Z" />
-    </group>
-
-    <!-- Inner RF particle constellation ring & synaptic filament accents -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeWidth="1.05"
-        android:strokeColor="#BB7DD3FC"
-        android:strokeLineCap="round"
-        android:pathData="M54,37 A17,17 0 0,1 69.2,46.5 M38.8,61.5 A17,17 0 0,1 54,37" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeWidth="1.05"
-        android:strokeColor="#BBFF4FA8"
-        android:strokeLineCap="round"
-        android:pathData="M69.2,61.5 A17,17 0 0,1 40,63.2" />
-
-    <!-- Floating RF particle micro-nodes around the core -->
-    <path
-        android:fillColor="#FF7DD3FC"
-        android:pathData="M39,38 A1.1,1.1 0 1,0 39,40.2 A1.1,1.1 0 1,0 39,38 Z M69,67.8 A1.1,1.1 0 1,0 69,70 A1.1,1.1 0 1,0 69,67.8 Z M71,36 A0.9,0.9 0 1,0 71,37.8 A0.9,0.9 0 1,0 71,36 Z" />
-    <path
-        android:fillColor="#FFFF80C4"
-        android:pathData="M36,68 A1.0,1.0 0 1,0 36,70 A1.0,1.0 0 1,0 36,68 Z M64,33.5 A0.9,0.9 0 1,0 64,35.3 A0.9,0.9 0 1,0 64,33.5 Z" />
-
-    <!-- Volumetric radiant AI Energy Core -->
-    <path android:pathData="M54,39 A15,15 0 1,0 54,69 A15,15 0 1,0 54,39 Z">
+    <!-- Sculpted 4-point Gemini-inspired AI spark -->
+    <path android:pathData="M54,32 C55.4,45.2 62.8,52.6 76,54 C62.8,55.4 55.4,62.8 54,76 C52.6,62.8 45.2,55.4 32,54 C45.2,52.6 52.6,45.2 54,32 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:type="radial"
-                android:centerX="54"
-                android:centerY="54"
-                android:gradientRadius="15"
+                android:type="linear"
+                android:startX="34"
+                android:startY="34"
+                android:endX="74"
+                android:endY="74"
                 android:startColor="#FFFFFFFF"
-                android:centerColor="#CC38BDF8"
-                android:endColor="#0038BDF8" />
+                android:centerColor="#FFE2FFF2"
+                android:endColor="#FF00FF88" />
         </aapt:attr>
     </path>
+
+    <!-- Crisp luminous center diamond highlight -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M54,48 A6,6 0 1,0 54,60 A6,6 0 1,0 54,48 Z" />
-    <!-- Subtle inner energy ring -->
+        android:pathData="M54,48.5 A5.5,5.5 0 1,0 54,59.5 A5.5,5.5 0 1,0 54,48.5 Z" />
+
+    <!-- Subtle companion micro-spark at upper-right quadrant (unique Reet signature) -->
     <path
-        android:fillColor="#00000000"
-        android:strokeWidth="1.2"
-        android:strokeColor="#DDE0F7FF"
-        android:pathData="M54,44.5 A9.5,9.5 0 1,0 54,63.5 A9.5,9.5 0 1,0 54,44.5 Z" />
+        android:fillColor="#FF00F0FF"
+        android:pathData="M71.5,33.5 C72.0,36.2 73.8,38.0 76.5,38.5 C73.8,39.0 72.0,40.8 71.5,43.5 C71.0,40.8 69.2,39.0 66.5,38.5 C69.2,38.0 71.0,36.2 71.5,33.5 Z" />
 </vector>

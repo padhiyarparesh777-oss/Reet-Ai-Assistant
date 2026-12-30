@@ -181,7 +181,7 @@ fun PersonaAgentScreen(
                                         text = if (agent == AgentId.REET) {
                                             "Pink · Female · Companion"
                                         } else {
-                                            "Sky Blue · Male · Tactical"
+                                            "Emerald & Cyan · Male · Tactical"
                                         },
                                         style = type.meta,
                                         color = ReetuColors.textSecondary,

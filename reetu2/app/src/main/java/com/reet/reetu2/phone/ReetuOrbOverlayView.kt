@@ -34,7 +34,7 @@ import kotlin.math.sin
  *   rings, Gaussian HDR bloom, and real-time voice-amplitude reaction.
  * - Smooth shader-interpolated morphing between active agent identities:
  *   - [AgentId.REET]: Neon Pink -> Magenta -> Soft Rose volumetric core
- *   - [AgentId.JARVIS]: Deep Cerulean -> Electric Sky Blue -> Ice Sky volumetric core
+ *   - [AgentId.JARVIS]: Electric Cyan -> Emerald Green -> Luminous Mint volumetric core
  */
 class ReetuOrbOverlayView(context: Context) : FrameLayout(context) {
 
@@ -174,7 +174,7 @@ class ReetuOrbOverlayView(context: Context) : FrameLayout(context) {
             if (minDim <= 0f) return
             val isJarvis = targetAgentId == AgentId.JARVIS
             dotPaint.color = if (isJarvis) {
-                Color.argb(235, 56, 189, 248) // Sky Blue
+                Color.argb(235, 16, 217, 138) // Emerald Green
             } else {
                 Color.argb(235, 255, 79, 168) // Neon Pink
             }
@@ -321,18 +321,18 @@ class ReetuOrbOverlayView(context: Context) : FrameLayout(context) {
             val t = clockSec
             val b = agentBlend.coerceIn(0f, 1f)
 
-            // Palette: REET (0 = Neon Pink / Magenta / Rose) <-> JARVIS (1 = Sky Blue / Ice Sky / White-Sky)
-            val primaryR = lerpInt(255, 56, b)
-            val primaryG = lerpInt(59, 189, b)
-            val primaryB = lerpInt(154, 248, b)
+            // Palette: REET (0 = Neon Pink / Magenta / Rose) <-> JARVIS (1 = Electric Cyan / Emerald / Mint)
+            val primaryR = lerpInt(255, 0, b)
+            val primaryG = lerpInt(59, 240, b)
+            val primaryB = lerpInt(154, 255, b)
 
-            val secondaryR = lerpInt(224, 125, b)
-            val secondaryG = lerpInt(32, 211, b)
-            val secondaryB = lerpInt(184, 252, b)
+            val secondaryR = lerpInt(224, 0, b)
+            val secondaryG = lerpInt(32, 255, b)
+            val secondaryB = lerpInt(184, 136, b)
 
-            val coreR = lerpInt(255, 230, b)
-            val coreG = lerpInt(212, 249, b)
-            val coreB = lerpInt(238, 255, b)
+            val coreR = lerpInt(255, 224, b)
+            val coreG = lerpInt(212, 255, b)
+            val coreB = lerpInt(238, 244, b)
 
             val haloRadius = (minDim * 0.44f * (0.94f + 0.08f * frame.energy + 0.08f * frame.amplitude))
                 .coerceIn(minDim * 0.28f, minDim * 0.50f)

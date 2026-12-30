@@ -9,9 +9,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -128,7 +131,10 @@ import com.reet.reetu2.ui.components.QuickChip
 import com.reet.reetu2.ui.components.SectionHeader
 import com.reet.reetu2.ui.components.SettingRow
 import com.reet.reetu2.ui.components.SettingToggleRow
+import com.reet.reetu2.ui.components.SettingsGridCard
+import com.reet.reetu2.ui.components.SettingsGridPair
 import com.reet.reetu2.ui.components.SettingsGroup
+import com.reet.reetu2.ui.components.SettingsQuickToggleCard
 import com.reet.reetu2.ui.components.StatusPill
 import com.reet.reetu2.ui.components.StatusTone
 import com.reet.reetu2.ui.components.TopBar
@@ -263,18 +269,22 @@ fun SettingsScreen(
     AnimatedContent(
         targetState = page,
         transitionSpec = {
+            val isPopBack = targetState == SettingsPage.ROOT ||
+                (initialState == SettingsPage.GUARDIAN && targetState == SettingsPage.DEVELOPER)
             if (!animations) {
                 fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-            } else if (targetState != SettingsPage.ROOT && initialState == SettingsPage.ROOT) {
-                (fadeIn(tween(ReetuMotion.pushedSlideMs)) +
-                    slideInHorizontally(tween(ReetuMotion.pushedSlideMs)) { (it * 0.08f).toInt() }) togetherWith
-                    fadeOut(tween(120))
-            } else if (targetState == SettingsPage.ROOT && initialState != SettingsPage.ROOT) {
-                fadeIn(tween(ReetuMotion.pushedSlideMs)) togetherWith
-                    (fadeOut(tween(ReetuMotion.pushedSlideMs)) +
-                        slideOutHorizontally(tween(ReetuMotion.pushedSlideMs)) { (it * 0.08f).toInt() })
+            } else if (!isPopBack) {
+                (fadeIn(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) +
+                    slideInHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { (it * 0.14f).toInt() } +
+                    scaleIn(initialScale = 0.97f, animationSpec = tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing))) togetherWith
+                    (fadeOut(tween(170)) +
+                        slideOutHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { -(it * 0.06f).toInt() })
             } else {
-                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                (fadeIn(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) +
+                    slideInHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { -(it * 0.10f).toInt() }) togetherWith
+                    (fadeOut(tween(180)) +
+                        slideOutHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { (it * 0.14f).toInt() } +
+                        scaleOut(targetScale = 0.97f, animationSpec = tween(190)))
             }
         },
         label = "settingsSubpage",
@@ -288,6 +298,7 @@ fun SettingsScreen(
                 onOpenPermissions = onOpenPermissions,
                 onOpenMemory = onOpenMemory,
                 onOpenAbout = onOpenAbout,
+                onOpenHelp = onOpenHelp,
                 onToggleFloatingOrb = { enabled ->
                     if (enabled && !Settings.canDrawOverlays(context)) {
                         viewModel.notify("Allow 'Display over other apps' first for the Floating companion.")
@@ -426,6 +437,7 @@ private fun SettingsRoot(
     onOpenPermissions: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenHelp: () -> Unit,
     onToggleFloatingOrb: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onToggleBackgroundListening: (Boolean) -> Unit,
@@ -435,6 +447,15 @@ private fun SettingsRoot(
     onDismissMessage: () -> Unit,
 ) {
     val type = LocalReetuTypography.current
+    val context = LocalContext.current
+    val guardian = remember(context) { (context.applicationContext as com.reet.reetu2.ReetApp).guardian }
+    val guardianStats by guardian.stats.collectAsStateWithLifecycle()
+    val guardianConfig by guardian.config.collectAsStateWithLifecycle()
+    val guardianBadge = when {
+        !guardianConfig.enabled -> "OFF"
+        guardianConfig.paused -> "PAUSED"
+        else -> "ACTIVE"
+    }
     val settings = state.settings
     val permsSummary = perms.coreSummary()
     val usableModels = remember(state.providers, settings) { state.usableModels() }
@@ -447,6 +468,9 @@ private fun SettingsRoot(
     }
     val enforcedGeminiVoice = remember(activeAgent, activeProfile.geminiVoiceName) {
         GeminiVoiceCatalog.enforceVoiceForAgent(activeAgent, activeProfile.geminiVoiceName)
+    }
+    val liveSpec = remember(settings.geminiLiveModel) {
+        GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
     }
 
     Box(
@@ -481,171 +505,233 @@ private fun SettingsRoot(
 
                 // 1) Account & AI Agents
                 SectionHeader("Account & Agents")
-                SettingsGroup {
-                    SettingRow(
-                        title = when {
-                            settings.userName.isNotBlank() -> settings.userName
-                            settings.userEmail.isNotBlank() -> settings.userEmail
-                            else -> "Sign in / profile"
-                        },
-                        subtitle = when {
-                            settings.googleAccountId.isNotBlank() ->
-                                "Google connected · ${settings.userEmail.ifBlank { "account linked" }}"
-                            settings.userName.isNotBlank() || settings.userEmail.isNotBlank() ->
-                                "Local profile · ${settings.userEmail.ifBlank { "not linked to Google" }}"
-                            else -> "Continue with Google or save your name & email"
-                        },
-                        icon = Icons.Outlined.AccountCircle,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.ACCOUNT) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "REET & JARVIS Agents",
-                        subtitle = "${activeAgent.displayName} active · ${activeProfile.mode.label} · ${enforcedGeminiVoice.name} voice",
-                        value = activeAgent.displayName,
-                        icon = Icons.Outlined.Psychology,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.PERSONA_AGENT) },
-                    )
-                }
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = when {
+                                settings.userName.isNotBlank() -> settings.userName
+                                settings.userEmail.isNotBlank() -> settings.userEmail
+                                else -> "Account"
+                            },
+                            subtitle = when {
+                                settings.googleAccountId.isNotBlank() ->
+                                    settings.userEmail.ifBlank { "Google linked" }
+                                settings.userName.isNotBlank() || settings.userEmail.isNotBlank() ->
+                                    "Local profile"
+                                else -> "Google sign-in & profile"
+                            },
+                            icon = Icons.Outlined.AccountCircle,
+                            badge = if (settings.googleAccountId.isNotBlank()) "Google" else null,
+                            highlighted = settings.googleAccountId.isNotBlank(),
+                            onClick = { onPage(SettingsPage.ACCOUNT) },
+                        )
+                    },
+                    right = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "AI Agents",
+                            subtitle = "${activeProfile.mode.label} · ${enforcedGeminiVoice.name}",
+                            icon = Icons.Outlined.Psychology,
+                            badge = activeAgent.shortName,
+                            accentColor = ReetuColors.hudGreen,
+                            highlighted = true,
+                            onClick = { onPage(SettingsPage.PERSONA_AGENT) },
+                        )
+                    },
+                )
 
-                // 2) Voice & Gemini Live
-                SectionHeader("Voice & Gemini Live")
-                SettingsGroup {
-                    val liveSpec = GeminiVoiceCatalog.liveModelSpec(settings.geminiLiveModel)
-                    SettingRow(
-                        title = "Voice, Gemini Live & Speech",
-                        subtitle = "${liveSpec.displayName} · ${enforcedGeminiVoice.name} (${enforcedGeminiVoice.gender.name.lowercase()}) · ${
-                            if (settings.geminiLiveDuplexEnabled) "2-way Live" else "AI Agent Ready"
-                        }",
-                        value = if (settings.voiceEnabled) "On" else "Off",
-                        icon = Icons.Outlined.RecordVoiceOver,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.VOICE) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Floating Companion Orb",
-                        subtitle = "Display Reet floating over all apps",
-                        checked = settings.floatingPetEnabled,
-                        onCheckedChange = onToggleFloatingOrb,
-                        icon = Icons.Outlined.Layers,
-                    )
-                }
+                // 2) Core Intelligence, Voice & Diagnostics Grid
+                SectionHeader("Intelligence, Voice & Monitor")
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Voice & Live",
+                            subtitle = "${liveSpec.displayName} · ${enforcedGeminiVoice.name}",
+                            icon = Icons.Outlined.RecordVoiceOver,
+                            badge = if (settings.voiceEnabled) "ON" else "OFF",
+                            highlighted = settings.voiceEnabled,
+                            onClick = { onPage(SettingsPage.VOICE) },
+                        )
+                    },
+                    right = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "AI Models",
+                            subtitle = activeModel?.label ?: providerSummary(state.providers, settings),
+                            icon = Icons.Outlined.AutoAwesome,
+                            badge = "${usableModels.size}",
+                            onClick = { onPage(SettingsPage.PROVIDERS) },
+                        )
+                    },
+                )
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Memories",
+                            subtitle = "On-device facts & context",
+                            icon = Icons.Outlined.Psychology,
+                            badge = "${state.memories.size}",
+                            onClick = onOpenMemory,
+                        )
+                    },
+                    right = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Theme & HUD",
+                            subtitle = "${settings.hudDashboardMode.label} · ${(settings.fontScale * 100).toInt()}%",
+                            icon = Icons.Outlined.Palette,
+                            badge = if (settings.cutePinkThemeEnabled) "Pink" else "Green",
+                            onClick = { onPage(SettingsPage.DISPLAY) },
+                        )
+                    },
+                )
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Permissions",
+                            subtitle = "Listener ${if (perms.notificationListenerGranted) "ON" else "OFF"} · system access",
+                            icon = Icons.Outlined.Security,
+                            badge = "${permsSummary.readyCount}/${permsSummary.totalCount}",
+                            accentColor = if (permsSummary.readyCount >= permsSummary.totalCount) ReetuColors.success else ReetuColors.warning,
+                            onClick = onOpenPermissions,
+                        )
+                    },
+                    right = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "System Guardian",
+                            subtitle = "${guardianStats.totalErrors} errors · ${guardianStats.bugsUnresolved} open",
+                            icon = Icons.Outlined.BugReport,
+                            badge = guardianBadge,
+                            accentColor = if (guardianStats.bugsUnresolved > 0) ReetuColors.warning else ReetuColors.hudGreen,
+                            highlighted = guardianConfig.enabled && !guardianConfig.paused,
+                            onClick = { onPage(SettingsPage.DEVELOPER) },
+                        )
+                    },
+                )
 
-                // 3) AI Models & Memory
-                SectionHeader("AI Models & Memory")
-                SettingsGroup {
-                    SettingRow(
-                        title = "AI providers & models",
-                        subtitle = providerSummary(state.providers, settings),
-                        value = activeModel?.label,
-                        icon = Icons.Outlined.AutoAwesome,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.PROVIDERS) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Saved memories",
-                        subtitle = "Facts and preferences remembered on this device",
-                        value = "${state.memories.size} facts",
-                        icon = Icons.Outlined.Psychology,
-                        showChevron = true,
-                        onClick = onOpenMemory,
-                    )
-                }
+                // 3) System, Privacy & Tools Grid
+                SectionHeader("System, Privacy & Tools")
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Data & Usage",
+                            subtitle = "Exports, tokens & local storage",
+                            icon = Icons.Outlined.Storage,
+                            onClick = { onPage(SettingsPage.DATA) },
+                        )
+                    },
+                    right = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Security & Lock",
+                            subtitle = if (settings.biometricLock) "Biometric lock active" else "Screen & privacy lock",
+                            icon = Icons.Outlined.Lock,
+                            badge = if (settings.biometricLock) "ON" else null,
+                            highlighted = settings.biometricLock,
+                            onClick = { onPage(SettingsPage.SECURITY) },
+                        )
+                    },
+                )
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Web & Proxy",
+                            subtitle = if (settings.proxyEnabled && settings.proxyUrl.isNotBlank()) "Proxy active" else settings.searchProvider.label,
+                            icon = Icons.Outlined.Language,
+                            onClick = { onPage(SettingsPage.WEB_IMAGE) },
+                        )
+                    },
+                    right = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Labs & Tools",
+                            subtitle = "Assistants, Library, Projects",
+                            icon = Icons.Outlined.Explore,
+                            onClick = { onPage(SettingsPage.LABS) },
+                        )
+                    },
+                )
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "About Reetu2.0",
+                            subtitle = "App build & diagnostics",
+                            icon = Icons.Outlined.Info,
+                            badge = "v${BuildConfig.VERSION_NAME}",
+                            onClick = onOpenAbout,
+                        )
+                    },
+                    right = { m ->
+                        SettingsGridCard(
+                            modifier = m,
+                            title = "Help & FAQ",
+                            subtitle = "Setup guides & quick help",
+                            icon = Icons.Outlined.HelpOutline,
+                            onClick = onOpenHelp,
+                        )
+                    },
+                )
 
-                // 4) Dashboard & Appearance
-                SectionHeader("Dashboard & Appearance")
-                SettingsGroup {
-                    SettingRow(
-                        title = "Dashboard, HUD & Appearance",
-                        subtitle = "${settings.hudDashboardMode.label} · ${if (settings.cutePinkThemeEnabled) "Pink" else "Obsidian"} · Text ${(settings.fontScale * 100).toInt()}%",
-                        icon = Icons.Outlined.Palette,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.DISPLAY) },
-                    )
-                }
+                // 4) Quick System Toggles Grid
+                SectionHeader("Quick Controls")
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsQuickToggleCard(
+                            modifier = m,
+                            title = "Floating Orb",
+                            subtitle = "Overlay Reet on all apps",
+                            icon = Icons.Outlined.Layers,
+                            checked = settings.floatingPetEnabled,
+                            onCheckedChange = onToggleFloatingOrb,
+                        )
+                    },
+                    right = { m ->
+                        SettingsQuickToggleCard(
+                            modifier = m,
+                            title = "Start on Boot",
+                            subtitle = "Auto-restore after restart",
+                            icon = Icons.Outlined.PowerSettingsNew,
+                            checked = settings.startOnBoot,
+                            onCheckedChange = { enabled -> onUpdate { it.copy(startOnBoot = enabled) } },
+                        )
+                    },
+                )
+                SettingsGridPair(
+                    left = { m ->
+                        SettingsQuickToggleCard(
+                            modifier = m,
+                            title = "Notifications",
+                            subtitle = "Background reply alerts",
+                            icon = Icons.Outlined.Notifications,
+                            checked = settings.notificationsEnabled,
+                            onCheckedChange = onToggleNotifications,
+                        )
+                    },
+                    right = { m ->
+                        SettingsQuickToggleCard(
+                            modifier = m,
+                            title = "Orb Tap Mic",
+                            subtitle = "Mic opens only on tap",
+                            icon = Icons.Outlined.RecordVoiceOver,
+                            checked = settings.backgroundListeningEnabled,
+                            onCheckedChange = onToggleBackgroundListening,
+                        )
+                    },
+                )
 
-                // 5) Permissions, System & Data
-                SectionHeader("Permissions, System & Data")
-                SettingsGroup {
-                    SettingRow(
-                        title = "Permissions & System Access",
-                        subtitle = "${permsSummary.readyCount}/${permsSummary.totalCount} core ready · Listener ${if (perms.notificationListenerGranted) "ON" else "OFF"}",
-                        value = if (permsSummary.readyCount >= permsSummary.totalCount) "Ready" else "Review",
-                        icon = Icons.Outlined.Security,
-                        showChevron = true,
-                        onClick = onOpenPermissions,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Start on Boot",
-                        subtitle = "Restore Reet companion automatically after phone restart",
-                        checked = settings.startOnBoot,
-                        onCheckedChange = { enabled -> onUpdate { it.copy(startOnBoot = enabled) } },
-                        icon = Icons.Outlined.PowerSettingsNew,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Notifications",
-                        subtitle = "Reply-ready alerts when app is in background",
-                        checked = settings.notificationsEnabled,
-                        onCheckedChange = onToggleNotifications,
-                        icon = Icons.Outlined.Notifications,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingToggleRow(
-                        title = "Background orb tap-to-talk",
-                        subtitle = "Mic opens only when you tap the floating orb; never auto-cycles",
-                        checked = settings.backgroundListeningEnabled,
-                        onCheckedChange = onToggleBackgroundListening,
-                        icon = Icons.Outlined.RecordVoiceOver,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Data & usage",
-                        subtitle = "Export chats, token usage, clear local data",
-                        icon = Icons.Outlined.Storage,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.DATA) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "Security & app lock",
-                        subtitle = if (settings.biometricLock) "Biometric lock ON" else "Biometric lock off",
-                        icon = Icons.Outlined.Lock,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.SECURITY) },
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-                    SettingRow(
-                        title = "About Reetu2.0",
-                        subtitle = "Version ${BuildConfig.VERSION_NAME}",
-                        icon = Icons.Outlined.Info,
-                        showChevron = true,
-                        onClick = onOpenAbout,
-                    )
-                }
-
-                // 6) Developer Tools
-                SectionHeader("Developer Tools")
-                SettingsGroup {
-                    SettingRow(
-                        title = "Developer Tools",
-                        subtitle = "Reet System Guardian · real-time monitor & AI bug hunter",
-                        icon = Icons.Outlined.Build,
-                        showChevron = true,
-                        onClick = { onPage(SettingsPage.DEVELOPER) },
-                    )
-                }
-
-                // 7) Non-essential & Power-User settings kept tucked behind Long-Press
+                // 5) Non-essential & Power-User settings kept tucked behind Long-Press
                 SectionHeader("Hidden Advanced")
                 LongPressAdvancedCard(
                     title = "Advanced system, Labs & Reset",
-                    subtitle = "Lock screen, haptics, check-ins, web proxy, Labs & Reset All · Long-press",
+                    subtitle = "Lock screen, haptics, check-ins, web proxy & Reset All · Long-press",
                     icon = Icons.Outlined.Tune,
                 ) {
                     SettingToggleRow(
@@ -1461,48 +1547,58 @@ private fun LabsPage(
     onOpenHelp: () -> Unit,
 ) {
     SettingsPageScaffold(title = "Labs & tools", onBack = onBack) {
-        SectionHeader("Secondary tools")
-        SettingsGroup {
-            SettingRow(
-                title = "Explore assistants",
-                subtitle = "Specialized system prompt presets",
-                icon = Icons.Outlined.Explore,
-                showChevron = true,
-                onClick = onOpenExplore,
-            )
-            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-            SettingRow(
-                title = "Projects",
-                subtitle = "Shared instructions and reference files",
-                icon = Icons.Outlined.Folder,
-                showChevron = true,
-                onClick = onOpenProjects,
-            )
-            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-            SettingRow(
-                title = "Library",
-                subtitle = "Uploaded attachments and files",
-                icon = Icons.Outlined.FolderOpen,
-                showChevron = true,
-                onClick = onOpenLibrary,
-            )
-            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-            SettingRow(
-                title = "Create image",
-                subtitle = "Text-to-image with configured image provider",
-                icon = Icons.Outlined.Image,
-                showChevron = true,
-                onClick = onOpenImageGen,
-            )
-            HorizontalDivider(thickness = 1.dp, color = ReetuColors.hairline)
-            SettingRow(
-                title = "Help & FAQ",
-                subtitle = "Quick setup answers",
-                icon = Icons.Outlined.HelpOutline,
-                showChevron = true,
-                onClick = onOpenHelp,
-            )
-        }
+        SectionHeader("Workspace tools")
+        SettingsGridPair(
+            left = { m ->
+                SettingsGridCard(
+                    modifier = m,
+                    title = "Explore Assistants",
+                    subtitle = "Specialized system presets",
+                    icon = Icons.Outlined.Explore,
+                    onClick = onOpenExplore,
+                )
+            },
+            right = { m ->
+                SettingsGridCard(
+                    modifier = m,
+                    title = "Projects",
+                    subtitle = "Shared instructions & files",
+                    icon = Icons.Outlined.Folder,
+                    onClick = onOpenProjects,
+                )
+            },
+        )
+        SettingsGridPair(
+            left = { m ->
+                SettingsGridCard(
+                    modifier = m,
+                    title = "Library",
+                    subtitle = "Uploaded attachments",
+                    icon = Icons.Outlined.FolderOpen,
+                    onClick = onOpenLibrary,
+                )
+            },
+            right = { m ->
+                SettingsGridCard(
+                    modifier = m,
+                    title = "Create Image",
+                    subtitle = "Text-to-image generator",
+                    icon = Icons.Outlined.Image,
+                    onClick = onOpenImageGen,
+                )
+            },
+        )
+        SettingsGridPair(
+            left = { m ->
+                SettingsGridCard(
+                    modifier = m,
+                    title = "Help & FAQ",
+                    subtitle = "Quick setup answers",
+                    icon = Icons.Outlined.HelpOutline,
+                    onClick = onOpenHelp,
+                )
+            },
+        )
     }
 }
 

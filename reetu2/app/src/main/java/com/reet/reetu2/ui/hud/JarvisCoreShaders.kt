@@ -4,7 +4,7 @@ package com.reet.reetu2.ui.hud
  * GLSL ES 3.00 shaders for the upgraded Organic 3D Neural Particle Orbit Core:
  * - Transparent RGBA premultiplied compositing (zero opaque square background)
  * - Smooth `uThemeMix` morph between REET AI (0.0: Neon Pink + Magenta + Rose)
- *   and JARVIS AI (1.0: Sky Blue + Ice Sky + Pure Cobalt)
+ *   and JARVIS AI (1.0: Neon Cyan + Emerald Green + Mint)
  * - Irregular multi-orbit 3D particle precession, connected synaptic filaments,
  *   soft volumetric center aura, and voice/state wave harmonics.
  */
@@ -69,13 +69,13 @@ vec3 neuralRamp(float h, float pattern, float alertTint, float scanPulse, float 
     reetCol = mix(reetCol, reetPink, smoothstep(0.32, 0.74, h));
     reetCol = mix(reetCol, reetCore, smoothstep(0.72, 1.0, h) * 0.92);
 
-    // JARVIS AI (themeMix = 1.0): Deep Cerulean -> Electric Sky Blue -> Ice Sky -> Luminous Sky Core
-    vec3 jDeep = vec3(0.03, 0.36, 0.72);
-    vec3 jSky  = vec3(0.08, 0.65, 0.94);
-    vec3 jIce  = vec3(0.42, 0.84, 1.00);
-    vec3 jCore = vec3(0.90, 0.98, 1.00);
-    vec3 jCol = mix(jDeep, jSky, smoothstep(0.0, 0.34, h));
-    jCol = mix(jCol, jIce, smoothstep(0.32, 0.74, h));
+    // JARVIS AI (themeMix = 1.0): Deep Cyber Cyan -> Neon Cyan -> Emerald Green -> Mint Core
+    vec3 jDeep = vec3(0.00, 0.44, 0.65);
+    vec3 jCyan = vec3(0.00, 0.94, 1.00);
+    vec3 jGrn  = vec3(0.00, 1.00, 0.56);
+    vec3 jCore = vec3(0.86, 1.00, 0.94);
+    vec3 jCol = mix(jDeep, jCyan, smoothstep(0.0, 0.34, h));
+    jCol = mix(jCol, jGrn, smoothstep(0.32, 0.74, h));
     jCol = mix(jCol, jCore, smoothstep(0.72, 1.0, h) * 0.92);
 
     vec3 c = mix(reetCol, jCol, clamp(themeMix, 0.0, 1.0));

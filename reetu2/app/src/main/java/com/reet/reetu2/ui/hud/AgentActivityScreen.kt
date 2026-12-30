@@ -445,7 +445,7 @@ private fun AgentActivityCard(entry: AgentActivityEntry) {
                             .background(dotColor),
                     )
                     val agentBadgeColor = if (entry.agentId == AgentId.JARVIS) {
-                        androidx.compose.ui.graphics.Color(0xFF38BDF8)
+                        androidx.compose.ui.graphics.Color(0xFF00FF88)
                     } else {
                         androidx.compose.ui.graphics.Color(0xFFFF2E93)
                     }

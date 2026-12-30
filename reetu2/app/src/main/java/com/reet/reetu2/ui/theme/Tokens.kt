@@ -9,7 +9,7 @@ import com.reet.reetu2.core.AgentId
 /**
  * Reetu2.0 visual tokens — switchable across:
  * - REET AI Cyber Neon Pink + Magenta + Pure AMOLED Black (default HUD)
- * - JARVIS AI Cyber Sky Blue + Ice Sky + Pure AMOLED Black (tactical HUD)
+ * - JARVIS AI Cyber Cyan + Emerald Green + Pure AMOLED Black (tactical HUD)
  * - Legacy Pink Cute & Obsidian Gold palettes for Classic Companion mode.
  *
  * All colors live in a [ReetuPalette] held in Compose snapshot state, so reading
@@ -105,13 +105,13 @@ internal val OBSIDIAN_PALETTE = ReetuPalette(
     danger = Color(0xFFFF5A52),
     scrim = Color(0xD9000000),
     isPink = false,
-    hudPrimary = Color(0xFF38BDF8),
-    hudSecondary = Color(0xFF7DD3FC),
+    hudPrimary = Color(0xFF00F0FF),
+    hudSecondary = Color(0xFF00FF88),
     hudAmber = Color(0xFFF59E0B),
-    hudBorder = Color(0x5538BDF8),
-    hudCardBg = Color(0xE6030912),
-    hudNavBg = Color(0xF002070E),
-    hudRowBg = Color(0x66081526),
+    hudBorder = Color(0x5500F0FF),
+    hudCardBg = Color(0xE6030910),
+    hudNavBg = Color(0xF002070D),
+    hudRowBg = Color(0x66081421),
 )
 
 /** Futuristic REET AI default palette: pure AMOLED black, neon pink & vivid magenta accents. */
@@ -147,37 +147,37 @@ internal val REET_NEON_PINK_PALETTE = ReetuPalette(
     hudRowBg = Color(0x661C0615),
 )
 
-/** Futuristic JARVIS AI tactical palette: pure AMOLED black, vibrant sky blue & ice sky accents. */
+/** Futuristic JARVIS AI tactical palette: pure AMOLED black, neon cyan & electric emerald green. */
 internal val JARVIS_CYBER_PALETTE = ReetuPalette(
     bg = Color(0xFF000000),
-    bgOverlay = Color(0xF201050B),
-    surface1 = Color(0xFF040B15),
-    surface2 = Color(0xFF081526),
-    surface3 = Color(0xFF0E253D),
-    hairline = Color(0xFF13486B),
-    textPrimary = Color(0xFFEAF7FF),
-    textSecondary = Color(0xFF9CD9F8),
-    textMuted = Color(0xFF568BA8),
-    accent = Color(0xFF38BDF8),
-    accentSoft = Color(0xFF09314B),
-    accentInk = Color(0xFF001421),
-    energyCore = Color(0xFFE6F9FF),
-    energyGold = Color(0xFF7DD3FC),
-    energyAmber = Color(0xFF0EA5E9),
-    energyEmber = Color(0xFF0284C7),
-    energyDeep = Color(0xFF031B2E),
-    success = Color(0xFF38BDF8),
+    bgOverlay = Color(0xF2000409),
+    surface1 = Color(0xFF040B12),
+    surface2 = Color(0xFF081421),
+    surface3 = Color(0xFF0E2336),
+    hairline = Color(0xFF104056),
+    textPrimary = Color(0xFFE6FAFF),
+    textSecondary = Color(0xFF8CD5E8),
+    textMuted = Color(0xFF4F8294),
+    accent = Color(0xFF00F0FF),
+    accentSoft = Color(0xFF08313D),
+    accentInk = Color(0xFF00141A),
+    energyCore = Color(0xFFD8FFF0),
+    energyGold = Color(0xFF00FF88),
+    energyAmber = Color(0xFF00E5FF),
+    energyEmber = Color(0xFF0088AA),
+    energyDeep = Color(0xFF021A24),
+    success = Color(0xFF00FF88),
     warning = Color(0xFFF59E0B),
     danger = Color(0xFFFF4D6D),
     scrim = Color(0xD9000000),
     isPink = false,
-    hudPrimary = Color(0xFF38BDF8),
-    hudSecondary = Color(0xFF7DD3FC),
+    hudPrimary = Color(0xFF00F0FF),
+    hudSecondary = Color(0xFF00FF88),
     hudAmber = Color(0xFFF59E0B),
-    hudBorder = Color(0x5E38BDF8),
-    hudCardBg = Color(0xE6030912),
-    hudNavBg = Color(0xF002070E),
-    hudRowBg = Color(0x66081526),
+    hudBorder = Color(0x5500F0FF),
+    hudCardBg = Color(0xE6030910),
+    hudNavBg = Color(0xF002070D),
+    hudRowBg = Color(0x66081421),
 )
 
 internal fun lerpPalette(a: ReetuPalette, b: ReetuPalette, rawT: Float): ReetuPalette {
@@ -235,7 +235,7 @@ object ReetuColors {
     val activeAgent: AgentId
         get() = activeAgentState.value
 
-    /** Smoothly animated 0f (REET Pink/Magenta) -> 1f (JARVIS Sky Blue/Ice) interpolation factor. */
+    /** Smoothly animated 0f (REET Pink/Magenta) -> 1f (JARVIS Cyan/Emerald) interpolation factor. */
     val cyberThemeMix: Float
         get() = cyberMixState.value
 
@@ -339,14 +339,14 @@ object ReetuRadius {
 }
 
 object ReetuMotion {
-    const val stateCrossfadeMs = 160
-    const val orbMorphMs = 220
-    const val stepRiseMs = 180
+    const val stateCrossfadeMs = 220
+    const val orbMorphMs = 240
+    const val stepRiseMs = 200
     const val stepStaggerMs = 60
-    const val hudChatTransitionMs = 200
-    const val pushedSlideMs = 180
+    const val hudChatTransitionMs = 260
+    const val pushedSlideMs = 260
     const val pressMs = 120
-    const val confirmSheetMs = 220
+    const val confirmSheetMs = 240
     const val confirmAutoCancelMs = 8000L
 
     const val idlePulseMs = 4000

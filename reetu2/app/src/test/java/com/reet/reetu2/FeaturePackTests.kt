@@ -42,16 +42,16 @@ class FeaturePackTests {
     }
 
     @Test
-    fun jarvisPaletteAndOverlayUseSkyBlueInsteadOfGreen() {
+    fun jarvisPaletteAndOverlayUseCyberEmeraldAndCyanInsteadOfSkyBlue() {
         val accent = JARVIS_CYBER_PALETTE.accent
         val secondary = JARVIS_CYBER_PALETTE.hudSecondary
-        // Blue channel must lead green channel (sky blue, not emerald green)
-        assertTrue(accent.blue > accent.green)
-        assertTrue(secondary.blue > secondary.green)
+        // Cyan accent (G+B > R) and Emerald green secondary (green > blue)
+        assertTrue(accent.green > accent.red)
+        assertTrue(secondary.green > secondary.blue)
 
         val overlay = FloatingOverlayVisualPolicy.OverlayThemeVariant.JARVIS_CYBER
-        assertEquals("#FF38BDF8", overlay.primaryHex)
-        assertEquals("#FF7DD3FC", overlay.accentHex)
+        assertEquals("#FF00F0FF", overlay.primaryHex)
+        assertEquals("#FF00E676", overlay.accentHex)
     }
 
     @Test

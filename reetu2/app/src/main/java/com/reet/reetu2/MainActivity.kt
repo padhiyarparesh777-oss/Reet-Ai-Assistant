@@ -13,10 +13,14 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -285,17 +289,22 @@ private fun ReetuAppShell(
         chatViewModel.attachForegroundTurnBridge()
     }
 
+    var navForward by remember { mutableStateOf(true) }
+
     fun navigate(target: Screen) {
         if (target == Screen.HUD) {
+            navForward = false
             backStackRaw = Screen.HUD.name
             return
         }
         if (backStack.lastOrNull() == target) return
+        navForward = true
         backStackRaw = (backStack + target).joinToString(",") { it.name }
     }
 
     fun popBack() {
         if (backStack.size > 1) {
+            navForward = false
             backStackRaw = backStack.dropLast(1).joinToString(",") { it.name }
         }
     }
@@ -613,10 +622,18 @@ private fun ReetuAppShell(
                         transitionSpec = {
                             if (!animationsEnabled) {
                                 EnterTransition.None togetherWith ExitTransition.None
+                            } else if (navForward) {
+                                (fadeIn(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { (it * 0.14f).toInt() } +
+                                    scaleIn(initialScale = 0.97f, animationSpec = tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing))) togetherWith
+                                    (fadeOut(tween(180)) +
+                                        slideOutHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { -(it * 0.06f).toInt() })
                             } else {
-                                (fadeIn(tween(ReetuMotion.pushedSlideMs)) +
-                                    slideInHorizontally(tween(ReetuMotion.pushedSlideMs)) { (it * 0.08f).toInt() }) togetherWith
-                                    fadeOut(tween(140))
+                                (fadeIn(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { -(it * 0.10f).toInt() }) togetherWith
+                                    (fadeOut(tween(190)) +
+                                        slideOutHorizontally(tween(ReetuMotion.pushedSlideMs, easing = FastOutSlowInEasing)) { (it * 0.14f).toInt() } +
+                                        scaleOut(targetScale = 0.97f, animationSpec = tween(200)))
                             }
                         },
                         label = "screen",

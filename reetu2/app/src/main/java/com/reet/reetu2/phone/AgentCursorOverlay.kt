@@ -38,7 +38,7 @@ internal class CursorMotionState(
 
 /**
  * Renders a smooth visual accessibility pointer & tap ripple/swipe trail over active apps
- * dynamically themed for REET AI (Neon Pink) or JARVIS AI (Sky Blue).
+ * dynamically themed for REET AI (Neon Pink) or JARVIS AI (Cyber Emerald).
  * Uses `TYPE_ACCESSIBILITY_OVERLAY` with `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE` so it
  * never blocks real touches or steals focus.
  */
@@ -237,6 +237,6 @@ class AgentCursorOverlay(private val service: AccessibilityService) {
 
     private companion object {
         const val REET_NEON_PINK = 0xFFFF5FA2.toInt()
-        const val JARVIS_SKY_BLUE = 0xFF38BDF8.toInt()
+        const val JARVIS_SKY_BLUE = 0xFF00E676.toInt()
     }
 }

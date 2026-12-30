@@ -91,15 +91,15 @@ import kotlin.random.Random
 
 private const val JARVIS_INTRO_DURATION_MS = 3_200L
 
-private val JarvisSky = Color(0xFF38BDF8)
-private val JarvisSkySoft = Color(0xFF7DD3FC)
-private val JarvisSkyDeep = Color(0xFF0EA5E9)
+private val JarvisSky = Color(0xFF00F0FF)
+private val JarvisSkySoft = Color(0xFF00FF88)
+private val JarvisSkyDeep = Color(0xFF00B87A)
 private val JarvisGold = Color(0xFFFFD54A)
 private val JarvisGoldSoft = Color(0xFFFFE58A)
-private val JarvisInk = Color(0xFFE6F5FF)
-private val JarvisMuted = Color(0xFF9CC3DC)
-private val JarvisPanel = Color(0xD9061524)
-private val JarvisPanelBorder = Color(0x6638BDF8)
+private val JarvisInk = Color(0xFFE6FFF5)
+private val JarvisMuted = Color(0xFF8CD5C8)
+private val JarvisPanel = Color(0xD9031214)
+private val JarvisPanelBorder = Color(0x6600FF88)
 
 private data class RoomParticle(
     val x: Float,
@@ -110,7 +110,7 @@ private data class RoomParticle(
 )
 
 /**
- * Full Jarvis Mode HUD: sky-blue + black perspective room, medium-large golden particle orb
+ * Full Jarvis Mode HUD: cyber emerald + cyan perspective room, medium-large golden particle orb
  * that reacts to voice/assistant state, auto-agent status chips, and the cinematic tunnel intro.
  */
 @Composable
@@ -307,19 +307,19 @@ private fun JarvisRoomBackground(
         val horizon = h * 0.43f
         val maxDim = max(w, h)
 
-        // Deep black + sky-blue room base.
+        // Deep black + cyber emerald-cyan room base.
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color(0xFF01040A),
-                    Color(0xFF03101E),
-                    Color(0xFF062A47),
-                    Color(0xFF02070F),
+                    Color(0xFF010806),
+                    Color(0xFF021614),
+                    Color(0xFF042B26),
+                    Color(0xFF010807),
                 ),
             ),
         )
 
-        // Sky-blue horizon aura radiating from the room's vanishing point.
+        // Emerald-cyan horizon aura radiating from the room's vanishing point.
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -898,7 +898,7 @@ private fun JarvisMicButton(
 /**
  * Procedural ~3.2s sci-fi tunnel fly-through shown when Jarvis Mode activates.
  * No bundled video asset: a Canvas draws receding octagonal gates, warp streaks,
- * a growing golden core and a final sky-blue flash. Tap anywhere to skip.
+ * a growing golden core and a final emerald-cyan flash. Tap anywhere to skip.
  */
 @Composable
 fun JarvisTunnelIntro(
@@ -943,7 +943,7 @@ fun JarvisTunnelIntro(
 
     Box(
         modifier = modifier
-            .background(Color(0xFF01040A))
+            .background(Color(0xFF010807))
             .clickable(
                 role = Role.Button,
                 onClickLabel = "Skip Jarvis Mode intro",
@@ -965,7 +965,7 @@ fun JarvisTunnelIntro(
             // Deep space base.
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF01030A), Color(0xFF031426), Color(0xFF01030A)),
+                    colors = listOf(Color(0xFF010807), Color(0xFF03221D), Color(0xFF010807)),
                 ),
             )
             drawRect(
@@ -1062,7 +1062,7 @@ fun JarvisTunnelIntro(
                 style = Stroke(width = 2f),
             )
 
-            // Final sky-blue flash into the room.
+            // Final emerald-cyan flash into the room.
             if (progress > 0.84f) {
                 val flash = ((progress - 0.84f) / 0.16f).coerceIn(0f, 1f)
                 drawRect(color = JarvisSkySoft.copy(alpha = flash * 0.82f))
