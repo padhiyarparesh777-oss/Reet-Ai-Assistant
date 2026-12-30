@@ -217,7 +217,11 @@ class OpenRouterTests {
     fun savedOpenRouterKeyMakesProviderUiUsableAndTokenUsageCarriesReasoning() {
         val config = ProviderRepository.defaults()
             .first { it.id == ModelCatalog.DEFAULT_OPENROUTER_PROVIDER_ID }
-        assertFalse(ProviderUiState(config, hasKey = false).isUsable(AppSettings()))
+        assertEquals(
+            BuildConfig.PRESET_OPENROUTER_KEY.isNotBlank(),
+            ProviderUiState(config, hasKey = false).isUsable(AppSettings()),
+        )
+        assertFalse(ProviderUiState(config.copy(enabled = false), hasKey = true).isUsable(AppSettings()))
         assertTrue(ProviderUiState(config, hasKey = true).isUsable(AppSettings()))
         assertEquals(64L, TokenUsage(input = 14, output = 87, reasoning = 64).reasoning)
         assertEquals(0L, TokenUsage(input = 14, output = 87).reasoning)
