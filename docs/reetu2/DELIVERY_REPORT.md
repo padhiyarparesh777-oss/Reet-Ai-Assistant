@@ -1,25 +1,26 @@
 # Reetu2.0 — Delivery Report (2026-12-30)
 
-## Release (latest) — v2.0.103 (Guardian watchdog false ANR fix)
+## Release (latest) — v2.0.104 (Guardian watchdog false ANR fix + scheduler-pause hardening & offline analysis queue)
 - Package: `com.reet.reetu2` · App label: `Reetu2.0`
-- Version: `2.0.103` (`versionCode 303`) — version follows the CI workflow run number; run #103 built this release as `2.0.103`
-- Branch: `reetu2-build` · code commit `c986a15` (remove background-freeze false ANR reports: background-scheduler main-thread probe only while app is foreground + screen interactive/unlocked/non-idle, capture blocked main-thread stack during the stall, purge legacy self-watchdog ANR events/bugs on startup, tighten ANR analysis prompt).
-- CI run: [52757913109 — Build Reetu2.0 APK](https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant/actions/runs/52757913109) — **success** (workflow run #103, build job 4m48s; Gradle unit tests including new watchdog policy tests passed, debug APK built and signed with the persistent keystore; public GitHub Release upload skipped because preset keys are baked).
+- Version: `2.0.104` (`versionCode 304`) — version follows the CI workflow run number; run #104 built this release as `2.0.104`
+- Branch: `reetu2-build` · code commits `c986a15` + `5fad4c9` (fix background-freeze false ANR reports; harden watchdog against scheduler pauses; skip offline AI analysis retries and retry when back online).
+- CI run: [52758157321 — Build Reetu2.0 APK](https://github.com/padhiyarparesh777-oss/Reet-Ai-Assistant/actions/runs/52758157321) — **success** (workflow run #104; Gradle unit tests passed, debug APK built and signed with the persistent keystore; public GitHub Release upload skipped because preset keys are baked). Earlier run #103 (`52757913109`, commit `c986a15`) was also green and superseded by #104.
 - Build result: `gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace` passed; `:app:assembleDebug` **BUILD SUCCESSFUL**; `apksigner verify --print-certs` passed.
-- Build env verified: `REET_VERSION_CODE=303`, `REET_VERSION_NAME=2.0.103`
-- Artifact: `Reetu2-APK` (private workflow artifact id `18245095290`, artifact size 32,388,062 bytes)
-- APK: `app-debug.apk` — **92,021,327 bytes** · SHA-256 `bb1beee9a8c37a75316fe0b2f244b390dd1f8a1f8f66617e0baf4ea826cee451`
-- Delivered APK copies on phone (SHA-256 `bb1beee9a8c37a75316fe0b2f244b390dd1f8a1f8f66617e0baf4ea826cee451`, 92,021,327 bytes):
-  - `/storage/emulated/0/Download/Reetu2.0-2.0.103.apk`
-  - `/storage/emulated/0/Reetu2.0-2.0.103.apk`
+- Build env verified: `REET_VERSION_CODE=304`, `REET_VERSION_NAME=2.0.104`
+- Artifact: `Reetu2-APK` (private workflow artifact id `18244032202`, artifact size 32,388,502 bytes)
+- APK: `app-debug.apk` — **92,021,327 bytes** · SHA-256 `e212355ddcd46b3b470e832ec3e4940d53a781d0244f9ee723d9b1eeca182c2b`
+- Delivered APK copies on phone (SHA-256 `e212355ddcd46b3b470e832ec3e4940d53a781d0244f9ee723d9b1eeca182c2b`, 92,021,327 bytes):
+  - `/storage/emulated/0/Download/Reetu2.0-2.0.104.apk`
+  - `/storage/emulated/0/Reetu2.0-2.0.104.apk`
 
-### What changed in 2.0.103
-- **Why the reported ANR errors happened:** the old Guardian watchdog re-posted a callback on the main Looper every 2s while the process ran in the background. When realme/Android froze the backgrounded process (app standby/Doze, including screen-off/offline time), resuming the Looper made the next tick see a multi-second/minute gap and treat it as a UI stall; it then captured the stack only after resuming with `Looper.getMainLooper().thread.stackTrace`, which only showed `SystemGuardian$watchdogRunnable` itself. That produced the repeated false `ANR / Freeze` reports and the misleading AI root cause blaming `watchdogRunnable`.
-- **New watchdog:** detection now runs on a dedicated daemon `ScheduledExecutorService` thread that posts a tiny probe to the main Looper and measures probe latency; it only reports while `ReetForegroundBus.isForeground` is true, the screen is interactive, keyguard is unlocked and the device is not in Doze/idle. The blocked main-thread stack is captured from the watchdog thread while the probe is actually pending (so it shows what really blocked the UI). One event per stall, no main-thread tick work.
+### What changed in 2.0.104
+- **Why the reported ANR errors happened:** the old Guardian watchdog re-posted a callback on the main Looper every 2s while the process ran in the background. When realme/Android froze the backgrounded process (app standby/Doze, screen-off/offline time), resuming the Looper made the next tick see a multi-second/minute gap and treat it as a UI stall; it then captured the stack only after resuming with `Looper.getMainLooper().thread.stackTrace`, which only showed `SystemGuardian$watchdogRunnable` itself. That produced the repeated false `ANR / Freeze` reports and the misleading AI root cause blaming `watchdogRunnable`.
+- **New watchdog (`c986a15`):** detection now runs on a dedicated daemon `ScheduledExecutorService` thread that posts a tiny probe to the main Looper and measures probe latency; it only reports while `ReetForegroundBus.isForeground` is true, the screen is interactive, keyguard is unlocked and the device is not in Doze/idle. The blocked main-thread stack is captured from the watchdog thread while the probe is actually pending (so it shows what really blocked the UI). One event per stall, no main-thread tick work.
+- **Hardening (`5fad4c9`):** if the watchdog scheduler itself is paused past 3× its interval (scheduler suspension between ticks), that gap is ignored rather than treated as a stall; debugger-attached sessions are excluded; offline/unavailable network skips AI analysis attempts and triggers a retry wake when connectivity returns, so offline queue entries are not burned; monitor startup log is no longer forced synchronous.
 - **Legacy cleanup:** on Guardian start, old events/bugs whose stack contains `SystemGuardian$watchdogRunnable` are purged (protected DB tables remain intact otherwise; only those false positives are removed). New ANR text: `UI thread unresponsive for <lag> ms`.
 - **Analysis prompt:** the analyzer is instructed to analyze the captured main-thread stack, not assume the probe/watchdog is blocking, and not invent durations longer than the reported lag.
-- **Tests:** `GuardianTests.mainThreadWatchdogIgnoresBackgroundFreezesAndUsesProbeLag` covers foreground/screen/keyguard/Doze gating and probe lag math. Full JVM unit tests green in CI run #103.
-- **Honest limits / on-device verification pending:** install `Reetu2.0-2.0.103.apk` from Downloads; previous false-positive ANR entries will clear when Guardian starts. If a real UI freeze occurs with the app in foreground and unlocked, it will still be captured with the actual blocked stack. Local Gradle/Android SDK/adb unavailable; CI is compile/test/APK verification. Exposed Gemini test key rotation remains a user action.
+- **Tests:** `GuardianTests.mainThreadWatchdogIgnoresBackgroundFreezesAndUsesProbeLag` (plus scheduler-gap policy assertion) covers foreground/screen/keyguard/Doze gating and probe lag math. Full JVM unit tests green in CI run #104.
+- **Honest limits / on-device verification pending:** install `Reetu2.0-2.0.104.apk` from Downloads; previous false-positive ANR entries will clear when Guardian starts. If a real UI freeze occurs with the app in foreground and unlocked, it will still be captured with the actual blocked stack. Local Gradle/Android SDK/adb unavailable; CI is compile/test/APK verification. Exposed Gemini test key rotation remains a user action.
 
 ## Release — v2.0.102 (minimal professional AI icon, restored green JARVIS theme, icon-tile Settings grid & smooth transitions)
 - Package: `com.reet.reetu2` · App label: `Reetu2.0`
