@@ -236,7 +236,7 @@ class TermuxTerminalTests {
             TermuxTerminalClient.normalizeApiBaseUrl("https://evil.example.com"),
         )
         assertEquals(
-            "http://127.0.0.1:8787",
+            "http://127.0.0.1:8787/v1/terminal/exec",
             TermuxTerminalClient.execUrl("http://10.0.0.5:8787"),
         )
     }
