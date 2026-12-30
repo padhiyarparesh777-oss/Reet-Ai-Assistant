@@ -551,6 +551,47 @@ class TerminalApiTests(unittest.TestCase):
         status, _ = self.proxy.request("GET", "/v1/terminal/info")
         self.assertEqual(status, 401)
 
+    def test_terminal_refuses_root_adb_and_system_tampering(self) -> None:
+        for command in (
+            "su -c id",
+            "sudo ls",
+            "adb shell ls",
+            "shizuku --help",
+            "pm uninstall com.example",
+            "cmd package clear com.example",
+            "am force-stop com.example",
+            "settings put global adb_enabled 0",
+            "mount -o remount,rw /system",
+            "rm -rf /",
+            "reboot",
+        ):
+            status, text = self.proxy.request(
+                "POST",
+                "/v1/terminal/exec",
+                {"command": command},
+                token="term-secret",
+            )
+            self.assertEqual(status, 403, f"Expected refusal for {command}: {text}")
+            self.assertEqual(json.loads(text)["error"]["type"], "permission_error")
+
+    def test_terminal_refuses_cwd_outside_allowed_roots(self) -> None:
+        for cwd in ("/", "/etc", os.path.dirname(os.getcwd()) if os.getcwd() == "/" else "/proc"):
+            status, text = self.proxy.request(
+                "POST",
+                "/v1/terminal/exec",
+                {"command": "pwd", "cwd": cwd},
+                token="term-secret",
+            )
+            self.assertEqual(status, 403, f"Expected cwd refusal for {cwd}: {text}")
+            self.assertEqual(json.loads(text)["error"]["type"], "permission_error")
+
+    def test_terminal_only_requires_non_empty_token(self) -> None:
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"REET_CLIENT_TOKEN": ""}):
+            self.assertEqual(proxy.main(["--terminal-only"]), 2)
+            self.assertEqual(proxy.main(["--terminal-only", "--token", ""]), 2)
+
     def test_terminal_info_and_exec(self) -> None:
         status, info_text = self.proxy.request("GET", "/v1/terminal/info", token="term-secret")
         self.assertEqual(status, 200)

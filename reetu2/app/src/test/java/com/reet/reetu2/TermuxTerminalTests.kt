@@ -221,6 +221,24 @@ class TermuxTerminalTests {
             "http://127.0.0.1:9001/v1/terminal/info",
             TermuxTerminalClient.infoUrl("http://127.0.0.1:9001/"),
         )
+        assertEquals(
+            "http://localhost:8787",
+            TermuxTerminalClient.normalizeApiBaseUrl("http://localhost:8787/"),
+        )
+        assertTrue(TermuxTerminalClient.isAllowedApiBaseUrl("http://127.0.0.1:8787"))
+        assertTrue(TermuxTerminalClient.isAllowedApiBaseUrl("https://localhost:8787"))
+        assertFalse(TermuxTerminalClient.isAllowedApiBaseUrl("http://192.168.1.20:8787"))
+        assertFalse(TermuxTerminalClient.isAllowedApiBaseUrl("https://evil.example.com"))
+        assertFalse(TermuxTerminalClient.isAllowedApiBaseUrl("http://127.0.0.1.evil.example"))
+        assertFalse(TermuxTerminalClient.isAllowedApiBaseUrl("file:///data/local/tmp"))
+        assertEquals(
+            "http://127.0.0.1:8787",
+            TermuxTerminalClient.normalizeApiBaseUrl("https://evil.example.com"),
+        )
+        assertEquals(
+            "http://127.0.0.1:8787",
+            TermuxTerminalClient.execUrl("http://10.0.0.5:8787"),
+        )
     }
 
     @Test

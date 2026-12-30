@@ -127,6 +127,23 @@ internal fun TermuxTerminalScreen(onBack: () -> Unit) {
     }
 
     fun saveAndTestApi() {
+        if (apiUrl.trim().isNotEmpty() && !TermuxTerminalClient.isAllowedApiBaseUrl(
+                apiUrl.trim().let { base ->
+                    base.removeSuffix("/v1/terminal/exec")
+                        .removeSuffix("/terminal/exec")
+                        .removeSuffix("/v1/terminal/info")
+                        .removeSuffix("/terminal/info")
+                        .trimEnd('/')
+                },
+            )
+        ) {
+            httpHealth = TermuxInfoResult(
+                httpApiOnline = false,
+                detail = "Sirf localhost / 127.0.0.1 terminal API URL allowed hai.",
+            )
+            toast("Sirf http://localhost ya http://127.0.0.1 URL allowed hai.")
+            return
+        }
         val normalizedUrl = TermuxTerminalClient.normalizeApiBaseUrl(apiUrl)
         val cleanToken = apiToken.trim()
         apiUrl = normalizedUrl

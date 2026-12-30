@@ -49,7 +49,7 @@ object TermuxCommandPolicy {
             RegexOption.IGNORE_CASE,
         ) to "Device power commands allowed nahi hain.",
         Regex(
-            """\b(?:pm|cmd|am)\s+(?:install|uninstall|clear|grant|revoke|disable|enable|hide|unhide|suspend|unsuspend|force-stop|kill|set-|start|broadcast|device_config|appops)\b""",
+            """\b(?:pm|cmd|am)\s+(?:(?:package|activity|user|appops|device_config|window|display|input|media|notification|overlay|permission|role|shortcut|statusbar|storage|telephony|connectivity)\s+)?(?:install|uninstall|clear|grant|revoke|disable|enable|hide|unhide|suspend|unsuspend|force-stop|kill|set-|start|broadcast|device_config|appops)\b""",
             RegexOption.IGNORE_CASE,
         ) to "Package/activity/system control shell commands allowed nahi hain (use sanctioned Reetu2 device tools).",
         Regex(

@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,107 @@ DEFAULT_TIMEOUT = 180
 MAX_TERMINAL_OUTPUT_BYTES = 64 * 1024
 DEFAULT_TERMINAL_TIMEOUT = 30
 MAX_TERMINAL_TIMEOUT = 120
+MAX_TERMINAL_COMMAND_CHARS = 4000
+
+# Server-side defense-in-depth mirror of the Android TermuxCommandPolicy:
+# root/ADB/Shizuku escalation and system tampering are refused even when the
+# local API is called directly with the bearer token.
+_BLOCKED_TERMINAL_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"(?<![\w-])(?:su|sudo|tsu|magisk|supersu|superuser|ksu|kernel-su)(?![\w-])", re.I),
+        "Root/su privilege escalation is not allowed.",
+    ),
+    (
+        re.compile(r"(?<![\w-])(?:adb|shizuku|rish)(?![\w-])", re.I),
+        "ADB/Shizuku/Rish commands are not allowed.",
+    ),
+    (
+        re.compile(r"(?:^|[;&|()\n]\s*)(?:/\S*/)?(?:setenforce|fastboot|mkfs(?:\.\w+)?|fdisk|parted|debuggerd)\b", re.I),
+        "System/security tampering command refused.",
+    ),
+    (
+        re.compile(r"\b(?:reboot|shutdown|poweroff|halt)\b", re.I),
+        "Device power commands are not allowed.",
+    ),
+    (
+        re.compile(
+            r"\b(?:pm|cmd|am)\s+(?:(?:package|activity|user|appops|device_config|window|display|input|media|notification|overlay|permission|role|shortcut|statusbar|storage|telephony|connectivity)\s+)?(?:install|uninstall|clear|grant|revoke|disable|enable|hide|unhide|suspend|unsuspend|force-stop|kill|set-|start|broadcast|device_config|appops)\b",
+            re.I,
+        ),
+        "Package/activity/system control shell commands are not allowed.",
+    ),
+    (
+        re.compile(r"\b(?:settings\s+put|appops\s+set|device_policy|dpm\s+|service\s+call)\b", re.I),
+        "Privileged Android shell commands are not allowed.",
+    ),
+    (
+        re.compile(r"\bmount\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*o\s+remount\b|\bremount\b", re.I),
+        "System partition remount is not allowed.",
+    ),
+    (
+        re.compile(
+            r"(?:>>?|\btee\b(?:\s+-a)?|\bdd\s+[^\n]*\bof=)\s*\S*(?:/system/|/vendor/|/product/|/data/system/|/data/adb/|/dev/block/|/proc/sys/|/sys/)",
+            re.I,
+        ),
+        "Writing to system partitions or raw block devices is not allowed.",
+    ),
+    (
+        re.compile(r"\b(?:rm)\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR])\s+(?:--no-preserve-root\s+)?/(?:\s|$|\*)", re.I),
+        "Root filesystem delete refused.",
+    ),
+    (
+        re.compile(r"\bdd\s+[^\n]*\bof=/dev/(?:block|mmcblk|sda|sdb|nvme)", re.I),
+        "Raw block device write is not allowed.",
+    ),
+]
+
+
+def validate_terminal_command(command: str) -> str | None:
+    """Return a refusal reason, or None when the command passes the safety policy."""
+    normalized = command.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return "Terminal command is empty."
+    if len(normalized) > MAX_TERMINAL_COMMAND_CHARS:
+        return f"Terminal command is too long (max {MAX_TERMINAL_COMMAND_CHARS} characters)."
+    if any(ord(ch) < 32 and ch not in "\n\t" for ch in normalized):
+        return "Terminal command contains unsupported control characters."
+    for pattern, reason in _BLOCKED_TERMINAL_PATTERNS:
+        if pattern.search(normalized):
+            return reason
+    return None
+
+
+def _is_within_root(path: str, root: str) -> bool:
+    if not root:
+        return False
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def resolve_terminal_cwd(requested_cwd: str, config_cwd: str) -> tuple[str, str | None]:
+    """Resolve a requested working directory and confine it to approved roots.
+
+    Mirrors the Android `TermuxCommandPolicy` workdir allowlist as defense in
+    depth for the local token-protected Termux API.
+    """
+    expanded = os.path.expanduser(requested_cwd.strip() or config_cwd)
+    resolved = os.path.realpath(expanded)
+    if not os.path.isdir(resolved):
+        return resolved, f"Working directory does not exist: {resolved}"
+    roots = [
+        os.path.realpath(os.path.expanduser("~")),
+        os.path.realpath(config_cwd),
+        os.path.realpath("/data/data/com.termux/files/home"),
+        os.path.realpath("/data/user/0/com.termux/files/home"),
+        os.path.realpath("/data/data/com.termux/files/usr/tmp"),
+        os.path.realpath("/sdcard"),
+        os.path.realpath("/storage/emulated/0"),
+    ]
+    if not any(_is_within_root(resolved, root) for root in roots):
+        return resolved, "Working directory is outside the allowed Termux/shared-storage roots."
+    return resolved, None
 
 OPENAI_TYPES = {"openai", "groq", "free", "openai_compatible", "custom"}
 GEMINI_TYPES = {"gemini", "google"}
@@ -712,13 +814,22 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
             if not command:
                 self.send_error_json(400, "`command` is required.")
                 return
+            blocked = validate_terminal_command(command)
+            if blocked:
+                self.send_error_json(403, blocked, "permission_error")
+                return
             requested_cwd = str(body.get("cwd") or self.config.terminal_cwd).strip()
-            resolved_cwd = os.path.abspath(os.path.expanduser(requested_cwd))
-            if not os.path.isdir(resolved_cwd):
-                self.send_error_json(400, f"Working directory does not exist: {resolved_cwd}")
+            resolved_cwd, cwd_error = resolve_terminal_cwd(requested_cwd, self.config.terminal_cwd)
+            if cwd_error:
+                outside = "outside" in cwd_error
+                self.send_error_json(
+                    403 if outside else 400,
+                    cwd_error,
+                    "permission_error" if outside else "invalid_request_error",
+                )
                 return
             try:
-                timeout_s = max(1, min(MAX_TERMINAL_TIMEOUT, int(body.get("timeout_seconds") or DEFAULT_TERMINAL_TIMEOUT)))
+                timeout_s = max(5, min(MAX_TERMINAL_TIMEOUT, int(body.get("timeout_seconds") or DEFAULT_TERMINAL_TIMEOUT)))
             except (TypeError, ValueError):
                 timeout_s = DEFAULT_TERMINAL_TIMEOUT
             shell_cmd = resolve_terminal_shell() + [command]
@@ -809,13 +920,22 @@ class ReetProxyHandler(BaseHTTPRequestHandler):
             if not command:
                 self.send_error_json(400, "`command` is required.")
                 return
+            blocked = validate_terminal_command(command)
+            if blocked:
+                self.send_error_json(403, blocked, "permission_error")
+                return
             requested_cwd = str(body.get("cwd") or self.config.terminal_cwd).strip()
-            resolved_cwd = os.path.abspath(os.path.expanduser(requested_cwd))
-            if not os.path.isdir(resolved_cwd):
-                self.send_error_json(400, f"Working directory does not exist: {resolved_cwd}")
+            resolved_cwd, cwd_error = resolve_terminal_cwd(requested_cwd, self.config.terminal_cwd)
+            if cwd_error:
+                outside = "outside" in cwd_error
+                self.send_error_json(
+                    403 if outside else 400,
+                    cwd_error,
+                    "permission_error" if outside else "invalid_request_error",
+                )
                 return
             try:
-                timeout_s = max(1, min(MAX_TERMINAL_TIMEOUT, int(body.get("timeout_seconds") or DEFAULT_TERMINAL_TIMEOUT)))
+                timeout_s = max(5, min(MAX_TERMINAL_TIMEOUT, int(body.get("timeout_seconds") or DEFAULT_TERMINAL_TIMEOUT)))
             except (TypeError, ValueError):
                 timeout_s = DEFAULT_TERMINAL_TIMEOUT
             shell_cmd = resolve_terminal_shell() + [command]
@@ -1170,6 +1290,13 @@ def main(argv: list[str] | None = None) -> int:
             )
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"Could not load config: {error}", file=sys.stderr)
+        return 2
+    if config.terminal_enabled and not config.client_token:
+        print(
+            "ERROR: Termux Terminal API requires a bearer token. Set --token, "
+            "REET_CLIENT_TOKEN or client_token in providers.json.",
+            file=sys.stderr,
+        )
         return 2
     if not config.client_token:
         print(

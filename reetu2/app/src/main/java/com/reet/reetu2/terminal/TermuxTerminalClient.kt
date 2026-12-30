@@ -35,16 +35,36 @@ object TermuxTerminalClient {
     const val MODE_HTTP_API = "http_api"
     const val MODE_RUN_COMMAND = "run_command"
 
+    private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1")
+
+    /**
+     * Terminal API is local-only: accepts `http(s)://localhost` or `http(s)://127.0.0.1`
+     * (cleartext only permitted for loopback by network security config). Anything else
+     * is rejected so the bearer token can never be sent to a remote host.
+     */
+    fun isAllowedApiBaseUrl(raw: String): Boolean {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return false
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (scheme != "http" && scheme != "https") return false
+        if (host !in LOOPBACK_HOSTS) return false
+        if (uri.userInfo != null || uri.query != null || uri.fragment != null) return false
+        return uri.port in -1..65535
+    }
+
     fun normalizeApiBaseUrl(raw: String): String {
         val clean = raw.trim().trimEnd('/')
         if (clean.isEmpty()) return DEFAULT_API_BASE
-        return clean
+        val stripped = clean
             .removeSuffix("/v1/terminal/exec")
             .removeSuffix("/terminal/exec")
             .removeSuffix("/v1/terminal/info")
             .removeSuffix("/terminal/info")
             .trimEnd('/')
-            .ifBlank { DEFAULT_API_BASE }
+        if (stripped.isEmpty() || !isAllowedApiBaseUrl(stripped)) return DEFAULT_API_BASE
+        return stripped
     }
 
     fun execUrl(baseUrl: String): String = "${normalizeApiBaseUrl(baseUrl)}/v1/terminal/exec"
