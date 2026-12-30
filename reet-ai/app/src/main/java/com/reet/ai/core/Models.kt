@@ -1,0 +1,310 @@
+package com.reet.ai.core
+
+/** Roles that can appear in a conversation. */
+enum class Role { USER, ASSISTANT, SYSTEM }
+
+enum class AttachmentKind { IMAGE, PDF, TEXT, DOCUMENT, SPREADSHEET, AUDIO, VIDEO, OTHER }
+
+enum class LibraryKind { FILE, IMAGE, DOCUMENT, AUDIO, CONVERSATION, GENERATED_IMAGE }
+
+data class Attachment(
+    val id: Long = 0L,
+    val messageId: Long = 0L,
+    val kind: AttachmentKind,
+    val uri: String,
+    val name: String,
+    val mime: String,
+    val sizeBytes: Long = 0L,
+    val extractedText: String = "",
+)
+
+data class Message(
+    val id: Long = 0L,
+    val conversationId: Long,
+    val role: Role,
+    val content: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val modelLabel: String = "",
+    val attachments: List<Attachment> = emptyList(),
+    /** 0 = no feedback, 1 = liked, -1 = disliked. */
+    val feedback: Int = 0,
+    val isError: Boolean = false,
+)
+
+data class Conversation(
+    val id: Long = 0L,
+    val title: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val assistantId: Long? = null,
+    val projectId: Long? = null,
+    val modelKey: String = "",
+)
+
+data class Project(
+    val id: Long = 0L,
+    val name: String,
+    val instructions: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class ProjectFile(
+    val id: Long = 0L,
+    val projectId: Long,
+    val name: String,
+    val mime: String,
+    val sizeBytes: Long = 0L,
+    val uri: String,
+    val extractedText: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+data class LibraryItem(
+    val id: Long = 0L,
+    val kind: LibraryKind,
+    val title: String,
+    val uri: String,
+    val mime: String,
+    val sizeBytes: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val conversationId: Long? = null,
+    val textPreview: String = "",
+)
+
+data class Assistant(
+    val id: Long = 0L,
+    val name: String,
+    val description: String,
+    val instructions: String,
+    val category: String,
+    val emoji: String = "🤖",
+    val custom: Boolean = false,
+    val knowledge: String = "",
+)
+
+// ---------------------------------------------------------------------------
+// Models & providers
+// ---------------------------------------------------------------------------
+
+enum class ProviderType(val label: String) {
+    OPENAI("OpenAI"),
+    GEMINI("Google Gemini"),
+    ANTHROPIC("Anthropic"),
+    GROQ("Groq"),
+    FREE("Free (No Key)"),
+    OPENAI_COMPATIBLE("OpenAI-compatible"),
+    CUSTOM("Custom endpoint"),
+    ;
+
+    val requiresKey: Boolean
+        get() = this != CUSTOM && this != FREE
+}
+
+data class ProviderConfig(
+    val id: String,
+    val type: ProviderType,
+    val label: String,
+    val baseUrl: String,
+    val model: String,
+    val enabled: Boolean = true,
+)
+
+data class ModelSpec(
+    val id: String,
+    val label: String,
+    val description: String,
+    val providerId: String,
+    val providerLabel: String,
+    val supportsImages: Boolean = false,
+    val supportsFiles: Boolean = true,
+    val supportsWebSearch: Boolean = true,
+    val supportsStreaming: Boolean = true,
+    val kind: ModelKind = ModelKind.CHAT,
+) {
+    val key: String get() = "$providerId::$id"
+}
+
+enum class ModelKind { CHAT, IMAGE }
+
+// ---------------------------------------------------------------------------
+// Image generation
+// ---------------------------------------------------------------------------
+
+enum class ImageProviderType(val label: String) {
+    NONE("Not configured"),
+    OPENAI("OpenAI Images"),
+    CUSTOM("Custom endpoint"),
+}
+
+enum class ImageStyle(val label: String, val suffix: String) {
+    NONE("None", ""),
+    PHOTO("Photo", "photorealistic photograph, natural lighting, high detail"),
+    DIGITAL_ART("Digital art", "digital painting, vibrant colors, clean composition"),
+    ILLUSTRATION("Illustration", "flat vector illustration, bold shapes, minimal palette"),
+    CINEMATIC("Cinematic", "cinematic lighting, dramatic composition, film still"),
+    THREE_D("3D render", "3D render, soft studio lighting, glossy materials"),
+}
+
+enum class AspectRatio(val label: String, val size: String) {
+    SQUARE("1:1", "1024x1024"),
+    LANDSCAPE("3:2", "1536x1024"),
+    PORTRAIT("2:3", "1024x1536"),
+}
+
+enum class ImageQuality(val label: String, val value: String) {
+    STANDARD("Standard", "standard"),
+    HD("HD", "hd"),
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+enum class SearchProviderType(val label: String) {
+    NONE("Not configured"),
+    TAVILY("Tavily"),
+    BRAVE("Brave Search"),
+    CUSTOM("Custom endpoint"),
+}
+
+data class SearchResult(
+    val title: String,
+    val url: String,
+    val snippet: String,
+)
+
+enum class TranscriptionProviderType(val label: String) {
+    NONE("Not configured"),
+    OPENAI("OpenAI Whisper"),
+    GROQ("Groq Whisper"),
+    CUSTOM("Custom endpoint"),
+}
+
+enum class TtsProviderType(val label: String) {
+    EDGE_FREE("Free Neural (Hindi + English Female)"),
+    ELEVENLABS("ElevenLabs (Multilingual v2)"),
+    DEVICE("Device Android TTS"),
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
+
+enum class AccentColor(val label: String) {
+    BLUE("Blue"),
+    INDIGO("Indigo"),
+    TEAL("Teal"),
+    VIOLET("Violet"),
+    ROSE("Rose"),
+    AMBER("Amber"),
+}
+
+enum class ResponseStyle(val label: String, val instruction: String) {
+    CONCISE("Concise", "Answer in as few words as possible while staying complete."),
+    BALANCED("Balanced", "Give a clear, well-structured answer of moderate length."),
+    DETAILED("Detailed", "Give a thorough answer with examples and step-by-step reasoning."),
+}
+
+data class AppSettings(
+    val userName: String = "",
+    val userAvatarUri: String = "",
+    val customInstructions: String = "",
+    val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
+    val language: String = "auto",
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val accent: AccentColor = AccentColor.BLUE,
+    val fontScale: Float = 1.0f,
+    val animations: Boolean = true,
+    val voiceSpeed: Float = 1.0f,
+    val speechLanguage: String = "en-IN",
+    val autoPlayResponses: Boolean = false,
+    val notificationsEnabled: Boolean = false,
+    val biometricLock: Boolean = false,
+    val webSearchEnabled: Boolean = false,
+    val searchProvider: SearchProviderType = SearchProviderType.NONE,
+    val searchEndpoint: String = "",
+    val imageProvider: ImageProviderType = ImageProviderType.NONE,
+    val imageEndpoint: String = "",
+    val transcriptionProvider: TranscriptionProviderType = TranscriptionProviderType.NONE,
+    val transcriptionEndpoint: String = "",
+    val transcriptionModel: String = "whisper-1",
+    val ttsProvider: TtsProviderType = TtsProviderType.EDGE_FREE,
+    val edgeVoice: String = "hi-IN-SwaraNeural - hi-IN (Female)",
+    val elevenLabsVoiceId: String = "cjdvj1xfq4kI74qe4wz1",
+    val elevenLabsModel: String = "eleven_multilingual_v2",
+    val speakInlineVoiceReplies: Boolean = true,
+    val proxyEnabled: Boolean = false,
+    val proxyUrl: String = "",
+    val activeModelKey: String = "groq::openai/gpt-oss-20b",
+    val fallbackModelKey: String = "",
+    val onboardingDone: Boolean = false,
+    // Special Features: Phone Control & Automation
+    val phoneControlEnabled: Boolean = true,
+    val autoExecuteActions: Boolean = true,
+    val youtubeAutoPlay: Boolean = true,
+    val voiceAutoExecute: Boolean = true,
+    val allowAiPhoneActions: Boolean = true,
+    val multiStepAgent: Boolean = true,
+    val phoneAgentMaxSteps: Int = 6,
+    val floatingPetEnabled: Boolean = false,
+    // Special Features: Reet Companion Persona & Permanent Cloud Memory
+    val reetPersonaEnabled: Boolean = true,
+    val autoSaveMemories: Boolean = true,
+    val reetBackstorySeeded: Boolean = false,
+    val cloudSyncEnabled: Boolean = false,
+    val firebaseProjectId: String = "",
+    val firebaseAppId: String = "",
+    val firebaseDbUrl: String = "",
+    val firebaseUserEmail: String = "",
+    val firebaseUserId: String = "",
+    val lastCloudSyncAt: Long = 0L,
+)
+
+// ---------------------------------------------------------------------------
+// Long-term memory & cloud sync
+// ---------------------------------------------------------------------------
+
+data class MemoryItem(
+    val id: Long = 0L,
+    val docId: String,
+    val fact: String,
+    val category: String = "general",
+    val keywords: String = "",
+    val source: String = "auto",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val synced: Boolean = false,
+)
+
+data class MemorySyncSummary(
+    val pushed: Int = 0,
+    val pulled: Int = 0,
+    val providerLabel: String = "",
+)
+
+// ---------------------------------------------------------------------------
+// Usage
+// ---------------------------------------------------------------------------
+
+data class UsageSummary(
+    val requestsToday: Int = 0,
+    val tokensInToday: Long = 0L,
+    val tokensOutToday: Long = 0L,
+    val requestsTotal: Int = 0,
+    val tokensInTotal: Long = 0L,
+    val tokensOutTotal: Long = 0L,
+)
+
+/** Search grouping used by the sidebar. */
+enum class DateBucket(val label: String) {
+    TODAY("Today"),
+    YESTERDAY("Yesterday"),
+    PREVIOUS_7_DAYS("Previous 7 days"),
+    PREVIOUS_30_DAYS("Previous 30 days"),
+    OLDER("Older"),
+}

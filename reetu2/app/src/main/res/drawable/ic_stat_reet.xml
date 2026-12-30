@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Minimal precision ring + 4-point AI spark for notifications & Quick Settings tile -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6"
+        android:pathData="M12,3.5 A8.5,8.5 0 1,0 12,20.5 A8.5,8.5 0 1,0 12,3.5 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,5.6 C12.5,9.6 14.4,11.5 18.4,12 C14.4,12.5 12.5,14.4 12,18.4 C11.5,14.4 9.6,12.5 5.6,12 C9.6,11.5 11.5,9.6 12,5.6 Z" />
+</vector>

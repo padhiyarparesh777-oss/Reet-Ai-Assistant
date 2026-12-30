@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle emerald-cyan ambient radial aura behind the mark (zero clutter) -->
+    <path android:pathData="M54,18 A36,36 0 1,0 54,90 A36,36 0 1,0 54,18 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="34"
+                android:startColor="#4000FF88"
+                android:centerColor="#1C00F0FF"
+                android:endColor="#00040A08" />
+        </aapt:attr>
+    </path>
+
+    <!-- Single minimal precision ring (Gemini/OpenAI geometric style) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.1"
+        android:pathData="M54,28 A26,26 0 1,0 54,80 A26,26 0 1,0 54,28 Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="28"
+                android:endX="80"
+                android:endY="80"
+                android:startColor="#FF00F0FF"
+                android:centerColor="#FF00FF88"
+                android:endColor="#FF5EFFB2" />
+        </aapt:attr>
+    </path>
+
+    <!-- Sculpted 4-point Gemini-inspired AI spark -->
+    <path android:pathData="M54,32 C55.4,45.2 62.8,52.6 76,54 C62.8,55.4 55.4,62.8 54,76 C52.6,62.8 45.2,55.4 32,54 C45.2,52.6 52.6,45.2 54,32 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="34"
+                android:endX="74"
+                android:endY="74"
+                android:startColor="#FFFFFFFF"
+                android:centerColor="#FFE2FFF2"
+                android:endColor="#FF00FF88" />
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp luminous center diamond highlight -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,48.5 A5.5,5.5 0 1,0 54,59.5 A5.5,5.5 0 1,0 54,48.5 Z" />
+
+    <!-- Subtle companion micro-spark at upper-right quadrant (unique Reet signature) -->
+    <path
+        android:fillColor="#FF00F0FF"
+        android:pathData="M71.5,33.5 C72.0,36.2 73.8,38.0 76.5,38.5 C73.8,39.0 72.0,40.8 71.5,43.5 C71.0,40.8 69.2,39.0 66.5,38.5 C69.2,38.0 71.0,36.2 71.5,33.5 Z" />
+</vector>

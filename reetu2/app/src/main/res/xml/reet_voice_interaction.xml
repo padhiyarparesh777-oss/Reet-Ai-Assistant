@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:recognitionService="com.reet.reetu2.assist.ReetRecognitionService"
+    android:sessionService="com.reet.reetu2.assist.ReetVoiceInteractionSessionService"
+    android:settingsActivity="com.reet.reetu2.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />

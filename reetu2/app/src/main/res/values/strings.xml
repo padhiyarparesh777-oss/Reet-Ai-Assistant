@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reetu2.0</string>
+    <string name="tagline">Voice-first phone assistant.</string>
+    <string name="greeting">Tap to talk.</string>
+    <string name="accessibility_cd_send">Send message</string>
+    <string name="accessibility_cd_stop">Stop generating</string>
+    <string name="accessibility_cd_menu">Open navigation menu</string>
+    <string name="accessibility_cd_voice">Voice input</string>
+    <string name="accessibility_cd_orb">Reetu voice orb</string>
+    <string name="accessibility_service_description">Allows Reetu2.0 to read the screen, tap elements, scroll, type into active input fields, and perform navigation or app actions on your command.</string>
+    <string name="device_admin_description">Allows Reetu2.0 to lock your phone screen when you command it.</string>
+</resources>

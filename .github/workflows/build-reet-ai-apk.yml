@@ -1,0 +1,89 @@
+name: Build Reet AI (Compose) APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [reet-ai-build]
+    paths:
+      - 'reet-ai/**'
+      - '.github/workflows/build-reet-ai-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          log-accepted-android-sdk-licenses: false
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Prepare persistent APK signing keystore
+        id: signing
+        env:
+          REET_KEYSTORE_BASE64: ${{ secrets.REET_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$REET_KEYSTORE_BASE64" ]; then
+            echo "$REET_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/reet-ai-signing.jks"
+            echo "REET_KEYSTORE_PATH=$RUNNER_TEMP/reet-ai-signing.jks" >> "$GITHUB_ENV"
+          fi
+          echo "REET_VERSION_CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))" >> "$GITHUB_ENV"
+
+      - name: Run unit tests & build debug APK
+        env:
+          REET_KEYSTORE_PASS: ${{ secrets.REET_KEYSTORE_PASS }}
+          REET_KEY_ALIAS: ${{ secrets.REET_KEY_ALIAS }}
+          REET_KEY_PASS: ${{ secrets.REET_KEY_PASS }}
+          REET_VERSION_NAME: 1.0.${{ github.run_number }}
+          REET_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY }}
+          REET_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY }}
+        run: |
+          cd reet-ai
+          python3 -m unittest discover -s backend -v
+          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reet-AI-Compose-APK
+          path: reet-ai/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish APK to reet-ai-apk release
+        if: github.ref == 'refs/heads/reet-ai-build'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_PRESET_GROQ_KEY: ${{ secrets.REET_PRESET_GROQ_KEY != '' }}
+          HAS_PRESET_ELEVENLABS_KEY: ${{ secrets.REET_PRESET_ELEVENLABS_KEY != '' }}
+        run: |
+          if [ "$HAS_PRESET_GROQ_KEY" = "true" ] || [ "$HAS_PRESET_ELEVENLABS_KEY" = "true" ]; then
+            echo "Skipping public GitHub Release upload because private preset API key(s) are baked into the APK. Use the private Workflow Artifact (Reet-AI-Compose-APK) instead."
+            exit 0
+          fi
+          cd reet-ai
+          if gh release view reet-ai-apk >/dev/null 2>&1; then
+            gh release upload reet-ai-apk app/build/outputs/apk/debug/app-debug.apk --clobber
+          else
+            gh release create reet-ai-apk app/build/outputs/apk/debug/app-debug.apk \
+              --title "Reet AI Compose (Latest Build)" \
+              --notes "Standalone Reet AI Compose app (package com.reet.ai). Connect your own OpenAI, Gemini, Anthropic, or custom provider key. No model bundled, no simulated replies."
+          fi
