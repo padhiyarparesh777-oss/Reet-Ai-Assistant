@@ -1648,7 +1648,9 @@ class ReetFloatingPetService : Service() {
                 else -> {
                     lastWakeActiveElapsedMs = nowElapsed
                     val cmd = wakeResult.strippedCommand
-                    if (lastSettings.geminiLiveDuplexEnabled && !VoiceInterruptPolicy.isExplicitStopCommand(cmd)) {
+                    if (lastSettings.geminiLiveDuplexEnabled &&
+                        !com.reet.reetu2.voice.VoiceInterruptPolicy.isExplicitStopCommand(cmd)
+                    ) {
                         serviceScope.launch {
                             val vm = headlessViewModel()
                             if (vm.hasGeminiKeyForLive()) {

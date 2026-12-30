@@ -538,6 +538,7 @@ fun VoiceHudScreen(
                     OrbCaptionBus.publishUtterance(wake.strippedCommand, final = true)
                     if (useGeminiLiveDuplexLatest && !VoiceInterruptPolicy.isExplicitStopCommand(wake.strippedCommand)) {
                         continuousVoiceMode = false
+                        val woken = wake.detectedAgent
                         scope.launch {
                             woken?.let { chatViewModel.switchAgentFromWakeWord(it) }
                             speech.stop()
